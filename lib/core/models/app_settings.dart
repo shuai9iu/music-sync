@@ -12,6 +12,8 @@ class AppSettings {
     this.themeMode = ThemeMode.system,
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
+    this.sodaSignerUrl = '',
+    this.sodaSignerToken = '',
   });
 
   final String downloadDirectory;
@@ -22,6 +24,8 @@ class AppSettings {
   final ThemeMode themeMode;
   final String kugouApiBaseUrl;
   final bool autoCreatePlaylistSubfolder;
+  final String sodaSignerUrl;
+  final String sodaSignerToken;
 
   AppSettings copyWith({
     String? downloadDirectory,
@@ -32,6 +36,8 @@ class AppSettings {
     ThemeMode? themeMode,
     String? kugouApiBaseUrl,
     bool? autoCreatePlaylistSubfolder,
+    String? sodaSignerUrl,
+    String? sodaSignerToken,
   }) {
     return AppSettings(
       downloadDirectory: downloadDirectory ?? this.downloadDirectory,
@@ -44,6 +50,8 @@ class AppSettings {
       kugouApiBaseUrl: kugouApiBaseUrl ?? this.kugouApiBaseUrl,
       autoCreatePlaylistSubfolder:
           autoCreatePlaylistSubfolder ?? this.autoCreatePlaylistSubfolder,
+      sodaSignerUrl: sodaSignerUrl ?? this.sodaSignerUrl,
+      sodaSignerToken: sodaSignerToken ?? this.sodaSignerToken,
     );
   }
 
@@ -56,6 +64,8 @@ class AppSettings {
         'themeMode': themeMode.name,
         'kugouApiBaseUrl': kugouApiBaseUrl,
         'autoCreatePlaylistSubfolder': autoCreatePlaylistSubfolder,
+        'sodaSignerUrl': sodaSignerUrl,
+        'sodaSignerToken': sodaSignerToken,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -77,6 +87,8 @@ class AppSettings {
       kugouApiBaseUrl: json['kugouApiBaseUrl'] as String? ?? '',
       autoCreatePlaylistSubfolder:
           json['autoCreatePlaylistSubfolder'] as bool? ?? true,
+      sodaSignerUrl: json['sodaSignerUrl'] as String? ?? '',
+      sodaSignerToken: json['sodaSignerToken'] as String? ?? '',
     );
   }
 }

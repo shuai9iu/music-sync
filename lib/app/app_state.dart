@@ -68,6 +68,7 @@ class AppState extends ChangeNotifier {
       _settings = _settings.copyWith(preferredQuality: AudioQuality.hires);
     }
     _downloadManager.setMaxConcurrent(_settings.maxConcurrentDownloads);
+    _applyPlatformSettings(_settings);
 
     final sessions = await _configStore.loadSessions();
     for (final adapter in _registry.all) {
@@ -100,9 +101,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _applyPlatformSettings(AppSettings s) {
+    final soda = _registry.byId('soda');
+    if (soda is SodaPlatform) {
+      soda.configureSigner(
+        url: s.sodaSignerUrl,
+        token: s.sodaSignerToken,
+      );
+    }
+  }
+
   Future<void> updateSettings(AppSettings next) async {
     _settings = next;
     _downloadManager.setMaxConcurrent(next.maxConcurrentDownloads);
+    _applyPlatformSettings(next);
     await _configStore.saveSettings(next);
     notifyListeners();
   }

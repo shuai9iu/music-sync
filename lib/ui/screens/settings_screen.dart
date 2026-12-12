@@ -184,6 +184,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
+        Text('汽水音乐完整音源', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextFormField(
+                  initialValue: s.sodaSignerUrl,
+                  decoration: const InputDecoration(
+                    labelText: '签名服务地址（可选）',
+                    hintText: 'https://example.com/sign',
+                  ),
+                  onChanged: (v) => widget.appState.updateSettings(
+                    s.copyWith(sodaSignerUrl: v.trim()),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: s.sodaSignerToken,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: '访问令牌（可选）',
+                    hintText: 'Bearer Token',
+                  ),
+                  onChanged: (v) => widget.appState.updateSettings(
+                    s.copyWith(sodaSignerToken: v.trim()),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '配置外部签名服务后，汽水音乐可获取完整整曲与无损音质；留空则仅试听片段。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
         Text('外观', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
         Card(

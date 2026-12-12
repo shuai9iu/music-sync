@@ -52,6 +52,13 @@ class SodaPlatform extends MusicPlatformAdapter {
   String _iid = '';
   String _sessionId = '';
   PlatformAccount? _account;
+  String _signerUrl = '';
+  String _signerToken = '';
+
+  void configureSigner({required String url, required String token}) {
+    _signerUrl = url.trim();
+    _signerToken = token.trim();
+  }
 
   String _qrMsToken = '';
   String _qrVerifyPortraitId = '';
@@ -990,18 +997,71 @@ class SodaPlatform extends MusicPlatformAdapter {
     final bodyStr = jsonEncode({
       'track_id': trackId,
       'media_type': 'track',
-      'queue_type': 'search_one_track',
-      'scene_name': 'search',
+      'queue_type': 'favorite_track_playlist',
+      'scene_name': 'library',
     });
+    final baseQuery = _pcQuery();
+    var targetUri = Uri.parse('$_baseUrl/luna/pc/track_v2')
+        .replace(queryParameters: baseQuery);
+    final reqHeaders = _pcHeaders({
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-SS-STUB': _md5HexUpper(bodyStr),
+    });
+
+    if (_signerUrl.isNotEmpty) {
+      final signResp = await _dio.post<dynamic>(
+        _signerUrl,
+        data: jsonEncode({
+          'url': targetUri.toString(),
+          'method': 'POST',
+          'body': bodyStr,
+          'ts_ms': DateTime.now().millisecondsSinceEpoch,
+          'headers': reqHeaders,
+        }),
+        options: Options(
+          contentType: 'application/json; charset=utf-8',
+          headers: {
+            'Accept': 'application/json',
+            if (_signerToken.isNotEmpty)
+              'Authorization': 'Bearer $_signerToken',
+          },
+        ),
+      );
+      if ((signResp.statusCode ?? 500) >= 400) {
+        throw PlatformException('签名服务返回错误 (${signResp.statusCode})，请检查服务地址与令牌');
+      }
+      final signData = signResp.data is String
+          ? jsonDecode(signResp.data as String)
+          : signResp.data;
+      if (signData is! Map<String, dynamic>) {
+        throw PlatformException('签名服务返回格式无效');
+      }
+      final signedHeaders = signData['headers'];
+      if (signedHeaders is Map) {
+        for (final entry in signedHeaders.entries) {
+          final k = entry.key.toString();
+          final v = entry.value?.toString() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) {
+            reqHeaders[k] = v;
+          }
+        }
+      }
+      final msToken = (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ?? '';
+      final aBogus = (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ?? '';
+      if (msToken.isNotEmpty || aBogus.isNotEmpty) {
+        targetUri = targetUri.replace(queryParameters: {
+          ...targetUri.queryParameters,
+          if (msToken.isNotEmpty) 'msToken': msToken,
+          if (aBogus.isNotEmpty) 'a_bogus': aBogus,
+        });
+      }
+    }
+
     final resp = await _dio.post<String>(
-      '$_baseUrl/luna/pc/track_v2',
-      queryParameters: _pcQuery(),
+      targetUri.toString(),
       data: bodyStr,
       options: Options(
-        contentType: 'application/json; charset=utf-8',
-        headers: _pcHeaders({
-          'X-SS-STUB': _md5HexUpper(bodyStr),
-        }),
+        headers: reqHeaders,
         responseType: ResponseType.plain,
       ),
     );
@@ -1011,6 +1071,9 @@ class SodaPlatform extends MusicPlatformAdapter {
       if (decoded is Map<String, dynamic> && decoded['track_player'] != null) {
         return decoded;
       }
+    }
+    if (_signerUrl.isNotEmpty) {
+      throw PlatformException('签名取流未返回有效音频，请检查签名服务或登录状态');
     }
     // Fallback 1: web track_v2 GET (matches libresoda web_track_v2_url)
     try {
