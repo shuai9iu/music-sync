@@ -20,6 +20,7 @@ class SodaPlatform extends MusicPlatformAdapter {
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 12),
               receiveTimeout: const Duration(seconds: 30),
+              headers: {'User-Agent': _webUa},
               validateStatus: (s) => s != null && s < 500,
             )) {
     if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
@@ -272,7 +273,16 @@ class SodaPlatform extends MusicPlatformAdapter {
     final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
         as Map<String, dynamic>;
     final data = payload['data'] as Map<String, dynamic>? ?? const {};
+    final errorCode = (data['error_code'] as num?)?.toInt() ?? 0;
+    final desc = (data['description'] ?? payload['message'] ?? '').toString().trim();
     final status = data['status']?.toString() ?? '';
+
+    if (errorCode != 0) {
+      return QrPollResult(
+        status: QrLoginStatus.failed,
+        message: desc.isNotEmpty ? '$desc (错误码: $errorCode)' : '登录校验失败 (错误码: $errorCode)',
+      );
+    }
 
     if (status == 'confirmed' || status == 'success') {
       var sid = _extractSessionId(resp.headers, payload);
@@ -296,13 +306,21 @@ class SodaPlatform extends MusicPlatformAdapter {
         await refreshAccount();
         return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
       }
-      return const QrPollResult(status: QrLoginStatus.failed, message: '未获取到登录凭据');
+      return const QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '扫码已确认，但未获取到 sessionid，请改用 Cookie 登录',
+      );
     } else if (status == 'scanned') {
-      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认');
+      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认登录');
     } else if (status == 'expired') {
-      return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期');
+      return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期，请刷新');
+    } else if (status == 'new' || status == 'waiting') {
+      return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码…');
     }
-    return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码');
+    return QrPollResult(
+      status: QrLoginStatus.failed,
+      message: desc.isNotEmpty ? desc : '未知扫码状态 ($status)',
+    );
   }
 
   @override

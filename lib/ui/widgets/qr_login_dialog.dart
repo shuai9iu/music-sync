@@ -81,12 +81,18 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
       if (!mounted) return;
       switch (result.status) {
         case QrLoginStatus.waiting:
-          setState(() => _statusText = result.message ?? '等待扫码…');
+          setState(() {
+            _statusText = result.message ?? '等待扫码…';
+            _error = null;
+          });
           break;
         case QrLoginStatus.scanned:
-          setState(() => _statusText = result.scannedNickname != null
-              ? '已扫码 (${result.scannedNickname})，请在手机上确认'
-              : (result.message ?? '已扫码，请在手机上确认'));
+          setState(() {
+            _statusText = result.scannedNickname != null
+                ? '已扫码 (${result.scannedNickname})，请在手机上确认'
+                : (result.message ?? '已扫码，请在手机上确认');
+            _error = null;
+          });
           break;
         case QrLoginStatus.confirmed:
           _pollTimer?.cancel();
@@ -99,16 +105,23 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           _pollTimer?.cancel();
           setState(() {
             _statusText = '二维码已过期，请点击刷新';
-            _error = result.message;
+            _error = result.message ?? '二维码已过期';
           });
           break;
         case QrLoginStatus.failed:
-          setState(() => _error = result.message ?? '登录失败');
+          _pollTimer?.cancel();
+          setState(() {
+            _statusText = '登录失败';
+            _error = result.message ?? '登录失败，请刷新重试或改用 Cookie 登录';
+          });
           break;
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _statusText = '轮询中：${e.toString()}');
+      setState(() {
+        _statusText = '状态检测异常';
+        _error = '状态查询失败：${e.toString()}';
+      });
     }
   }
 
