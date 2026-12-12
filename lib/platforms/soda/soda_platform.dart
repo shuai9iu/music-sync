@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
@@ -34,17 +35,28 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   static const String _baseUrl = 'https://api.qishui.com';
   static const String _aid = '386088';
+  static const String _passportUa = 'LunaPC/3.0.0(290101097)';
   static const String _webUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+  static const int _minCheckIntervalMs = 2500;
+  static const int _rateLimitCooldownMs = 5000;
 
   final Dio _dio;
   final Random _random = Random();
   final Map<String, String> _qrCookies = {};
 
+  String _deviceId = '';
   String _iid = '';
   String _sessionId = '';
   PlatformAccount? _account;
+
+  String _qrMsToken = '';
+  String _qrVerifyPortraitId = '';
+  bool _qrIsFrontier = false;
+  DateTime? _qrCooldownUntil;
+  DateTime? _qrLastCheckAt;
+  QrPollResult? _qrLastResult;
 
   @override
   String get id => 'soda';
@@ -82,13 +94,117 @@ class SodaPlatform extends MusicPlatformAdapter {
   @override
   PlatformAccount? get currentAccount => _account;
 
+  String _randomDigits(int length) {
+    final first = 1 + _random.nextInt(8);
+    final rest = List.generate(length - 1, (_) => _random.nextInt(10)).join();
+    return '$first$rest';
+  }
+
+  String _ensureDeviceId() {
+    if (_deviceId.isNotEmpty) return _deviceId;
+    _deviceId = _randomDigits(16);
+    return _deviceId;
+  }
+
   String _ensureIid() {
     if (_iid.isNotEmpty) return _iid;
-    final first = 1 + _random.nextInt(9);
-    final rest = List.generate(18, (_) => _random.nextInt(10)).join();
-    _iid = '$first$rest';
+    _iid = _randomDigits(15);
     return _iid;
   }
+
+  String _randomHex(int bytesLen) => List.generate(
+        bytesLen,
+        (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+
+  String _randomBizTraceId() =>
+      '${DateTime.now().millisecondsSinceEpoch.toRadixString(16)}${_randomHex(4)}';
+
+  String _randomUuid() {
+    final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}';
+  }
+
+  String _randomMsToken() {
+    final bytes = List<int>.generate(88, (_) => _random.nextInt(256));
+    return '${base64UrlEncode(bytes).replaceAll('=', '')}==';
+  }
+
+  Map<String, String> _commonPassportParams(String bizTraceId) => {
+        'passport_jssdk_version': '2.4.13',
+        'passport_jssdk_type': 'normal',
+        'is_from_ttaccountsdk': '1',
+        'aid': _aid,
+        'language': 'zh',
+        'account_sdk_source': 'web',
+        'p_js_v': '2.4.13',
+        'p_js_t': 'pro',
+        'p_zt': '3.3.5',
+        'p_ver': '1.0.29',
+        'request_host': 'app://resources',
+        'p_bd': '1.0.0.41',
+        'is_new_login': '1',
+        'is_from_iesaccountsaas': '1',
+        'device_platform': 'PC',
+        'version_code': '3.5.2',
+        'account_sdk_source_info': '00',
+        'biz_trace_id': bizTraceId,
+        'device_id': _ensureDeviceId(),
+        'install_id': _ensureIid(),
+        'did': _ensureDeviceId(),
+        'iid': _ensureIid(),
+        'msToken': _qrMsToken,
+      };
+
+  void _mergeSetCookies(List<String> lines) {
+    const ignoreNames = {
+      'path',
+      'domain',
+      'expires',
+      'max-age',
+      'samesite',
+      'secure',
+      'httponly',
+    };
+    for (final line in lines) {
+      final first = line.split(';').first;
+      final idx = first.indexOf('=');
+      if (idx <= 0) continue;
+      final name = first.substring(0, idx).trim();
+      final value = first.substring(idx + 1).trim();
+      if (name.isEmpty || value.isEmpty || ignoreNames.contains(name.toLowerCase())) {
+        continue;
+      }
+      _qrCookies[name] = value;
+    }
+  }
+
+  void _mergeCookieString(String raw) {
+    for (final part in raw.split(';')) {
+      final idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      final name = part.substring(0, idx).trim();
+      final value = part.substring(idx + 1).trim();
+      if (name.isNotEmpty && value.isNotEmpty) {
+        _qrCookies[name] = value;
+      }
+    }
+  }
+
+  String _cookieHeader() =>
+      _qrCookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+  String _encodeFormBody(Map<String, String> params) => params.entries
+      .map((e) =>
+          '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+      .join('&');
+
+  String _md5HexUpper(String input) =>
+      md5.convert(utf8.encode(input)).toString().toUpperCase();
 
   Map<String, String> _pcQuery([Map<String, String>? extra]) => {
         'aid': _aid,
@@ -114,9 +230,12 @@ class SodaPlatform extends MusicPlatformAdapter {
     _sessionId = '';
     _account = null;
     if (saved == null) {
+      _ensureDeviceId();
       _ensureIid();
       return;
     }
+    _deviceId = (saved['deviceId'] as String?) ?? '';
+    _ensureDeviceId();
     _iid = (saved['iid'] as String?) ?? '';
     _ensureIid();
     _sessionId = (saved['sessionId'] as String?) ?? '';
@@ -128,6 +247,7 @@ class SodaPlatform extends MusicPlatformAdapter {
   @override
   Map<String, dynamic>? exportSession() {
     return {
+      'deviceId': _ensureDeviceId(),
       'iid': _ensureIid(),
       'sessionId': _sessionId,
       'account': _account?.toJson(),
@@ -191,49 +311,48 @@ class SodaPlatform extends MusicPlatformAdapter {
   @override
   Future<QrLoginSession> startQrLogin() async {
     _qrCookies.clear();
+    _qrCooldownUntil = null;
+    _qrLastCheckAt = null;
+    _qrLastResult = null;
+    _qrIsFrontier = false;
+    _qrMsToken = _randomMsToken();
+    _qrVerifyPortraitId = '${_randomUuid()}.login';
+
+    final bizTraceId = _randomBizTraceId();
     final resp = await _dio.get<dynamic>(
       '$_baseUrl/passport/web/get_qrcode/',
       queryParameters: {
-        'passport_jssdk_version': '2.4.13',
-        'passport_jssdk_type': 'normal',
-        'is_from_ttaccountsdk': '1',
-        'aid': _aid,
+        ..._commonPassportParams(bizTraceId),
         'next': _baseUrl,
         'need_logo': 'false',
         'need_short_url': 'false',
         'is_new_login': '1',
       },
+      options: Options(headers: {
+        'Accept': 'application/json, text/javascript',
+        'User-Agent': _passportUa,
+        'x-tt-passport-verify-portrait': _qrVerifyPortraitId,
+        'x-tt-passport-trace-id': bizTraceId,
+      }),
     );
-    for (final line in resp.headers.map['set-cookie'] ?? const <String>[]) {
-      final first = line.split(';').first;
-      final idx = first.indexOf('=');
-      if (idx > 0) {
-        _qrCookies[first.substring(0, idx).trim()] =
-            first.substring(idx + 1).trim();
-      }
-    }
+    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[]);
     final payload = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
     final data = payload?['data'] as Map<String, dynamic>?;
-    final token = data?['token']?.toString() ?? '';
-    var qrIndexUrl = data?['qrcode_index_url']?.toString() ?? '';
-    if (token.isEmpty) {
-      throw PlatformException('获取汽水音乐登录二维码失败');
+    final token = data?['token']?.toString().trim() ?? '';
+    final message = payload?['message']?.toString() ?? '';
+    final errorCode = (data?['error_code'] as num?)?.toInt() ?? 0;
+    final desc = data?['description']?.toString().trim() ?? '';
+    if (message != 'success' || errorCode != 0 || token.isEmpty) {
+      throw PlatformException(desc.isNotEmpty ? desc : '获取汽水音乐登录二维码失败');
     }
-    if (qrIndexUrl.contains('/ucenter_web/app/sdk-next')) {
-      final parsed = Uri.tryParse(qrIndexUrl);
-      if (parsed != null) {
-        qrIndexUrl = parsed.replace(path: '/light/invoke/scan_login').toString();
-      } else {
-        qrIndexUrl = qrIndexUrl.replaceFirst(
-          '/ucenter_web/app/sdk-next',
-          '/light/invoke/scan_login',
-        );
-      }
-    } else if (qrIndexUrl.isEmpty) {
-      qrIndexUrl =
-          'https://bff-pc.qishui.com/light/invoke/scan_login?qr_source_aid=$_aid&token=$token&uc_sdk=scan-auth';
+
+    // Use qrcode_index_url as-is (do NOT rewrite sdk-next to light/invoke/scan_login,
+    // which causes the server to get stuck on `scanned` instead of `confirmed`).
+    final qrIndexUrl = data?['qrcode_index_url']?.toString().trim() ?? '';
+    if (qrIndexUrl.isEmpty) {
+      throw PlatformException('获取汽水音乐登录二维码失败：缺少扫码地址');
     }
-    // Render rewritten URL locally instead of server PNG (which embeds retired sdk-next URL).
+    _qrIsFrontier = data?['is_frontier'] == true;
     return QrLoginSession(
       key: token,
       qrContent: qrIndexUrl,
@@ -241,62 +360,149 @@ class SodaPlatform extends MusicPlatformAdapter {
   }
 
   String _extractSessionId(Headers headers, Map<String, dynamic> payload) {
-    final setCookies = headers.map['set-cookie'] ?? const <String>[];
-    for (final line in setCookies) {
-      final m = RegExp(r'sessionid=([^;]+)').firstMatch(line);
-      if (m != null && m.group(1)!.isNotEmpty) return m.group(1)!;
-    }
+    _mergeSetCookies(headers.map['set-cookie'] ?? const <String>[]);
     final data = payload['data'] as Map<String, dynamic>?;
-    final direct = data?['sessionid']?.toString().trim() ?? '';
-    if (direct.isNotEmpty) return direct;
+    for (final key in const ['session_cookie', 'cookie']) {
+      final v1 = data?[key]?.toString().trim() ?? '';
+      if (v1.isNotEmpty) _mergeCookieString(v1);
+      final v2 = payload[key]?.toString().trim() ?? '';
+      if (v2.isNotEmpty) _mergeCookieString(v2);
+    }
+    for (final key in const ['sessionid', 'session_id']) {
+      final direct = data?[key]?.toString().trim() ?? '';
+      if (direct.isNotEmpty) _qrCookies['sessionid'] = direct;
+    }
+    final auth = data?['auth'];
+    if (auth is Map) {
+      for (final key in const ['sessionid', 'session_id']) {
+        final v = auth[key]?.toString().trim() ?? '';
+        if (v.isNotEmpty) _qrCookies['sessionid'] = v;
+      }
+    }
     final redirect = data?['redirect_url']?.toString() ?? '';
     if (redirect.isNotEmpty) {
       final uri = Uri.tryParse(redirect);
       final sid = uri?.queryParameters['sessionid'];
-      if (sid != null && sid.isNotEmpty) return sid;
+      if (sid != null && sid.isNotEmpty) _qrCookies['sessionid'] = sid;
     }
-    return '';
+    for (final key in const ['sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt']) {
+      final val = _qrCookies[key]?.trim() ?? '';
+      if (val.isNotEmpty && key == 'sessionid') return val;
+    }
+    return _qrCookies['sessionid_ss']?.trim() ?? '';
+  }
+
+  Future<void> _harvestRedirectCookies(String startUrl) async {
+    var currentUrl = startUrl;
+    for (var hop = 0; hop < 5; hop++) {
+      final cookieHeader = _cookieHeader();
+      final rResp = await _dio.get<dynamic>(
+        currentUrl,
+        options: Options(
+          followRedirects: false,
+          validateStatus: (_) => true,
+          headers: {
+            'Accept': 'application/json, text/javascript',
+            'User-Agent': _passportUa,
+            if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+          },
+        ),
+      );
+      _mergeSetCookies(rResp.headers.map['set-cookie'] ?? const <String>[]);
+      if ((_qrCookies['sessionid'] ?? '').isNotEmpty) return;
+      final location = rResp.headers.value('location')?.trim() ?? '';
+      if (location.isEmpty) return;
+      currentUrl = Uri.parse(currentUrl).resolve(location).toString();
+    }
   }
 
   @override
   Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
-    final qrCookieHeader = _qrCookies.entries
-        .map((e) => '${e.key}=${e.value}')
-        .join('; ');
+    final now = DateTime.now();
+    if (_qrCooldownUntil != null && now.isBefore(_qrCooldownUntil!)) {
+      if (_qrLastResult != null) return _qrLastResult!;
+    }
+    if (_qrLastResult != null &&
+        _qrLastCheckAt != null &&
+        now.difference(_qrLastCheckAt!).inMilliseconds < _minCheckIntervalMs) {
+      return _qrLastResult!;
+    }
+
+    final bizTraceId = _randomBizTraceId();
+    final bodyStr = _encodeFormBody({
+      'need_logo': 'false',
+      'need_short_url': 'false',
+      'is_frontier': _qrIsFrontier ? 'true' : 'false',
+      'token': session.key,
+      'is_new_login': '1',
+      'next': _baseUrl,
+    });
+    final cookieHeader = _cookieHeader();
+
     final resp = await _dio.post<dynamic>(
       '$_baseUrl/passport/web/check_qrconnect/',
-      queryParameters: {
-        'passport_jssdk_version': '2.4.13',
-        'passport_jssdk_type': 'normal',
-        'is_from_ttaccountsdk': '1',
-        'aid': _aid,
-        'iid': _ensureIid(),
-      },
-      data: {
-        'need_logo': 'false',
-        'need_short_url': 'false',
-        'is_frontier': 'true',
-        'token': session.key,
-        'is_new_login': '1',
-        'next': _baseUrl,
-      },
+      queryParameters: _commonPassportParams(bizTraceId),
+      data: bodyStr,
       options: Options(
-        contentType: Headers.formUrlEncodedContentType,
         headers: {
-          if (qrCookieHeader.isNotEmpty) 'Cookie': qrCookieHeader,
+          'Accept': 'application/json, text/javascript',
+          'User-Agent': _passportUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'x-ss-stub': _md5HexUpper(bodyStr),
+          'x-tt-passport-verify-portrait': _qrVerifyPortraitId,
+          'x-tt-passport-trace-id': bizTraceId,
+          if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
         },
       ),
     );
+    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[]);
     final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
         as Map<String, dynamic>;
     final data = payload['data'] as Map<String, dynamic>? ?? const {};
     final errorCode = (data['error_code'] as num?)?.toInt() ?? 0;
     final desc = (data['description'] ?? payload['message'] ?? '').toString().trim();
-    final status = data['status']?.toString() ?? '';
+    final rawStatus = (data['status']?.toString() ?? '').trim().toLowerCase();
+    final confirmed = rawStatus == '3' ||
+        rawStatus == 'confirmed' ||
+        rawStatus == 'success' ||
+        data['logged_in'] == true ||
+        data['session_cookie'] != null;
 
-    if (errorCode != 0) {
+    if (errorCode == 2046) {
+      return const QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '汽水账号触发二次安全验证，请切换到上方「Cookie / Token」标签页粘贴 sessionid 登录',
+      );
+    }
+
+    if (errorCode == 2 ||
+        rawStatus == 'expired' ||
+        rawStatus == 'expire' ||
+        rawStatus == 'timeout') {
+      return const QrPollResult(
+        status: QrLoginStatus.expired,
+        message: '二维码已过期，请刷新',
+      );
+    }
+
+    if (errorCode == 7 && !confirmed) {
+      _qrCooldownUntil = now.add(const Duration(milliseconds: _rateLimitCooldownMs));
+      _qrLastCheckAt = now;
+      final res = _qrLastResult ??
+          const QrPollResult(
+            status: QrLoginStatus.waiting,
+            message: '汽水正在确认登录，请稍候…',
+          );
+      _qrLastResult = res;
+      return res;
+    }
+
+    if (errorCode != 0 &&
+        !confirmed &&
+        !desc.contains('访问太频繁') &&
+        !desc.contains('操作频繁')) {
       final hint = errorCode == 2156
-          ? '汽水扫码触发字节风控 ($errorCode)，请切换到上方「Cookie / Token」标签页粘贴 sessionid 登录'
+          ? '汽水扫码触发风控 ($errorCode)，请切换到上方「Cookie / Token」标签页粘贴 sessionid 登录'
           : (desc.isNotEmpty ? '$desc (错误码: $errorCode)' : '登录校验失败 (错误码: $errorCode)');
       return QrPollResult(
         status: QrLoginStatus.failed,
@@ -304,43 +510,43 @@ class SodaPlatform extends MusicPlatformAdapter {
       );
     }
 
-    if (status == 'confirmed' || status == 'success') {
+    if (confirmed) {
       var sid = _extractSessionId(resp.headers, payload);
       if (sid.isEmpty) {
-        final redirectUrl = data['redirect_url']?.toString() ?? '';
+        final redirectUrl = data['redirect_url']?.toString().trim() ?? '';
         if (redirectUrl.isNotEmpty) {
           try {
-            final rResp = await _dio.get<dynamic>(
-              redirectUrl,
-              options: Options(
-                followRedirects: true,
-                validateStatus: (_) => true,
-              ),
-            );
-            sid = _extractSessionId(rResp.headers, const {});
+            await _harvestRedirectCookies(redirectUrl);
+            sid = _extractSessionId(Headers(), const {});
           } catch (_) {}
         }
       }
       if (sid.isNotEmpty) {
         _sessionId = sid;
-        await refreshAccount();
-        return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
+        final acc = await refreshAccount();
+        if (acc != null) {
+          return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
+        }
+        _sessionId = '';
       }
       return const QrPollResult(
         status: QrLoginStatus.failed,
-        message: '扫码已确认，但未获取到 sessionid，请改用 Cookie 登录',
+        message: '扫码已确认，但未获取到有效登录态，请切换到「Cookie / Token」标签页粘贴 sessionid 登录',
       );
-    } else if (status == 'scanned') {
-      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认登录');
-    } else if (status == 'expired') {
-      return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期，请刷新');
-    } else if (status == 'new' || status == 'waiting') {
-      return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码…');
     }
-    return QrPollResult(
-      status: QrLoginStatus.failed,
-      message: desc.isNotEmpty ? desc : '未知扫码状态 ($status)',
-    );
+
+    final res = (rawStatus == 'scanned' || rawStatus == '2')
+        ? const QrPollResult(
+            status: QrLoginStatus.scanned,
+            message: '已扫码，请在手机上确认登录',
+          )
+        : const QrPollResult(
+            status: QrLoginStatus.waiting,
+            message: '等待扫码…',
+          );
+    _qrLastResult = res;
+    _qrLastCheckAt = now;
+    return res;
   }
 
   @override

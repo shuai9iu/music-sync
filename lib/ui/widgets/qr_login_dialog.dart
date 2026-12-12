@@ -63,7 +63,8 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
             ? '请使用「汽水音乐」或「抖音」App 扫码登录'
             : '请使用 ${widget.adapter.displayName} 客户端扫码登录';
       });
-      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+      _pollTimer =
+          Timer.periodic(const Duration(milliseconds: 2600), (_) => _poll());
     } catch (e) {
       if (!mounted) return;
       setState(() {
