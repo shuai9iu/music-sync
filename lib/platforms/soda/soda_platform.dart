@@ -62,7 +62,8 @@ class SodaPlatform extends MusicPlatformAdapter {
   Color get accentColor => const Color(0xFF00BFA5);
 
   @override
-  String get loginHint => '请使用「抖音 App」扫码登录（汽水音乐与抖音账号互通），或粘贴 sessionid。';
+  String get loginHint =>
+      '若扫码触发风控，可在浏览器登录 music.douyin.com 后，从 Cookie 中复制 sessionid 粘贴到此处。';
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
@@ -278,9 +279,12 @@ class SodaPlatform extends MusicPlatformAdapter {
     final status = data['status']?.toString() ?? '';
 
     if (errorCode != 0) {
+      final hint = errorCode == 2156
+          ? '汽水扫码触发字节风控 ($errorCode)，请切换到上方「Cookie / Token」标签页粘贴 sessionid 登录'
+          : (desc.isNotEmpty ? '$desc (错误码: $errorCode)' : '登录校验失败 (错误码: $errorCode)');
       return QrPollResult(
         status: QrLoginStatus.failed,
-        message: desc.isNotEmpty ? '$desc (错误码: $errorCode)' : '登录校验失败 (错误码: $errorCode)',
+        message: hint,
       );
     }
 
