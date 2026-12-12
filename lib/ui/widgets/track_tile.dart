@@ -9,6 +9,7 @@ class TrackTile extends StatelessWidget {
     required this.track,
     this.onDownload,
     this.onPlay,
+    this.onLongPress,
     this.selected,
     this.onSelectChanged,
     this.trailing,
@@ -17,6 +18,7 @@ class TrackTile extends StatelessWidget {
   final Track track;
   final VoidCallback? onDownload;
   final VoidCallback? onPlay;
+  final VoidCallback? onLongPress;
   final bool? selected;
   final ValueChanged<bool?>? onSelectChanged;
   final Widget? trailing;
@@ -25,10 +27,10 @@ class TrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      onTap: onPlay ??
-          (selected != null && onSelectChanged != null
-              ? () => onSelectChanged!(!selected!)
-              : null),
+      onTap: (selected != null && onSelectChanged != null)
+          ? () => onSelectChanged!(!selected!)
+          : onPlay,
+      onLongPress: onLongPress,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       leading: Row(
         mainAxisSize: MainAxisSize.min,

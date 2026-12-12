@@ -28,7 +28,6 @@ class PlaylistDetailPage extends StatefulWidget {
 }
 
 class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
-  final ScrollController _scrollCtrl = ScrollController();
   final List<Track> _tracks = [];
   final Set<String> _selectedIds = {};
 
@@ -37,6 +36,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   String? _cursor;
   bool _hasMore = true;
   bool _loading = false;
+  bool _selectionMode = false;
+  bool _disposed = false;
   String? _error;
 
   @override
@@ -47,55 +48,49 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       _tracks.addAll(widget.preloadedDetail!.tracks);
       _hasMore = false;
     } else {
-      _loadNextPage();
+      _loadAllInBackground();
     }
-    _scrollCtrl.addListener(_onScroll);
   }
 
   @override
   void dispose() {
-    _scrollCtrl.dispose();
+    _disposed = true;
     super.dispose();
   }
 
-  void _onScroll() {
-    if (_scrollCtrl.position.pixels >=
-            _scrollCtrl.position.maxScrollExtent - 280 &&
-        !_loading &&
-        _hasMore) {
-      _loadNextPage();
-    }
-  }
-
-  Future<void> _loadNextPage() async {
+  Future<void> _loadAllInBackground() async {
     final pid = widget.playlistId ?? _summary?.playlistId;
-    if (pid == null || _loading || !_hasMore) return;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final result = await widget.adapter.getPlaylistPage(
-        pid,
-        page: _page,
-        pageSize: 50,
-        cursor: _cursor,
-      );
-      if (!mounted) return;
+    if (pid == null) return;
+    while (_hasMore && !_disposed && mounted) {
       setState(() {
-        _summary = result.summary;
-        _tracks.addAll(result.tracks);
-        _hasMore = result.hasMore;
-        _cursor = result.nextCursor;
-        _page++;
-        _loading = false;
+        _loading = true;
+        _error = null;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
+      try {
+        final result = await widget.adapter.getPlaylistPage(
+          pid,
+          page: _page,
+          pageSize: 50,
+          cursor: _cursor,
+        );
+        if (_disposed || !mounted) return;
+        setState(() {
+          _summary = result.summary;
+          _tracks.addAll(result.tracks);
+          _hasMore = result.hasMore;
+          _cursor = result.nextCursor;
+          _page++;
+          _loading = false;
+        });
+      } catch (e) {
+        if (_disposed || !mounted) return;
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+          _hasMore = false;
+        });
+        break;
+      }
     }
   }
 
@@ -108,10 +103,24 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     );
   }
 
+  void _enterSelectionMode(Track initialTrack) {
+    setState(() {
+      _selectionMode = true;
+      _selectedIds.add(initialTrack.uniqueKey);
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedIds.clear();
+    });
+  }
+
   Future<void> _showDownloadConfirmCard() async {
-    final chosen = _selectedIds.isEmpty
-        ? List<Track>.from(_tracks)
-        : _tracks.where((t) => _selectedIds.contains(t.uniqueKey)).toList();
+    final chosen = _tracks
+        .where((t) => _selectedIds.contains(t.uniqueKey))
+        .toList();
     if (chosen.isEmpty) return;
 
     final scheme = Theme.of(context).colorScheme;
@@ -222,7 +231,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已添加 ${chosen.length} 首歌曲到下载队列')),
       );
-      setState(() => _selectedIds.clear());
+      _exitSelectionMode();
     }
   }
 
@@ -232,134 +241,159 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     final allSelected =
         _tracks.isNotEmpty && _selectedIds.length == _tracks.length;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_summary?.title ?? '歌单详情'),
-        actions: [
-          if (_tracks.isNotEmpty)
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  if (allSelected) {
-                    _selectedIds.clear();
-                  } else {
-                    _selectedIds.addAll(_tracks.map((t) => t.uniqueKey));
-                  }
-                });
-              },
-              child: Text(allSelected ? '取消全选' : '全选已加载'),
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_summary != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: _summary!.coverUrl != null &&
-                            _summary!.coverUrl!.isNotEmpty
-                        ? Image.network(
-                            _summary!.coverUrl!,
-                            width: 56,
-                            height: 56,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => _coverFallback(scheme),
-                          )
-                        : _coverFallback(scheme),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _summary!.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '已加载 ${_tracks.length}'
-                          '${_summary!.trackCount > 0 ? ' / ${_summary!.trackCount}' : ''} 首'
-                          '${_hasMore ? '（下滑自动加载更多）' : ''}',
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Text(
-                _error!,
-                style: TextStyle(color: scheme.error),
-              ),
-            ),
-          const Divider(height: 1),
-          Expanded(
-            child: _tracks.isEmpty && _loading
-                ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
-                    controller: _scrollCtrl,
-                    itemCount: _tracks.length + (_hasMore ? 1 : 0),
-                    itemBuilder: (context, index) {
-                      if (index >= _tracks.length) {
-                        return const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 20),
-                          child: Center(child: CircularProgressIndicator()),
-                        );
-                      }
-                      final track = _tracks[index];
-                      final isSelected = _selectedIds.contains(track.uniqueKey);
-                      return TrackTile(
-                        track: track,
-                        selected: isSelected,
-                        onSelectChanged: (v) {
-                          setState(() {
-                            if (v == true) {
-                              _selectedIds.add(track.uniqueKey);
-                            } else {
-                              _selectedIds.remove(track.uniqueKey);
-                            }
-                          });
-                        },
-                        onPlay: () => _playTrack(track),
-                      );
-                    },
-                  ),
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) {
+          _exitSelectionMode();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: _selectionMode
+              ? IconButton(
+                  onPressed: _exitSelectionMode,
+                  icon: const Icon(Icons.close_rounded),
+                  tooltip: '取消多选',
+                )
+              : null,
+          title: Text(
+            _selectionMode
+                ? '已选 ${_selectedIds.length} 首'
+                : (_summary?.title ?? '歌单详情'),
           ),
-        ],
-      ),
-      bottomNavigationBar: _tracks.isEmpty
-          ? null
-          : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton.icon(
-                  onPressed: _showDownloadConfirmCard,
-                  icon: const Icon(Icons.download_for_offline_rounded),
-                  label: Text(
-                    _selectedIds.isNotEmpty
-                        ? '确认下载已选 (${_selectedIds.length} 首)'
-                        : '确认下载已加载 (${_tracks.length} 首)',
+          actions: [
+            if (_selectionMode && _tracks.isNotEmpty)
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    if (allSelected) {
+                      _selectedIds.clear();
+                    } else {
+                      _selectedIds.addAll(_tracks.map((t) => t.uniqueKey));
+                    }
+                  });
+                },
+                child: Text(allSelected ? '取消全选' : '全选'),
+              ),
+          ],
+        ),
+        body: Column(
+          children: [
+            if (_summary != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: _summary!.coverUrl != null &&
+                              _summary!.coverUrl!.isNotEmpty
+                          ? Image.network(
+                              _summary!.coverUrl!,
+                              width: 56,
+                              height: 56,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => _coverFallback(scheme),
+                            )
+                          : _coverFallback(scheme),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _summary!.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '已加载 ${_tracks.length}'
+                            '${_summary!.trackCount > 0 ? ' / ${_summary!.trackCount}' : ''} 首'
+                            '${_hasMore ? ' · 后台加载中…' : ' · 长按歌曲可多选'}',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (_loading && _tracks.isNotEmpty) const LinearProgressIndicator(),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: scheme.error),
+                ),
+              ),
+            const Divider(height: 1),
+            Expanded(
+              child: _tracks.isEmpty && _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView.builder(
+                      itemCount: _tracks.length,
+                      itemBuilder: (context, index) {
+                        final track = _tracks[index];
+                        final isSelected = _selectedIds.contains(track.uniqueKey);
+                        return TrackTile(
+                          track: track,
+                          selected: _selectionMode ? isSelected : null,
+                          onSelectChanged: _selectionMode
+                              ? (v) {
+                                  setState(() {
+                                    if (v == true) {
+                                      _selectedIds.add(track.uniqueKey);
+                                    } else {
+                                      _selectedIds.remove(track.uniqueKey);
+                                    }
+                                  });
+                                }
+                              : null,
+                          onLongPress: _selectionMode
+                              ? null
+                              : () => _enterSelectionMode(track),
+                          onPlay: () => _playTrack(track),
+                          onDownload: _selectionMode
+                              ? null
+                              : () {
+                                  widget.appState.downloadTrack(
+                                    track,
+                                    subfolder: _summary?.title,
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('已加入下载队列：${track.title}')),
+                                  );
+                                },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+        bottomNavigationBar: !_selectionMode
+            ? null
+            : SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: FilledButton.icon(
+                    onPressed: _selectedIds.isEmpty ? null : _showDownloadConfirmCard,
+                    icon: const Icon(Icons.download_for_offline_rounded),
+                    label: Text('下载已选 (${_selectedIds.length} 首)'),
                   ),
                 ),
               ),
-            ),
+      ),
     );
   }
 
