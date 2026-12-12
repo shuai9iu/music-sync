@@ -216,7 +216,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '配置外部签名服务后，汽水音乐可获取完整整曲与无损音质；留空则仅试听片段。',
+                  '默认已填入公共签名服务，可获取汽水完整整曲与无损音质；也可替换为自建服务地址。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],

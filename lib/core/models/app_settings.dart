@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import 'audio_quality.dart';
 
 class AppSettings {
+  static const String defaultSodaSignerUrl = 'https://signer.lingchuanbio.com/sign';
+  static const String defaultSodaSignerToken =
+      'b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359';
+
   const AppSettings({
     this.downloadDirectory = '',
     this.repositoryDirectory = '',
@@ -12,8 +16,8 @@ class AppSettings {
     this.themeMode = ThemeMode.system,
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
-    this.sodaSignerUrl = '',
-    this.sodaSignerToken = '',
+    this.sodaSignerUrl = defaultSodaSignerUrl,
+    this.sodaSignerToken = defaultSodaSignerToken,
   });
 
   final String downloadDirectory;
@@ -87,8 +91,14 @@ class AppSettings {
       kugouApiBaseUrl: json['kugouApiBaseUrl'] as String? ?? '',
       autoCreatePlaylistSubfolder:
           json['autoCreatePlaylistSubfolder'] as bool? ?? true,
-      sodaSignerUrl: json['sodaSignerUrl'] as String? ?? '',
-      sodaSignerToken: json['sodaSignerToken'] as String? ?? '',
+      sodaSignerUrl:
+          (json['sodaSignerUrl'] as String?)?.isNotEmpty == true
+              ? json['sodaSignerUrl'] as String
+              : defaultSodaSignerUrl,
+      sodaSignerToken:
+          (json['sodaSignerToken'] as String?)?.isNotEmpty == true
+              ? json['sodaSignerToken'] as String
+              : defaultSodaSignerToken,
     );
   }
 }
