@@ -10,11 +10,22 @@ import '../models/audio_quality.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
 
+class _StreamTarget {
+  const _StreamTarget(this.url, this.headers);
+  final String url;
+  final Map<String, String> headers;
+}
+
 class PlayerService extends ChangeNotifier {
   PlayerService({required PlatformRegistry registry}) : _registry = registry;
 
   final PlatformRegistry _registry;
   AudioPlayer? _player;
+  HttpServer? _proxyServer;
+  HttpClient? _directHttp;
+  final Map<String, _StreamTarget> _targets = {};
+  int _seq = 0;
+
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<PlayerState>? _stateSub;
@@ -52,6 +63,74 @@ class PlayerService extends ChangeNotifier {
     });
     _player = player;
     return player;
+  }
+
+  Future<String> _registerStreamProxy(
+    String url,
+    Map<String, String> headers,
+    String extension,
+  ) async {
+    _directHttp ??= (HttpClient()..findProxy = (_) => 'DIRECT');
+    if (_proxyServer == null) {
+      _proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _proxyServer!.listen(_handleProxyRequest);
+    }
+    _seq++;
+    final token = '$_seq';
+    _targets[token] = _StreamTarget(url, headers);
+    if (_targets.length > 8) {
+      _targets.remove(_targets.keys.first);
+    }
+    final ext = extension.startsWith('.') ? extension : '.$extension';
+    return 'http://127.0.0.1:${_proxyServer!.port}/stream/$token$ext';
+  }
+
+  Future<void> _handleProxyRequest(HttpRequest req) async {
+    try {
+      final segs = req.uri.pathSegments;
+      if (segs.length < 2 || segs[0] != 'stream') {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      final rawToken = segs[1].split('.').first;
+      final target = _targets[rawToken];
+      if (target == null) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+
+      final upstreamReq = await _directHttp!.openUrl(
+        req.method,
+        Uri.parse(target.url),
+      );
+      for (final entry in target.headers.entries) {
+        upstreamReq.headers.set(entry.key, entry.value);
+      }
+      final range = req.headers.value(HttpHeaders.rangeHeader);
+      if (range != null) {
+        upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
+      }
+
+      final upstreamResp = await upstreamReq.close();
+      req.response.statusCode = upstreamResp.statusCode;
+      for (final h in const [
+        HttpHeaders.contentTypeHeader,
+        HttpHeaders.contentLengthHeader,
+        HttpHeaders.contentRangeHeader,
+        HttpHeaders.acceptRangesHeader,
+      ]) {
+        final v = upstreamResp.headers.value(h);
+        if (v != null) req.response.headers.set(h, v);
+      }
+      await upstreamResp.pipe(req.response);
+    } catch (_) {
+      try {
+        req.response.statusCode = HttpStatus.badGateway;
+        await req.response.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> playTrack(Track track) async {
@@ -93,13 +172,21 @@ class PlayerService extends ChangeNotifier {
         );
         await player.play(DeviceFileSource(finalPath));
       } else {
-        await player.play(UrlSource(stream.url));
+        final localUrl = await _registerStreamProxy(
+          stream.url,
+          stream.headers,
+          stream.extension,
+        );
+        await player.play(UrlSource(localUrl));
       }
       _isLoading = false;
       notifyListeners();
     } catch (e) {
       _isLoading = false;
-      _error = e.toString();
+      final msg = e.toString();
+      _error = msg.contains('LinuxAudioError') || msg.contains('PlatformException(')
+          ? '播放流加载失败，请检查网络连接或稍后重试'
+          : msg;
       notifyListeners();
     }
   }
@@ -124,6 +211,8 @@ class PlayerService extends ChangeNotifier {
     _durSub?.cancel();
     _stateSub?.cancel();
     _player?.dispose();
+    _proxyServer?.close(force: true);
+    _directHttp?.close(force: true);
     super.dispose();
   }
 }
