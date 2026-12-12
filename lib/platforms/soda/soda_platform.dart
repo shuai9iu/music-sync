@@ -817,8 +817,19 @@ class SodaPlatform extends MusicPlatformAdapter {
   }
 
   Track? _parseMediaResource(Map<String, dynamic> item) {
-    final entity = (item['entity'] ?? item) as Map<String, dynamic>;
-    final track = (entity['track'] ?? entity) as Map<String, dynamic>;
+    final resType = item['type']?.toString().trim();
+    if (resType != null && resType.isNotEmpty && resType != 'track') {
+      return null;
+    }
+    final entity = (item['entity'] is Map<String, dynamic>)
+        ? item['entity'] as Map<String, dynamic>
+        : item;
+    final wrapper = entity['track_wrapper'];
+    final track = (wrapper is Map<String, dynamic> && wrapper['track'] is Map<String, dynamic>)
+        ? wrapper['track'] as Map<String, dynamic>
+        : ((entity['track'] is Map<String, dynamic>)
+            ? entity['track'] as Map<String, dynamic>
+            : entity);
     final tid = track['id']?.toString() ?? '';
     if (tid.isEmpty) return null;
     final artists = (track['artists'] as List<dynamic>? ?? const [])
@@ -996,9 +1007,65 @@ class SodaPlatform extends MusicPlatformAdapter {
     );
     final raw = resp.data ?? '';
     if (raw.trim().isNotEmpty) {
-      return jsonDecode(raw) as Map<String, dynamic>;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic> && decoded['track_player'] != null) {
+        return decoded;
+      }
     }
-    // Fallback to luna/media-player
+    // Fallback 1: web track_v2 GET (matches libresoda web_track_v2_url)
+    try {
+      final webResp = await _dio.get<dynamic>(
+        '$_baseUrl/luna/pc/track_v2',
+        queryParameters: {
+          'track_id': trackId,
+          'media_type': 'track',
+          'aid': _aid,
+          'device_platform': 'web',
+          'channel': 'pc_web',
+        },
+        options: Options(headers: {
+          'User-Agent': _webUa,
+          if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+        }),
+      );
+      final webData = webResp.data is String
+          ? (webResp.data.toString().trim().isEmpty
+              ? null
+              : jsonDecode(webResp.data as String))
+          : webResp.data;
+      if (webData is Map<String, dynamic> && webData['track_player'] != null) {
+        return webData;
+      }
+    } catch (_) {}
+
+    // Fallback 2: H5 SEO track endpoint (no app signature required)
+    try {
+      final seoResp = await _dio.get<dynamic>(
+        'https://beta-luna.douyin.com/luna/h5/seo_track',
+        queryParameters: {
+          'track_id': trackId,
+          'device_platform': 'web',
+        },
+        options: Options(headers: {
+          'User-Agent': _webUa,
+          if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+        }),
+      );
+      final seoData = seoResp.data is String
+          ? (seoResp.data.toString().trim().isEmpty
+              ? null
+              : jsonDecode(seoResp.data as String))
+          : seoResp.data;
+      if (seoData is Map<String, dynamic>) {
+        final seoTrack = seoData['seo_track'] as Map<String, dynamic>?;
+        final trackPlayer = seoTrack?['track_player'];
+        if (trackPlayer != null) {
+          return {'track_player': trackPlayer, 'track': seoTrack?['track']};
+        }
+      }
+    } catch (_) {}
+
+    // Fallback 3: luna/media-player
     final mpResp = await _dio.get<dynamic>(
       '$_baseUrl/luna/media-player',
       queryParameters: {
