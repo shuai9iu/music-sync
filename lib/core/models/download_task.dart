@@ -18,7 +18,7 @@ class DownloadTask {
     required this.track,
     required this.targetDirectory,
     required this.requestedQuality,
-    this.filenameTemplate = '{artist} - {title} [{id}]',
+    this.filenameTemplate = '{artist} - {title}',
     this.status = DownloadStatus.queued,
     this.receivedBytes = 0,
     this.totalBytes = 0,

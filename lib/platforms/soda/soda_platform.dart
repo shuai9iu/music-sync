@@ -349,6 +349,9 @@ class SodaPlatform extends MusicPlatformAdapter {
         .toList();
     final album = track['album'] as Map<String, dynamic>?;
     final coverUrls = (album?['url_cover'] as Map<String, dynamic>?)?['urls'] as List<dynamic>?;
+    final isVip = track['vip_only'] == true ||
+        entity['is_vip'] == true ||
+        (track['status'] as num?)?.toInt() == 2;
     return Track(
       platformId: id,
       songId: tid,
@@ -357,6 +360,7 @@ class SodaPlatform extends MusicPlatformAdapter {
       album: album?['name']?.toString() ?? '',
       coverUrl: coverUrls?.isNotEmpty == true ? coverUrls!.first.toString() : null,
       durationMs: (track['duration'] as num?)?.toInt() ?? 0,
+      isVip: isVip,
     );
   }
 
@@ -569,7 +573,11 @@ class SodaPlatform extends MusicPlatformAdapter {
         : rawVm as Map<String, dynamic>?;
     final videoList = vm?['video_list'] as List<dynamic>? ?? const [];
     if (videoList.isEmpty) {
-      throw PlatformException('该汽水音乐曲目暂无可下载音频流');
+      throw PlatformException(
+        track.isVip || _account?.isVip != true
+            ? '没有 VIP 权限：该汽水音乐曲目需要 VIP 权限才能播放或下载'
+            : '该汽水音乐曲目暂无可用音频流',
+      );
     }
 
     final candidates = videoList.whereType<Map<String, dynamic>>().toList()

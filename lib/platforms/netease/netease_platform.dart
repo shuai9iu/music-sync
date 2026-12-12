@@ -387,6 +387,8 @@ class NeteasePlatform extends MusicPlatformAdapter {
       hint = '320k';
     }
 
+    final fee = (pl?['fee'] as num?)?.toInt() ?? (song['fee'] as num?)?.toInt() ?? 0;
+
     return Track(
       platformId: id,
       songId: song['id'].toString(),
@@ -398,6 +400,7 @@ class NeteasePlatform extends MusicPlatformAdapter {
           (song['duration'] as num?)?.toInt() ??
           0,
       maxQualityHint: hint,
+      isVip: fee == 1,
     );
   }
 
@@ -722,6 +725,7 @@ class NeteasePlatform extends MusicPlatformAdapter {
       throw PlatformException('无效歌曲 ID: ${track.songId}');
     }
 
+    var sawTrial = false;
     for (final q in requestedQuality.fallbackChain()) {
       final level = _mapLevel(q);
       final params = <String, dynamic>{
@@ -758,6 +762,7 @@ class NeteasePlatform extends MusicPlatformAdapter {
         } catch (_) {}
       }
 
+      if (isTrial) sawTrial = true;
       if (url.isNotEmpty && !isTrial) {
         final rawType = (item?['type']?.toString() ?? 'mp3').toLowerCase();
         final ext = rawType.startsWith('.') ? rawType : '.$rawType';
@@ -773,6 +778,13 @@ class NeteasePlatform extends MusicPlatformAdapter {
       }
     }
 
-    throw PlatformException('该歌曲暂无可用下载权限（可能需 VIP 或无版权）');
+    if (sawTrial || track.isVip) {
+      throw PlatformException(
+        isLoggedIn
+            ? '没有 VIP 权限：该歌曲为网易云 VIP 专享，无法获取完整音频'
+            : '需要 VIP 登录：该歌曲为网易云 VIP 专享，请先在平台账号中登录 VIP 账号',
+      );
+    }
+    throw PlatformException('该歌曲暂无可用音源（可能暂无版权或已下架）');
   }
 }

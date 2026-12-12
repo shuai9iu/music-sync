@@ -398,6 +398,10 @@ class KugouPlatform extends MusicPlatformAdapter {
         ? durationSec.toInt()
         : (durationSec * 1000).toInt();
 
+    final privilege = (s['Privilege'] ?? s['privilege'] ?? 0) as num;
+    final payType = (s['PayType'] ?? s['pay_type'] ?? 0) as num;
+    final isVip = privilege == 10 || payType == 3 || s['is_vip'] == 1;
+
     return Track(
       platformId: id,
       songId: hash.isNotEmpty ? hash : (s['audio_id'] ?? s['id'] ?? '').toString(),
@@ -407,6 +411,7 @@ class KugouPlatform extends MusicPlatformAdapter {
       coverUrl: (s['Image'] ?? s['img'] ?? s['cover'])?.toString().replaceAll('{size}', '400'),
       durationMs: durationMs,
       maxQualityHint: hint,
+      isVip: isVip,
       extra: {
         'hash': hash,
         'sqHash': sqHash,
@@ -645,6 +650,13 @@ class KugouPlatform extends MusicPlatformAdapter {
         );
       }
     }
-    throw PlatformException('酷狗未返回可用的歌曲下载地址（可能需要 VIP 或重新登录）');
+    if (track.isVip || _account?.isVip != true) {
+      throw PlatformException(
+        isLoggedIn
+            ? '没有 VIP 权限：该歌曲为酷狗 VIP 专享，当前账号没有 VIP 权限'
+            : '需要 VIP 登录：该歌曲为酷狗 VIP 专享，请先在平台账号中登录',
+      );
+    }
+    throw PlatformException('酷狗未返回可用的歌曲下载地址（可能暂无版权或登录状态已过期）');
   }
 }

@@ -70,6 +70,25 @@ class TrackTile extends StatelessWidget {
               style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
             ),
           ),
+          if (track.isVip) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: Colors.amber.shade700, width: 0.7),
+              ),
+              child: Text(
+                'VIP',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.amber.shade800,
+                ),
+              ),
+            ),
+          ],
           if (track.maxQualityHint != null) ...[
             const SizedBox(width: 6),
             Container(

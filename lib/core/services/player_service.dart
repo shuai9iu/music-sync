@@ -70,7 +70,7 @@ class PlayerService extends ChangeNotifier {
       final player = _ensurePlayer();
       await player.stop();
 
-      final stream = await adapter.resolveTrackStream(track, AudioQuality.high);
+      final stream = await adapter.resolveTrackStream(track, AudioQuality.standard);
       adapter.fetchLyrics(track).then((lrc) {
         if (_currentTrack?.uniqueKey == track.uniqueKey) {
           _lyrics = lrc;
@@ -78,7 +78,7 @@ class PlayerService extends ChangeNotifier {
         }
       }).catchError((_) {});
 
-      if (stream.decryptKey != null || stream.headers.isNotEmpty) {
+      if (stream.decryptKey != null) {
         final tempDir = await Directory.systemTemp.createTemp('music_sync_play_');
         final rawPath = p.join(tempDir.path, 'preview${stream.extension}');
         await Dio().download(

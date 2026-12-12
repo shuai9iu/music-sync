@@ -8,7 +8,7 @@ class AppSettings {
     this.repositoryDirectory = '',
     this.preferredQuality = AudioQuality.lossless,
     this.maxConcurrentDownloads = 4,
-    this.filenameTemplate = '{artist} - {title} [{id}]',
+    this.filenameTemplate = '{artist} - {title}',
     this.themeMode = ThemeMode.system,
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
@@ -72,7 +72,7 @@ class AppSettings {
       maxConcurrentDownloads:
           ((json['maxConcurrentDownloads'] as num?)?.toInt() ?? 4).clamp(1, 8),
       filenameTemplate:
-          json['filenameTemplate'] as String? ?? '{artist} - {title} [{id}]',
+          json['filenameTemplate'] as String? ?? '{artist} - {title}',
       themeMode: theme,
       kugouApiBaseUrl: json['kugouApiBaseUrl'] as String? ?? '',
       autoCreatePlaylistSubfolder:

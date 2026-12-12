@@ -52,8 +52,8 @@ void main() {
       title: 'Hello: World/Test?',
       artists: ['Artist*A', 'Artist"B'],
     );
-    final filename = track.formatFilename('{artist} - {title} [{id}]', 'flac');
-    expect(filename, 'Artist_A, Artist_B - Hello_ World_Test_ [12345].flac');
+    final filename = track.formatFilename('{artist} - {title}', 'flac');
+    expect(filename, 'Artist_A, Artist_B - Hello_ World_Test_.flac');
   });
 
   test('AudioQuality fallbackChain orders from requested down to standard', () {

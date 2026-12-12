@@ -11,6 +11,7 @@ class Track {
     this.durationMs = 0,
     this.maxQualityHint,
     this.isTrialOnly = false,
+    this.isVip = false,
     this.extra = const {},
   });
 
@@ -23,6 +24,7 @@ class Track {
   final int durationMs;
   final String? maxQualityHint;
   final bool isTrialOnly;
+  final bool isVip;
   final Map<String, dynamic> extra;
 
   String get uniqueKey => '$platformId:$songId';
@@ -54,6 +56,7 @@ class Track {
         'durationMs': durationMs,
         'maxQualityHint': maxQualityHint,
         'isTrialOnly': isTrialOnly,
+        'isVip': isVip,
         'extra': extra,
       };
 
@@ -70,6 +73,7 @@ class Track {
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       maxQualityHint: json['maxQualityHint'] as String?,
       isTrialOnly: json['isTrialOnly'] as bool? ?? false,
+      isVip: json['isVip'] as bool? ?? false,
       extra: (json['extra'] as Map<String, dynamic>?) ?? const {},
     );
   }

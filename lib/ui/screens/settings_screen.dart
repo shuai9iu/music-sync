@@ -24,13 +24,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const List<({String template, String label, String preview})>
       _namingPresets = [
     (
-      template: '{artist} - {title} [{id}]',
-      label: '歌手 - 歌名 [ID]（推荐，防同名冲突）',
-      preview: '周杰伦 - 稻香 [185811].flac',
-    ),
-    (
       template: '{artist} - {title}',
-      label: '歌手 - 歌名（简洁）',
+      label: '歌手 - 歌名（推荐）',
       preview: '周杰伦 - 稻香.flac',
     ),
     (
