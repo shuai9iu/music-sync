@@ -1,0 +1,156 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
+import '../models/audio_quality.dart';
+import '../models/platform_account.dart';
+import '../models/playlist.dart';
+import '../models/track.dart';
+
+enum QrLoginStatus {
+  waiting,
+  scanned,
+  confirmed,
+  expired,
+  failed,
+}
+
+class QrLoginSession {
+  const QrLoginSession({
+    required this.key,
+    required this.qrContent,
+    this.qrImageBytes,
+  });
+
+  final String key;
+  final String qrContent;
+  final Uint8List? qrImageBytes;
+}
+
+class QrPollResult {
+  const QrPollResult({
+    required this.status,
+    this.message,
+    this.scannedNickname,
+  });
+
+  final QrLoginStatus status;
+  final String? message;
+  final String? scannedNickname;
+}
+
+class ResolvedMediaStream {
+  const ResolvedMediaStream({
+    required this.url,
+    required this.extension,
+    required this.actualQuality,
+    this.headers = const {},
+    this.expectedSize,
+    this.isTrial = false,
+    this.decryptKey,
+  });
+
+  final String url;
+  final String extension;
+  final AudioQuality actualQuality;
+  final Map<String, String> headers;
+  final int? expectedSize;
+  final bool isTrial;
+  final String? decryptKey;
+}
+
+class PlatformCapabilities {
+  const PlatformCapabilities({
+    this.supportsQrLogin = true,
+    this.supportsCookieLogin = true,
+    this.supportsSearch = true,
+    this.supportsUserPlaylists = true,
+    this.supportsPlaylistLink = true,
+    this.supportedQualities = const [
+      AudioQuality.lossless,
+      AudioQuality.high,
+      AudioQuality.standard,
+    ],
+  });
+
+  final bool supportsQrLogin;
+  final bool supportsCookieLogin;
+  final bool supportsSearch;
+  final bool supportsUserPlaylists;
+  final bool supportsPlaylistLink;
+  final List<AudioQuality> supportedQualities;
+}
+
+class PlatformException implements Exception {
+  PlatformException(this.message, {this.code});
+
+  final String message;
+  final String? code;
+
+  @override
+  String toString() => message;
+}
+
+/// Extensible contract for any music platform (NetEase, Kugou, Soda, etc.).
+/// Adding a new music platform only requires implementing this interface and
+/// registering it in [PlatformRegistry].
+abstract class MusicPlatformAdapter {
+  String get id;
+  String get displayName;
+  String get shortName;
+  IconData get icon;
+  Color get accentColor;
+  String get loginHint;
+  PlatformCapabilities get capabilities;
+
+  PlatformAccount? get currentAccount;
+  bool get isLoggedIn => currentAccount != null;
+
+  /// Restore persisted session state from JSON.
+  Future<void> restoreSession(Map<String, dynamic>? saved);
+
+  /// Export current session state to JSON for persistence.
+  Map<String, dynamic>? exportSession();
+
+  /// Verify current session against upstream and refresh account info.
+  Future<PlatformAccount?> refreshAccount();
+
+  /// Start a QR login session if [capabilities.supportsQrLogin] is true.
+  Future<QrLoginSession> startQrLogin();
+
+  /// Poll QR login status; when [QrLoginStatus.confirmed], session is updated.
+  Future<QrPollResult> pollQrLogin(QrLoginSession session);
+
+  /// Login with raw cookie / sessionid text.
+  Future<PlatformAccount> loginWithCookie(String cookieInput);
+
+  /// Clear local credentials.
+  Future<void> logout();
+
+  /// Search tracks by keyword.
+  Future<List<Track>> searchTracks(String keyword, {int page = 1, int pageSize = 30});
+
+  /// Fetch playlists created or bookmarked by the logged-in user.
+  Future<List<PlaylistSummary>> getUserPlaylists();
+
+  /// Fetch full tracks of a playlist by ID.
+  Future<PlaylistDetail> getPlaylistDetail(String playlistId);
+
+  /// Parse a user-pasted URL, share text, or raw ID into a playlist or single-track collection.
+  Future<PlaylistDetail> resolveInput(String input);
+
+  /// Resolve the downloadable stream URL for a track at [requestedQuality] (with fallback).
+  Future<ResolvedMediaStream> resolveTrackStream(
+    Track track,
+    AudioQuality requestedQuality,
+  );
+
+  /// Optional post-download transform (e.g. Soda Music spade_a AES-CTR decryption).
+  Future<String> postProcessDownloadedFile(
+    String rawFilePath,
+    Track track,
+    ResolvedMediaStream stream,
+  ) async {
+    return rawFilePath;
+  }
+}

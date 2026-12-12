@@ -1,0 +1,530 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+
+import '../../core/models/audio_quality.dart';
+import '../../core/models/platform_account.dart';
+import '../../core/models/playlist.dart';
+import '../../core/models/track.dart';
+import '../../core/platform/music_platform.dart';
+import 'soda_decryptor.dart';
+
+class SodaPlatform extends MusicPlatformAdapter {
+  SodaPlatform({Dio? dio})
+      : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: const Duration(seconds: 12),
+              receiveTimeout: const Duration(seconds: 30),
+              validateStatus: (s) => s != null && s < 500,
+            ));
+
+  static const String _baseUrl = 'https://api.qishui.com';
+  static const String _aid = '386088';
+  static const String _webUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+
+  final Dio _dio;
+  final Random _random = Random();
+
+  String _iid = '';
+  String _sessionId = '';
+  PlatformAccount? _account;
+
+  @override
+  String get id => 'soda';
+
+  @override
+  String get displayName => '汽水音乐';
+
+  @override
+  String get shortName => '汽水';
+
+  @override
+  IconData get icon => Icons.local_drink_rounded;
+
+  @override
+  Color get accentColor => const Color(0xFF00BFA5);
+
+  @override
+  String get loginHint => '支持汽水音乐 App 扫码登录，或粘贴 sessionid=... Cookie。';
+
+  @override
+  PlatformCapabilities get capabilities => const PlatformCapabilities(
+        supportsQrLogin: true,
+        supportsCookieLogin: true,
+        supportsSearch: false,
+        supportsUserPlaylists: true,
+        supportsPlaylistLink: true,
+        supportedQualities: [
+          AudioQuality.lossless,
+          AudioQuality.high,
+          AudioQuality.standard,
+        ],
+      );
+
+  @override
+  PlatformAccount? get currentAccount => _account;
+
+  String _ensureIid() {
+    if (_iid.isNotEmpty) return _iid;
+    final first = 1 + _random.nextInt(9);
+    final rest = List.generate(18, (_) => _random.nextInt(10)).join();
+    _iid = '$first$rest';
+    return _iid;
+  }
+
+  Map<String, String> _pcQuery([Map<String, String>? extra]) => {
+        'aid': _aid,
+        'app_name': 'luna_pc',
+        'region': 'cn',
+        'geo_region': 'cn',
+        'os_region': 'cn',
+        'sim_region': '',
+        'iid': _ensureIid(),
+        'version_name': '3.5.1',
+        'version_code': '30050100',
+        'channel': 'official',
+        'build_mode': 'master',
+        'ac': 'wifi',
+        'tz_name': 'Asia/Shanghai',
+        'device_platform': 'windows',
+        'device_type': 'Windows',
+        ...?extra,
+      };
+
+  @override
+  Future<void> restoreSession(Map<String, dynamic>? saved) async {
+    _sessionId = '';
+    _account = null;
+    if (saved == null) {
+      _ensureIid();
+      return;
+    }
+    _iid = (saved['iid'] as String?) ?? '';
+    _ensureIid();
+    _sessionId = (saved['sessionId'] as String?) ?? '';
+    if (saved['account'] is Map<String, dynamic>) {
+      _account = PlatformAccount.fromJson(saved['account'] as Map<String, dynamic>);
+    }
+  }
+
+  @override
+  Map<String, dynamic>? exportSession() {
+    return {
+      'iid': _ensureIid(),
+      'sessionId': _sessionId,
+      'account': _account?.toJson(),
+    };
+  }
+
+  @override
+  Future<PlatformAccount?> refreshAccount() async {
+    if (_sessionId.isEmpty) {
+      _account = null;
+      return null;
+    }
+    try {
+      final resp = await _dio.get<dynamic>(
+        '$_baseUrl/luna/pc/me',
+        queryParameters: {'aid': _aid, 'iid': _ensureIid(), 'version_code': '30050100'},
+        options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+      );
+      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+      if (data is! Map<String, dynamic>) return _account;
+      final user = (data['user'] ?? data['user_info'] ?? data) as Map<String, dynamic>;
+      final uid = (user['id'] ?? user['uid'] ?? '').toString();
+      if (uid.isEmpty) return _account;
+      final isVip = user['is_vip'] == true ||
+          (user['vip_info'] is Map && user['vip_info']['is_vip'] == true);
+      _account = PlatformAccount(
+        platformId: id,
+        userId: uid,
+        nickname: (user['nickname'] ?? user['name'] ?? '汽水用户').toString(),
+        avatarUrl: user['avatar_url']?.toString(),
+        isVip: isVip,
+        vipLabel: isVip ? '汽水 VIP' : '普通账号',
+        loggedInAt: DateTime.now(),
+      );
+      return _account;
+    } catch (_) {
+      return _account;
+    }
+  }
+
+  @override
+  Future<QrLoginSession> startQrLogin() async {
+    final resp = await _dio.get<dynamic>(
+      '$_baseUrl/passport/web/get_qrcode/',
+      queryParameters: {
+        'passport_jssdk_version': '2.4.13',
+        'passport_jssdk_type': 'normal',
+        'is_from_ttaccountsdk': '1',
+        'aid': _aid,
+        'next': _baseUrl,
+      },
+    );
+    final payload = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+    final data = payload?['data'] as Map<String, dynamic>?;
+    final token = data?['token']?.toString() ?? '';
+    final qrIndexUrl = data?['qrcode_index_url']?.toString() ?? '';
+    final qrDataUri = data?['qrcode']?.toString() ?? '';
+    if (token.isEmpty) {
+      throw PlatformException('获取汽水音乐登录二维码失败');
+    }
+    return QrLoginSession(
+      key: token,
+      qrContent: qrIndexUrl.isNotEmpty ? qrIndexUrl : token,
+      qrImageBytes: qrDataUri.contains('base64,')
+          ? base64Decode(qrDataUri.split('base64,').last)
+          : null,
+    );
+  }
+
+  String _extractSessionId(Headers headers, Map<String, dynamic> payload) {
+    final setCookies = headers.map['set-cookie'] ?? const <String>[];
+    for (final line in setCookies) {
+      final m = RegExp(r'sessionid=([^;]+)').firstMatch(line);
+      if (m != null && m.group(1)!.isNotEmpty) return m.group(1)!;
+    }
+    final data = payload['data'] as Map<String, dynamic>?;
+    final direct = data?['sessionid']?.toString().trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+    final redirect = data?['redirect_url']?.toString() ?? '';
+    if (redirect.isNotEmpty) {
+      final uri = Uri.tryParse(redirect);
+      final sid = uri?.queryParameters['sessionid'];
+      if (sid != null && sid.isNotEmpty) return sid;
+    }
+    return '';
+  }
+
+  @override
+  Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
+    final resp = await _dio.post<dynamic>(
+      '$_baseUrl/passport/web/check_qrconnect/',
+      queryParameters: {
+        'passport_jssdk_version': '2.4.13',
+        'passport_jssdk_type': 'normal',
+        'is_from_ttaccountsdk': '1',
+        'aid': _aid,
+        'iid': _ensureIid(),
+      },
+      data: {
+        'need_logo': 'false',
+        'need_short_url': 'false',
+        'is_frontier': 'true',
+        'token': session.key,
+        'is_new_login': '1',
+        'next': _baseUrl,
+      },
+      options: Options(contentType: Headers.formUrlEncodedContentType),
+    );
+    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+        as Map<String, dynamic>;
+    final data = payload['data'] as Map<String, dynamic>? ?? const {};
+    final status = data['status']?.toString() ?? '';
+
+    if (status == 'confirmed' || status == 'success') {
+      final sid = _extractSessionId(resp.headers, payload);
+      if (sid.isNotEmpty) {
+        _sessionId = sid;
+        await refreshAccount();
+        return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
+      }
+      return const QrPollResult(status: QrLoginStatus.failed, message: '未获取到 sessionid');
+    } else if (status == 'scanned') {
+      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认');
+    } else if (status == 'expired') {
+      return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期');
+    }
+    return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码');
+  }
+
+  @override
+  Future<PlatformAccount> loginWithCookie(String cookieInput) async {
+    final raw = cookieInput.trim();
+    if (raw.isEmpty) throw PlatformException('sessionid / Cookie 不能为空');
+    final match = RegExp(r'sessionid=([^;\s]+)').firstMatch(raw);
+    _sessionId = match != null ? match.group(1)! : raw;
+    final acc = await refreshAccount();
+    if (acc == null) {
+      _sessionId = '';
+      throw PlatformException('sessionid 无效或已过期');
+    }
+    return acc;
+  }
+
+  @override
+  Future<void> logout() async {
+    _sessionId = '';
+    _account = null;
+  }
+
+  @override
+  Future<List<Track>> searchTracks(String keyword, {int page = 1, int pageSize = 30}) async {
+    throw PlatformException('汽水音乐暂不支持关键词搜索，请使用“我的歌单”或粘贴分享链接解析');
+  }
+
+  @override
+  Future<List<PlaylistSummary>> getUserPlaylists() async {
+    if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final resp = await _dio.get<dynamic>(
+      '$_baseUrl/luna/pc/me/playlist',
+      queryParameters: {'aid': _aid, 'iid': _ensureIid(), 'version_code': '30050100'},
+      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+    );
+    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+        as Map<String, dynamic>;
+    final list = payload['playlists'] as List<dynamic>? ?? const [];
+    return list.whereType<Map<String, dynamic>>().map((pl) {
+      final owner = pl['owner'] as Map<String, dynamic>?;
+      final coverObj = pl['url_cover'] as Map<String, dynamic>?;
+      final urls = coverObj?['urls'] as List<dynamic>?;
+      return PlaylistSummary(
+        platformId: id,
+        playlistId: pl['id'].toString(),
+        title: pl['title']?.toString() ?? '未命名歌单',
+        coverUrl: urls?.isNotEmpty == true ? urls!.first.toString() : null,
+        trackCount: (pl['count_tracks'] as num?)?.toInt() ?? 0,
+        creatorName: owner?['nickname']?.toString() ?? '',
+      );
+    }).toList();
+  }
+
+  Track? _parseMediaResource(Map<String, dynamic> item) {
+    final entity = (item['entity'] ?? item) as Map<String, dynamic>;
+    final track = (entity['track'] ?? entity) as Map<String, dynamic>;
+    final tid = track['id']?.toString() ?? '';
+    if (tid.isEmpty) return null;
+    final artists = (track['artists'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map((a) => a['name']?.toString() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final album = track['album'] as Map<String, dynamic>?;
+    final coverUrls = (album?['url_cover'] as Map<String, dynamic>?)?['urls'] as List<dynamic>?;
+    return Track(
+      platformId: id,
+      songId: tid,
+      title: track['name']?.toString() ?? '未知歌曲',
+      artists: artists,
+      album: album?['name']?.toString() ?? '',
+      coverUrl: coverUrls?.isNotEmpty == true ? coverUrls!.first.toString() : null,
+      durationMs: (track['duration'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  @override
+  Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
+    if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final tracks = <Track>[];
+    var cursor = '';
+    PlaylistSummary? summary;
+    while (true) {
+      final resp = await _dio.get<dynamic>(
+        '$_baseUrl/luna/pc/playlist/detail',
+        queryParameters: {
+          'aid': _aid,
+          'iid': _ensureIid(),
+          'version_code': '30050100',
+          'region': 'cn',
+          'geo_region': 'cn',
+          'os_region': 'cn',
+          'sim_region': '',
+          'playlist_id': playlistId,
+          'cursor': cursor,
+          'count': 50,
+        },
+        options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+      );
+      final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+          as Map<String, dynamic>;
+      if (summary == null && payload['playlist'] is Map<String, dynamic>) {
+        final pl = payload['playlist'] as Map<String, dynamic>;
+        summary = PlaylistSummary(
+          platformId: id,
+          playlistId: pl['id']?.toString() ?? playlistId,
+          title: pl['title']?.toString() ?? '汽水歌单',
+          trackCount: (pl['count_tracks'] as num?)?.toInt() ?? 0,
+        );
+      }
+      final resources = payload['media_resources'] as List<dynamic>? ?? const [];
+      for (final res in resources.whereType<Map<String, dynamic>>()) {
+        final t = _parseMediaResource(res);
+        if (t != null) tracks.add(t);
+      }
+      final hasMore = payload['has_more'] == true;
+      final nextCursor = payload['next_cursor']?.toString() ?? '';
+      if (!hasMore || nextCursor.isEmpty || nextCursor == cursor) break;
+      cursor = nextCursor;
+    }
+    return PlaylistDetail(
+      summary: summary ??
+          PlaylistSummary(
+            platformId: id,
+            playlistId: playlistId,
+            title: '汽水歌单 $playlistId',
+            trackCount: tracks.length,
+          ),
+      tracks: tracks,
+    );
+  }
+
+  @override
+  Future<PlaylistDetail> resolveInput(String input) async {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) throw PlatformException('请输入汽水音乐分享链接或歌单 ID');
+    if (RegExp(r'^\d+$').hasMatch(trimmed)) {
+      return getPlaylistDetail(trimmed);
+    }
+    final urlMatch = RegExp(r'https?://\S+').firstMatch(trimmed);
+    if (urlMatch == null) {
+      throw PlatformException('未识别的汽水音乐链接或 ID');
+    }
+    final resp = await _dio.get<String>(
+      urlMatch.group(0)!,
+      options: Options(
+        followRedirects: true,
+        headers: {'User-Agent': _webUa, 'Referer': 'https://qishui.douyin.com/'},
+        responseType: ResponseType.plain,
+      ),
+    );
+    final finalUrl = resp.realUri.toString();
+    final html = resp.data ?? '';
+    final plId = Uri.tryParse(finalUrl)?.queryParameters['playlist_id'] ??
+        RegExp(r'"playlist_id":"?(\d+)"?').firstMatch(html)?.group(1);
+    if (plId != null && plId.isNotEmpty) {
+      return getPlaylistDetail(plId);
+    }
+    final trackId = Uri.tryParse(finalUrl)?.queryParameters['track_id'] ??
+        RegExp(r'"track_id":"?(\d+)"?').firstMatch(html)?.group(1) ??
+        RegExp(r'/qishui/song/(\d+)').firstMatch(finalUrl)?.group(1);
+    if (trackId == null || trackId.isEmpty) {
+      throw PlatformException('未能从汽水音乐分享页解析出歌曲或歌单 ID');
+    }
+    final trackInfo = await _fetchTrackPayload(trackId);
+    final t = _parseMediaResource(trackInfo) ??
+        Track(platformId: id, songId: trackId, title: '汽水曲目 $trackId', artists: const []);
+    return PlaylistDetail(
+      summary: PlaylistSummary(
+        platformId: id,
+        playlistId: 'track_$trackId',
+        title: t.title,
+        coverUrl: t.coverUrl,
+        trackCount: 1,
+        creatorName: t.artistDisplay,
+      ),
+      tracks: [t],
+    );
+  }
+
+  Future<Map<String, dynamic>> _fetchTrackPayload(String trackId) async {
+    if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final resp = await _dio.post<String>(
+      '$_baseUrl/luna/pc/track_v2',
+      queryParameters: _pcQuery(),
+      data: jsonEncode({
+        'track_id': trackId,
+        'media_type': 'track',
+        'queue_type': 'search_one_track',
+        'scene_name': 'search',
+      }),
+      options: Options(
+        contentType: 'application/json; charset=utf-8',
+        headers: {'Cookie': 'sessionid=$_sessionId;'},
+        responseType: ResponseType.plain,
+      ),
+    );
+    final raw = resp.data ?? '';
+    if (raw.trim().isNotEmpty) {
+      return jsonDecode(raw) as Map<String, dynamic>;
+    }
+    // Fallback to luna/media-player
+    final mpResp = await _dio.get<dynamic>(
+      '$_baseUrl/luna/media-player',
+      queryParameters: {
+        ..._pcQuery(),
+        'device_platform': 'web',
+        'media_type': 'track',
+        'media_id': trackId,
+        'queue_type': 'search_one_track',
+      },
+      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;', 'User-Agent': _webUa}),
+    );
+    final mpData = (mpResp.data is String ? jsonDecode(mpResp.data as String) : mpResp.data)
+        as Map<String, dynamic>;
+    final infos = (mpData['player_infos'] as List<dynamic>?) ??
+        (mpData['player_info'] != null ? [mpData['player_info']] : const []);
+    if (infos.isEmpty) {
+      throw PlatformException('汽水音乐未返回可用音频地址');
+    }
+    return {'track_player': infos.first};
+  }
+
+  @override
+  Future<ResolvedMediaStream> resolveTrackStream(
+    Track track,
+    AudioQuality requestedQuality,
+  ) async {
+    final payload = await _fetchTrackPayload(track.songId);
+    final player = payload['track_player'] as Map<String, dynamic>?;
+    final rawVm = player?['video_model'];
+    final vm = rawVm is String
+        ? jsonDecode(rawVm) as Map<String, dynamic>
+        : rawVm as Map<String, dynamic>?;
+    final videoList = vm?['video_list'] as List<dynamic>? ?? const [];
+    if (videoList.isEmpty) {
+      throw PlatformException('该汽水音乐曲目暂无可下载音频流');
+    }
+
+    final candidates = videoList.whereType<Map<String, dynamic>>().toList()
+      ..sort((a, b) {
+        final brA = (a['bitrate'] as num?)?.toInt() ?? 0;
+        final brB = (b['bitrate'] as num?)?.toInt() ?? 0;
+        return brB.compareTo(brA);
+      });
+
+    Map<String, dynamic> chosen;
+    if (requestedQuality.priority >= AudioQuality.lossless.priority) {
+      chosen = candidates.first;
+    } else if (requestedQuality == AudioQuality.high) {
+      chosen = candidates.firstWhere(
+        (c) => ((c['bitrate'] as num?)?.toInt() ?? 0) <= 360000,
+        orElse: () => candidates.first,
+      );
+    } else {
+      chosen = candidates.last;
+    }
+
+    final mainUrl = chosen['main_url']?.toString() ?? '';
+    final backupUrl = chosen['backup_url_1']?.toString() ?? '';
+    final url = mainUrl.isNotEmpty ? mainUrl : backupUrl;
+    if (url.isEmpty) {
+      throw PlatformException('音频流下载地址为空');
+    }
+    final spadeA = chosen['spade_a']?.toString();
+    final codec = (chosen['codec_type']?.toString() ?? '').toLowerCase();
+    final isFlac = codec.contains('flac') ||
+        (chosen['definition']?.toString() ?? '').toLowerCase().contains('lossless');
+
+    return ResolvedMediaStream(
+      url: url,
+      extension: '.m4a',
+      actualQuality: isFlac ? AudioQuality.lossless : AudioQuality.high,
+      expectedSize: (chosen['size'] as num?)?.toInt(),
+      decryptKey: spadeA,
+    );
+  }
+
+  @override
+  Future<String> postProcessDownloadedFile(
+    String rawFilePath,
+    Track track,
+    ResolvedMediaStream stream,
+  ) async {
+    return SodaDecryptor.decryptFileInPlace(rawFilePath, stream.decryptKey);
+  }
+}

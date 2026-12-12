@@ -1,0 +1,269 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../../app/app_state.dart';
+import '../../core/platform/music_platform.dart';
+
+class QrLoginDialog extends StatefulWidget {
+  const QrLoginDialog({
+    super.key,
+    required this.appState,
+    required this.adapter,
+  });
+
+  final AppState appState;
+  final MusicPlatformAdapter adapter;
+
+  @override
+  State<QrLoginDialog> createState() => _QrLoginDialogState();
+}
+
+class _QrLoginDialogState extends State<QrLoginDialog> {
+  QrLoginSession? _session;
+  String _statusText = '正在生成二维码…';
+  bool _loadingQr = true;
+  bool _submittingCookie = false;
+  String? _error;
+  Timer? _pollTimer;
+  final TextEditingController _cookieCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.adapter.capabilities.supportsQrLogin) {
+      _initQr();
+    } else {
+      _loadingQr = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _cookieCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initQr() async {
+    _pollTimer?.cancel();
+    setState(() {
+      _loadingQr = true;
+      _error = null;
+      _statusText = '正在生成二维码…';
+    });
+    try {
+      final session = await widget.adapter.startQrLogin();
+      if (!mounted) return;
+      setState(() {
+        _session = session;
+        _loadingQr = false;
+        _statusText = '请使用 ${widget.adapter.displayName} 客户端扫码登录';
+      });
+      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingQr = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _poll() async {
+    final s = _session;
+    if (s == null || !mounted) return;
+    try {
+      final result = await widget.adapter.pollQrLogin(s);
+      if (!mounted) return;
+      switch (result.status) {
+        case QrLoginStatus.waiting:
+          setState(() => _statusText = result.message ?? '等待扫码…');
+          break;
+        case QrLoginStatus.scanned:
+          setState(() => _statusText = result.scannedNickname != null
+              ? '已扫码 (${result.scannedNickname})，请在手机上确认'
+              : (result.message ?? '已扫码，请在手机上确认'));
+          break;
+        case QrLoginStatus.confirmed:
+          _pollTimer?.cancel();
+          await widget.appState.persistSessions();
+          if (mounted) {
+            Navigator.of(context).pop(true);
+          }
+          break;
+        case QrLoginStatus.expired:
+          _pollTimer?.cancel();
+          setState(() {
+            _statusText = '二维码已过期，请点击刷新';
+            _error = result.message;
+          });
+          break;
+        case QrLoginStatus.failed:
+          setState(() => _error = result.message ?? '登录失败');
+          break;
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _statusText = '轮询中：${e.toString()}');
+    }
+  }
+
+  Future<void> _loginWithCookie() async {
+    final raw = _cookieCtrl.text.trim();
+    if (raw.isEmpty) return;
+    setState(() {
+      _submittingCookie = true;
+      _error = null;
+    });
+    try {
+      await widget.appState.loginWithCookie(widget.adapter, raw);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submittingCookie = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final supportsQr = widget.adapter.capabilities.supportsQrLogin;
+    final supportsCookie = widget.adapter.capabilities.supportsCookieLogin;
+
+    return DefaultTabController(
+      length: (supportsQr && supportsCookie) ? 2 : 1,
+      child: AlertDialog(
+        title: Row(
+          children: [
+            Icon(widget.adapter.icon, color: widget.adapter.accentColor),
+            const SizedBox(width: 10),
+            Text('登录 ${widget.adapter.displayName}'),
+          ],
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (supportsQr && supportsCookie)
+                const TabBar(
+                  tabs: [
+                    Tab(text: '扫码登录'),
+                    Tab(text: 'Cookie / Token'),
+                  ],
+                ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 280,
+                child: TabBarView(
+                  children: [
+                    if (supportsQr) _buildQrTab(scheme),
+                    if (supportsCookie) _buildCookieTab(scheme),
+                  ],
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  style: TextStyle(color: scheme.error, fontSize: 12.5),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQrTab(ColorScheme scheme) {
+    if (_loadingQr) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final session = _session;
+    if (session == null) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: _initQr,
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('重新获取二维码'),
+        ),
+      );
+    }
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: session.qrImageBytes != null
+              ? Image.memory(session.qrImageBytes!, width: 170, height: 170)
+              : QrImageView(
+                  data: session.qrContent,
+                  size: 170,
+                  backgroundColor: Colors.white,
+                ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          _statusText,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+        ),
+        const SizedBox(height: 6),
+        TextButton.icon(
+          onPressed: _initQr,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('刷新二维码'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCookieTab(ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          widget.adapter.loginHint,
+          style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _cookieCtrl,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            hintText: '粘贴 Cookie 或 sessionid / MUSIC_U…',
+          ),
+        ),
+        const Spacer(),
+        FilledButton(
+          onPressed: _submittingCookie ? null : _loginWithCookie,
+          child: _submittingCookie
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('验证并登录'),
+        ),
+      ],
+    );
+  }
+}

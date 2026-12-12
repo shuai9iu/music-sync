@@ -1,0 +1,125 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/app_settings.dart';
+import '../models/sync_target.dart';
+
+class ConfigStore {
+  ConfigStore({Directory? baseDirectory}) : _overrideDir = baseDirectory;
+
+  final Directory? _overrideDir;
+  Directory? _resolvedDir;
+
+  Future<Directory> getBaseDirectory() async {
+    if (_resolvedDir != null) return _resolvedDir!;
+    if (_overrideDir != null) {
+      await _overrideDir.create(recursive: true);
+      _resolvedDir = _overrideDir;
+      return _resolvedDir!;
+    }
+    final dir = await getApplicationSupportDirectory();
+    await dir.create(recursive: true);
+    _resolvedDir = dir;
+    return dir;
+  }
+
+  Future<String> getDefaultDownloadDirectory() async {
+    if (_overrideDir != null) {
+      return p.join(_overrideDir.path, 'downloads');
+    }
+    try {
+      final dl = await getDownloadsDirectory();
+      if (dl != null) {
+        return p.join(dl.path, 'MusicSync');
+      }
+    } catch (_) {}
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '.';
+    return p.join(home, 'Music', 'MusicSync');
+  }
+
+  Future<String> getDefaultRepositoryDirectory() async {
+    final dl = await getDefaultDownloadDirectory();
+    return p.join(dl, 'Repository');
+  }
+
+  Future<Map<String, dynamic>> _readJsonMap(String filename) async {
+    final base = await getBaseDirectory();
+    final file = File(p.join(base.path, filename));
+    if (!await file.exists()) return {};
+    try {
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeJson(String filename, Object data) async {
+    final base = await getBaseDirectory();
+    await base.create(recursive: true);
+    final file = File(p.join(base.path, filename));
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(data),
+      flush: true,
+    );
+    await tmp.rename(file.path);
+  }
+
+  Future<AppSettings> loadSettings() async {
+    final map = await _readJsonMap('settings.json');
+    var settings = AppSettings.fromJson(map);
+    if (settings.downloadDirectory.isEmpty) {
+      settings = settings.copyWith(
+        downloadDirectory: await getDefaultDownloadDirectory(),
+      );
+    }
+    if (settings.repositoryDirectory.isEmpty) {
+      settings = settings.copyWith(
+        repositoryDirectory: await getDefaultRepositoryDirectory(),
+      );
+    }
+    return settings;
+  }
+
+  Future<void> saveSettings(AppSettings settings) async {
+    await _writeJson('settings.json', settings.toJson());
+  }
+
+  Future<Map<String, dynamic>> loadSessions() async {
+    return _readJsonMap('sessions.json');
+  }
+
+  Future<void> saveSessions(Map<String, dynamic> sessions) async {
+    await _writeJson('sessions.json', sessions);
+  }
+
+  Future<List<SyncTarget>> loadSyncTargets() async {
+    final base = await getBaseDirectory();
+    final file = File(p.join(base.path, 'targets.json'));
+    if (!await file.exists()) return [];
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(SyncTarget.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveSyncTargets(List<SyncTarget> targets) async {
+    await _writeJson(
+      'targets.json',
+      targets.map((t) => t.toJson()).toList(),
+    );
+  }
+}

@@ -1,0 +1,89 @@
+import 'audio_quality.dart';
+import 'playlist.dart';
+
+class SyncTarget {
+  const SyncTarget({
+    required this.id,
+    required this.name,
+    required this.targetPath,
+    required this.format,
+    this.boundPlaylists = const [],
+    this.deleteOrphanedOnDevice = false,
+    this.lastSyncedAt,
+  });
+
+  final String id;
+  final String name;
+  final String targetPath;
+  final DeviceTranscodeFormat format;
+  final List<PlaylistSummary> boundPlaylists;
+  final bool deleteOrphanedOnDevice;
+  final DateTime? lastSyncedAt;
+
+  SyncTarget copyWith({
+    String? name,
+    String? targetPath,
+    DeviceTranscodeFormat? format,
+    List<PlaylistSummary>? boundPlaylists,
+    bool? deleteOrphanedOnDevice,
+    DateTime? lastSyncedAt,
+  }) {
+    return SyncTarget(
+      id: id,
+      name: name ?? this.name,
+      targetPath: targetPath ?? this.targetPath,
+      format: format ?? this.format,
+      boundPlaylists: boundPlaylists ?? this.boundPlaylists,
+      deleteOrphanedOnDevice:
+          deleteOrphanedOnDevice ?? this.deleteOrphanedOnDevice,
+      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'targetPath': targetPath,
+        'format': format.id,
+        'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
+        'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
+        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+      };
+
+  factory SyncTarget.fromJson(Map<String, dynamic> json) {
+    return SyncTarget(
+      id: json['id']?.toString() ?? '',
+      name: json['name'] as String? ?? '未命名设备',
+      targetPath: json['targetPath'] as String? ?? '',
+      format: DeviceTranscodeFormat.fromId(json['format'] as String?),
+      boundPlaylists: (json['boundPlaylists'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(PlaylistSummary.fromJson)
+          .toList(),
+      deleteOrphanedOnDevice: json['deleteOrphanedOnDevice'] as bool? ?? false,
+      lastSyncedAt: json['lastSyncedAt'] != null
+          ? DateTime.tryParse(json['lastSyncedAt'].toString())
+          : null,
+    );
+  }
+}
+
+class SyncProgress {
+  const SyncProgress({
+    required this.stage,
+    required this.completed,
+    required this.total,
+    this.currentItem = '',
+    this.copiedCount = 0,
+    this.skippedCount = 0,
+    this.failedCount = 0,
+  });
+
+  final String stage;
+  final int completed;
+  final int total;
+  final String currentItem;
+  final int copiedCount;
+  final int skippedCount;
+  final int failedCount;
+}
