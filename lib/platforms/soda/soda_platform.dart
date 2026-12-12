@@ -361,6 +361,55 @@ class SodaPlatform extends MusicPlatformAdapter {
   }
 
   @override
+  Future<PlaylistPage> getPlaylistPage(
+    String playlistId, {
+    int page = 1,
+    int pageSize = 50,
+    String? cursor,
+  }) async {
+    if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final resp = await _dio.get<dynamic>(
+      '$_baseUrl/luna/pc/playlist/detail',
+      queryParameters: {
+        'aid': _aid,
+        'iid': _ensureIid(),
+        'version_code': '30050100',
+        'region': 'cn',
+        'geo_region': 'cn',
+        'os_region': 'cn',
+        'sim_region': '',
+        'playlist_id': playlistId,
+        'cursor': cursor ?? '',
+        'count': pageSize,
+      },
+      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+    );
+    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+        as Map<String, dynamic>;
+    final pl = payload['playlist'] as Map<String, dynamic>?;
+    final summary = PlaylistSummary(
+      platformId: id,
+      playlistId: pl?['id']?.toString() ?? playlistId,
+      title: pl?['title']?.toString() ?? '汽水歌单',
+      trackCount: (pl?['count_tracks'] as num?)?.toInt() ?? 0,
+    );
+    final resources = payload['media_resources'] as List<dynamic>? ?? const [];
+    final tracks = resources
+        .whereType<Map<String, dynamic>>()
+        .map(_parseMediaResource)
+        .whereType<Track>()
+        .toList();
+    final hasMore = payload['has_more'] == true;
+    final nextCursor = payload['next_cursor']?.toString() ?? '';
+    return PlaylistPage(
+      summary: summary,
+      tracks: tracks,
+      hasMore: hasMore && nextCursor.isNotEmpty && nextCursor != (cursor ?? ''),
+      nextCursor: nextCursor,
+    );
+  }
+
+  @override
   Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
     final tracks = <Track>[];

@@ -45,6 +45,7 @@ class NeteasePlatform extends MusicPlatformAdapter {
   String _deviceId = '';
   PlatformAccount? _account;
   bool _guestChecked = false;
+  final Map<String, ({PlaylistSummary summary, List<int> trackIds})> _playlistCache = {};
 
   @override
   String get id => 'netease';
@@ -480,6 +481,89 @@ class NeteasePlatform extends MusicPlatformAdapter {
       }
     }
     return ids.map((id) => byId[id]).whereType<Track>().toList();
+  }
+
+  @override
+  Future<PlaylistPage> getPlaylistPage(
+    String playlistId, {
+    int page = 1,
+    int pageSize = 50,
+    String? cursor,
+  }) async {
+    final pid = int.tryParse(playlistId.trim());
+    if (pid == null) {
+      throw PlatformException('无效的网易云歌单 ID: $playlistId');
+    }
+
+    var cached = _playlistCache[playlistId];
+    if (cached == null || page == 1) {
+      final res = await _eapi('/v6/playlist/detail', {
+        'id': pid,
+        'n': 100000,
+        's': 8,
+      });
+      final pl = res['playlist'] as Map<String, dynamic>?;
+      if (pl == null) {
+        throw PlatformException('歌单不存在或无权访问');
+      }
+      final creator = pl['creator'] as Map<String, dynamic>?;
+      final summary = PlaylistSummary(
+        platformId: id,
+        playlistId: pl['id'].toString(),
+        title: pl['name']?.toString() ?? '未命名歌单',
+        coverUrl: pl['coverImgUrl']?.toString(),
+        trackCount: (pl['trackCount'] as num?)?.toInt() ?? 0,
+        creatorName: creator?['nickname']?.toString() ?? '',
+        description: pl['description']?.toString() ?? '',
+      );
+      final trackIds = (pl['trackIds'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((t) => (t['id'] as num?)?.toInt())
+          .whereType<int>()
+          .toList();
+      cached = (summary: summary, trackIds: trackIds);
+      _playlistCache[playlistId] = cached;
+    }
+
+    final start = (page - 1) * pageSize;
+    if (start >= cached.trackIds.length) {
+      return PlaylistPage(
+        summary: cached.summary,
+        tracks: const [],
+        hasMore: false,
+      );
+    }
+    final end = min(start + pageSize, cached.trackIds.length);
+    final slice = cached.trackIds.sublist(start, end);
+    final tracks = await _fetchTracksByIds(slice);
+    return PlaylistPage(
+      summary: cached.summary,
+      tracks: tracks,
+      hasMore: end < cached.trackIds.length,
+    );
+  }
+
+  @override
+  Future<String?> fetchLyrics(Track track) async {
+    final songId = int.tryParse(track.songId);
+    if (songId == null) return null;
+    try {
+      final res = await _eapi('/song/lyric/v1', {
+        'id': songId,
+        'cp': false,
+        'tv': -1,
+        'lv': -1,
+        'rv': -1,
+        'kv': -1,
+        'yv': -1,
+        'ytv': -1,
+        'yrv': -1,
+      });
+      final lrc = (res['lrc'] as Map<String, dynamic>?)?['lyric']?.toString();
+      return (lrc != null && lrc.trim().isNotEmpty) ? lrc : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   @override

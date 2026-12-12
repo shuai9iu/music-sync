@@ -91,6 +91,20 @@ class PlatformException implements Exception {
   String toString() => message;
 }
 
+class PlaylistPage {
+  const PlaylistPage({
+    required this.summary,
+    required this.tracks,
+    required this.hasMore,
+    this.nextCursor,
+  });
+
+  final PlaylistSummary summary;
+  final List<Track> tracks;
+  final bool hasMore;
+  final String? nextCursor;
+}
+
 /// Extensible contract for any music platform (NetEase, Kugou, Soda, etc.).
 /// Adding a new music platform only requires implementing this interface and
 /// registering it in [PlatformRegistry].
@@ -135,6 +149,24 @@ abstract class MusicPlatformAdapter {
 
   /// Fetch full tracks of a playlist by ID.
   Future<PlaylistDetail> getPlaylistDetail(String playlistId);
+
+  /// Lazy-load a single page of tracks for a playlist.
+  Future<PlaylistPage> getPlaylistPage(
+    String playlistId, {
+    int page = 1,
+    int pageSize = 50,
+    String? cursor,
+  }) async {
+    final detail = await getPlaylistDetail(playlistId);
+    return PlaylistPage(
+      summary: detail.summary,
+      tracks: detail.tracks,
+      hasMore: false,
+    );
+  }
+
+  /// Optional lyrics lookup for metadata embedding & player display.
+  Future<String?> fetchLyrics(Track track) async => null;
 
   /// Parse a user-pasted URL, share text, or raw ID into a playlist or single-track collection.
   Future<PlaylistDetail> resolveInput(String input);

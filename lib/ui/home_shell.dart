@@ -4,6 +4,7 @@ import '../app/app_state.dart';
 import 'screens/accounts_screen.dart';
 import 'screens/discover_screen.dart';
 import 'screens/downloads_screen.dart';
+import 'screens/player_page.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sync_manager_screen.dart';
 
@@ -54,11 +55,11 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     final pages = [
-      DiscoverScreen(appState: widget.appState),
-      DownloadsScreen(appState: widget.appState),
-      SyncManagerScreen(appState: widget.appState),
-      AccountsScreen(appState: widget.appState),
-      SettingsScreen(appState: widget.appState),
+      DiscoverScreen(key: const ValueKey(0), appState: widget.appState),
+      DownloadsScreen(key: const ValueKey(1), appState: widget.appState),
+      SyncManagerScreen(key: const ValueKey(2), appState: widget.appState),
+      AccountsScreen(key: const ValueKey(3), appState: widget.appState),
+      SettingsScreen(key: const ValueKey(4), appState: widget.appState),
     ];
 
     Widget buildIcon(IconData icon, int i) {
@@ -80,15 +81,6 @@ class _HomeShellState extends State<HomeShell> {
             const Text('Music Sync'),
           ],
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Chip(
-              visualDensity: VisualDensity.compact,
-              label: Text(widget.appState.settings.preferredQuality.shortLabel),
-            ),
-          ),
-        ],
       ),
       body: Row(
         children: [
@@ -107,7 +99,33 @@ class _HomeShellState extends State<HomeShell> {
               ],
             ),
           if (wide) const VerticalDivider(width: 1),
-          Expanded(child: pages[_index]),
+          Expanded(
+            child: Column(
+              children: [
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) {
+                      return FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0.02, 0),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: pages[_index],
+                  ),
+                ),
+                _MiniPlayerBar(appState: widget.appState),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: wide
@@ -124,6 +142,105 @@ class _HomeShellState extends State<HomeShell> {
                   ),
               ],
             ),
+    );
+  }
+}
+
+class _MiniPlayerBar extends StatelessWidget {
+  const _MiniPlayerBar({required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appState.playerService,
+      builder: (context, _) {
+        final player = appState.playerService;
+        final track = player.currentTrack;
+        if (track == null) return const SizedBox.shrink();
+
+        final scheme = Theme.of(context).colorScheme;
+        return Material(
+          color: scheme.surfaceContainerHigh,
+          child: InkWell(
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => PlayerPage(appState: appState),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: track.coverUrl != null && track.coverUrl!.isNotEmpty
+                        ? Image.network(
+                            track.coverUrl!,
+                            width: 40,
+                            height: 40,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => _fallback(scheme),
+                          )
+                        : _fallback(scheme),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          track.artistDisplay,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (player.isLoading)
+                    const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    IconButton(
+                      onPressed: player.togglePlayPause,
+                      icon: Icon(
+                        player.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _fallback(ColorScheme scheme) {
+    return Container(
+      width: 40,
+      height: 40,
+      color: scheme.surfaceContainerHighest,
+      child: Icon(Icons.music_note_rounded, color: scheme.onSurfaceVariant),
     );
   }
 }

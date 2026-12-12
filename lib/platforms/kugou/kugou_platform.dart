@@ -484,6 +484,47 @@ class KugouPlatform extends MusicPlatformAdapter {
   }
 
   @override
+  Future<PlaylistPage> getPlaylistPage(
+    String playlistId, {
+    int page = 1,
+    int pageSize = 50,
+    String? cursor,
+  }) async {
+    final res = await _request(
+      path: '/pubsongs/v2/get_other_list_file_nofilt',
+      params: {
+        'area_code': 1,
+        'begin_idx': (page - 1) * pageSize,
+        'plat': 1,
+        'type': 1,
+        'mode': 1,
+        'personal_switch': 1,
+        'extend_fields': 'abtags,hot_cmt,popularization',
+        'pagesize': pageSize,
+        'global_collection_id': playlistId,
+      },
+    );
+    if ((res['status'] as num?)?.toInt() != 1) {
+      throw PlatformException('获取酷狗歌单失败');
+    }
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final songs = data['songs'] as List<dynamic>? ?? const [];
+    final total = (data['count'] as num?)?.toInt() ?? 0;
+    final tracks = songs.whereType<Map<String, dynamic>>().map(_extractSong).toList();
+    final loadedSoFar = (page - 1) * pageSize + tracks.length;
+    return PlaylistPage(
+      summary: PlaylistSummary(
+        platformId: id,
+        playlistId: playlistId,
+        title: '酷狗歌单 $playlistId',
+        trackCount: total > 0 ? total : tracks.length,
+      ),
+      tracks: tracks,
+      hasMore: tracks.isNotEmpty && loadedSoFar < total,
+    );
+  }
+
+  @override
   Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
     final allTracks = <Track>[];
     var page = 1;

@@ -10,6 +10,7 @@ import '../models/audio_quality.dart';
 import '../models/download_task.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
+import 'metadata_tagger.dart';
 
 class DownloadManager extends ChangeNotifier {
   DownloadManager({
@@ -218,6 +219,14 @@ class DownloadManager extends ChangeNotifier {
         destPath,
         task.track,
         stream,
+      );
+
+      final lyrics = await adapter.fetchLyrics(task.track).catchError((_) => null);
+      await MetadataTagger.embedMetadata(
+        filePath: finalPath,
+        track: task.track,
+        lyrics: lyrics,
+        dio: _dio,
       );
 
       task.outputPath = finalPath;

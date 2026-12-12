@@ -14,21 +14,36 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late TextEditingController _templateCtrl;
+  static const List<AudioQuality> _allowedQualities = [
+    AudioQuality.hires,
+    AudioQuality.lossless,
+    AudioQuality.high,
+    AudioQuality.standard,
+  ];
 
-  @override
-  void initState() {
-    super.initState();
-    _templateCtrl = TextEditingController(
-      text: widget.appState.settings.filenameTemplate,
-    );
-  }
-
-  @override
-  void dispose() {
-    _templateCtrl.dispose();
-    super.dispose();
-  }
+  static const List<({String template, String label, String preview})>
+      _namingPresets = [
+    (
+      template: '{artist} - {title} [{id}]',
+      label: '歌手 - 歌名 [ID]（推荐，防同名冲突）',
+      preview: '周杰伦 - 稻香 [185811].flac',
+    ),
+    (
+      template: '{artist} - {title}',
+      label: '歌手 - 歌名（简洁）',
+      preview: '周杰伦 - 稻香.flac',
+    ),
+    (
+      template: '{title} - {artist}',
+      label: '歌名 - 歌手',
+      preview: '稻香 - 周杰伦.flac',
+    ),
+    (
+      template: '{platform} - {artist} - {title}',
+      label: '平台 - 歌手 - 歌名',
+      preview: 'netease - 周杰伦 - 稻香.flac',
+    ),
+  ];
 
   Future<void> _pickDir({required bool isRepo}) async {
     final picked = await FilePicker.getDirectoryPath(
@@ -47,6 +62,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final s = widget.appState.settings;
     final scheme = Theme.of(context).colorScheme;
+
+    final currentQuality = _allowedQualities.contains(s.preferredQuality)
+        ? s.preferredQuality
+        : AudioQuality.hires;
+    final currentTemplate = _namingPresets.any((p) => p.template == s.filenameTemplate)
+        ? s.filenameTemplate
+        : _namingPresets.first.template;
+    final currentPreset =
+        _namingPresets.firstWhere((p) => p.template == currentTemplate);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -97,11 +121,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 DropdownButtonFormField<AudioQuality>(
-                  initialValue: s.preferredQuality,
+                  initialValue: currentQuality,
                   decoration: const InputDecoration(
                     labelText: '优先下载音质（不可用时自动逐级降级）',
                   ),
-                  items: AudioQuality.values
+                  items: _allowedQualities
                       .map((q) => DropdownMenuItem(
                             value: q,
                             child: Text('${q.label} — ${q.description}'),
@@ -140,16 +164,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
                 const SizedBox(height: 8),
-                TextField(
-                  controller: _templateCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '文件命名模板',
-                    helperText: '支持变量：{artist}、{title}、{id}、{platform}',
+                DropdownButtonFormField<String>(
+                  initialValue: currentTemplate,
+                  decoration: InputDecoration(
+                    labelText: '歌曲文件命名方式',
+                    helperText: '示例：${currentPreset.preview}',
                   ),
-                  onSubmitted: (v) {
-                    if (v.trim().isNotEmpty) {
+                  items: _namingPresets
+                      .map((preset) => DropdownMenuItem(
+                            value: preset.template,
+                            child: Text(preset.label),
+                          ))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
                       widget.appState.updateSettings(
-                        s.copyWith(filenameTemplate: v.trim()),
+                        s.copyWith(filenameTemplate: v),
                       );
                     }
                   },
@@ -166,7 +196,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: const EdgeInsets.all(16),
             child: DropdownButtonFormField<ThemeMode>(
               initialValue: s.themeMode,
-              decoration: const InputDecoration(labelText: '主题模式 (Material 3)'),
+              decoration: const InputDecoration(labelText: '主题模式'),
               items: const [
                 DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
                 DropdownMenuItem(value: ThemeMode.light, child: Text('浅色模式')),

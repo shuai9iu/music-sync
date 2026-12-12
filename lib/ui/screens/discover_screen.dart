@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
-import '../widgets/playlist_detail_sheet.dart';
-import '../widgets/qr_login_dialog.dart';
 import '../widgets/track_tile.dart';
+import 'player_page.dart';
+import 'playlist_detail_page.dart';
 
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen({super.key, required this.appState});
@@ -32,19 +32,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _searchCtrl.dispose();
     _linkCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _openLogin() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => QrLoginDialog(
-        appState: widget.appState,
-        adapter: widget.appState.activePlatform,
-      ),
-    );
-    if (ok == true && _section == 1) {
-      _loadMyPlaylists();
-    }
   }
 
   Future<void> _doSearch() async {
@@ -100,32 +87,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
-  Future<void> _openPlaylistDetail(String playlistId) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final detail =
-          await widget.appState.activePlatform.getPlaylistDetail(playlistId);
-      if (!mounted) return;
-      setState(() => _loading = false);
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (_) => PlaylistDetailSheet(
+  void _openPlaylistPage(PlaylistSummary pl) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlaylistDetailPage(
           appState: widget.appState,
-          detail: detail,
+          adapter: widget.appState.activePlatform,
+          initialSummary: pl,
+          playlistId: pl.playlistId,
         ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
+      ),
+    );
   }
 
   Future<void> _resolveLink() async {
@@ -139,13 +111,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       final detail = await widget.appState.activePlatform.resolveInput(input);
       if (!mounted) return;
       setState(() => _loading = false);
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (_) => PlaylistDetailSheet(
-          appState: widget.appState,
-          detail: detail,
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaylistDetailPage(
+            appState: widget.appState,
+            adapter: widget.appState.activePlatform,
+            preloadedDetail: detail,
+          ),
         ),
       );
     } catch (e) {
@@ -198,18 +170,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ),
                   const SizedBox(width: 8),
                 ],
-                ActionChip(
-                  avatar: Icon(
-                    platform.isLoggedIn ? Icons.verified_user_rounded : Icons.login_rounded,
-                    size: 18,
-                  ),
-                  label: Text(
-                    platform.isLoggedIn
-                        ? platform.currentAccount!.nickname
-                        : '登录${platform.shortName}',
-                  ),
-                  onPressed: _openLogin,
-                ),
               ],
             ),
           ),
@@ -256,11 +216,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               content: Text(_error!),
               backgroundColor: scheme.errorContainer,
               actions: [
-                if (!platform.isLoggedIn)
-                  TextButton(
-                    onPressed: _openLogin,
-                    child: const Text('去登录'),
-                  ),
                 TextButton(
                   onPressed: () => setState(() => _error = null),
                   child: const Text('关闭'),
@@ -324,6 +279,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     final track = _searchResults[index];
                     return TrackTile(
                       track: track,
+                      onPlay: () {
+                        widget.appState.playerService.playTrack(track);
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => PlayerPage(appState: widget.appState),
+                          ),
+                        );
+                      },
                       onDownload: () {
                         widget.appState.downloadTrack(track);
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -342,10 +305,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final platform = widget.appState.activePlatform;
     if (!platform.isLoggedIn) {
       return Center(
-        child: FilledButton.icon(
-          onPressed: _openLogin,
-          icon: const Icon(Icons.qr_code_2_rounded),
-          label: Text('登录 ${platform.displayName} 查看歌单'),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            '请先在“平台账号”页面登录 ${platform.displayName} 后查看歌单',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
         ),
       );
     }
@@ -391,7 +357,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
               ),
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _openPlaylistDetail(pl.playlistId),
+              onTap: () => _openPlaylistPage(pl),
             ),
           );
         },

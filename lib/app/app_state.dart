@@ -12,6 +12,7 @@ import '../core/platform/platform_registry.dart';
 import '../core/services/config_store.dart';
 import '../core/services/device_sync_service.dart';
 import '../core/services/download_manager.dart';
+import '../core/services/player_service.dart';
 import '../core/utils/file_utils.dart';
 import '../platforms/kugou/kugou_platform.dart';
 import '../platforms/netease/netease_platform.dart';
@@ -30,6 +31,7 @@ class AppState extends ChangeNotifier {
         ]);
     _downloadManager = DownloadManager(registry: _registry);
     _downloadManager.addListener(notifyListeners);
+    _playerService = PlayerService(registry: _registry);
     _syncService = DeviceSyncService(
       registry: _registry,
       downloadManager: _downloadManager,
@@ -40,6 +42,7 @@ class AppState extends ChangeNotifier {
   final ConfigStore _configStore;
   late final PlatformRegistry _registry;
   late final DownloadManager _downloadManager;
+  late final PlayerService _playerService;
   late final DeviceSyncService _syncService;
 
   bool _initialized = false;
@@ -50,6 +53,7 @@ class AppState extends ChangeNotifier {
   bool get initialized => _initialized;
   PlatformRegistry get registry => _registry;
   DownloadManager get downloadManager => _downloadManager;
+  PlayerService get playerService => _playerService;
   DeviceSyncService get syncService => _syncService;
   AppSettings get settings => _settings;
   List<SyncTarget> get targets => List.unmodifiable(_targets);
@@ -60,6 +64,9 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     if (_initialized) return;
     _settings = await _configStore.loadSettings();
+    if (_settings.preferredQuality.priority > AudioQuality.hires.priority) {
+      _settings = _settings.copyWith(preferredQuality: AudioQuality.hires);
+    }
     _downloadManager.setMaxConcurrent(_settings.maxConcurrentDownloads);
 
     final sessions = await _configStore.loadSessions();
@@ -177,6 +184,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _downloadManager.removeListener(notifyListeners);
+    _playerService.dispose();
     super.dispose();
   }
 }

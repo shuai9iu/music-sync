@@ -8,6 +8,7 @@ class TrackTile extends StatelessWidget {
     super.key,
     required this.track,
     this.onDownload,
+    this.onPlay,
     this.selected,
     this.onSelectChanged,
     this.trailing,
@@ -15,6 +16,7 @@ class TrackTile extends StatelessWidget {
 
   final Track track;
   final VoidCallback? onDownload;
+  final VoidCallback? onPlay;
   final bool? selected;
   final ValueChanged<bool?>? onSelectChanged;
   final Widget? trailing;
@@ -23,6 +25,10 @@ class TrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
+      onTap: onPlay ??
+          (selected != null && onSelectChanged != null
+              ? () => onSelectChanged!(!selected!)
+              : null),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       leading: Row(
         mainAxisSize: MainAxisSize.min,
@@ -92,13 +98,23 @@ class TrackTile extends StatelessWidget {
         ],
       ),
       trailing: trailing ??
-          (onDownload != null
-              ? IconButton.filledTonal(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (onPlay != null)
+                IconButton(
+                  onPressed: onPlay,
+                  icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                  tooltip: '试听',
+                ),
+              if (onDownload != null)
+                IconButton.filledTonal(
                   onPressed: onDownload,
                   icon: const Icon(Icons.download_rounded, size: 20),
                   tooltip: '下载',
-                )
-              : null),
+                ),
+            ],
+          ),
     );
   }
 
