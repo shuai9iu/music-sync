@@ -36,6 +36,8 @@ class SodaPlatform extends MusicPlatformAdapter {
   static const String _baseUrl = 'https://api.qishui.com';
   static const String _aid = '386088';
   static const String _passportUa = 'LunaPC/3.0.0(290101097)';
+  static const String _pcAppUa = 'LunaPC/3.3.0(359450208)';
+  static const String _imageBaseUrl = 'https://p3-luna.douyinpic.com/img';
   static const String _webUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
@@ -213,17 +215,74 @@ class SodaPlatform extends MusicPlatformAdapter {
         'geo_region': 'cn',
         'os_region': 'cn',
         'sim_region': '',
+        'device_id': _ensureDeviceId(),
+        'cdid': '',
         'iid': _ensureIid(),
-        'version_name': '3.5.1',
-        'version_code': '30050100',
+        'version_name': '3.3.0',
+        'version_code': '30030000',
         'channel': 'official',
         'build_mode': 'master',
+        'network_carrier': '',
         'ac': 'wifi',
         'tz_name': 'Asia/Shanghai',
+        'resolution': '',
         'device_platform': 'windows',
         'device_type': 'Windows',
+        'os_version': 'Windows 11',
+        'fp': _ensureDeviceId(),
         ...?extra,
       };
+
+  Map<String, String> _pcHeaders([Map<String, String>? extra]) => {
+        'User-Agent': _pcAppUa,
+        'x-luna-background-type': 'foreground',
+        'x-luna-is-background-req': '0',
+        'x-luna-is-local-user': '1',
+        if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+        ...?extra,
+      };
+
+  String? _buildImageUrl(
+    Map<String, dynamic>? image, {
+    String suffix = '~c5_300x300.jpg',
+  }) {
+    if (image == null) return null;
+    final urls = image['urls'] as List<dynamic>?;
+    var cover = urls?.isNotEmpty == true ? urls!.first.toString().trim() : '';
+    final uri = (image['uri'] ?? '').toString().trim();
+    final templatePrefix = (image['template_prefix'] ?? '').toString().trim();
+    if (uri.isNotEmpty && templatePrefix.isNotEmpty) {
+      return '$_imageBaseUrl/$uri~$templatePrefix-resize:960:960.png';
+    }
+    if (uri.isNotEmpty && !cover.contains(uri)) {
+      cover = '$cover$uri';
+    }
+    if (cover.isEmpty) return null;
+    if (suffix.isNotEmpty && !cover.contains('~')) {
+      cover = '$cover$suffix';
+    }
+    return cover;
+  }
+
+  Map<String, dynamic> _decodePcPayload(dynamic raw, String apiName) {
+    final decoded = raw is String
+        ? (raw.trim().isEmpty ? null : jsonDecode(raw))
+        : raw;
+    if (decoded is! Map<String, dynamic>) {
+      throw PlatformException('汽水音乐 $apiName 返回为空，请检查登录状态或稍后重试');
+    }
+    final statusCode = (decoded['status_code'] as num?)?.toInt();
+    if (statusCode != null && statusCode != 0) {
+      final statusInfo = decoded['status_info'] as Map<String, dynamic>?;
+      final msg = (statusInfo?['status_msg'] ?? decoded['status_msg'] ?? '')
+          .toString()
+          .trim();
+      throw PlatformException(
+        msg.isNotEmpty ? '$msg ($statusCode)' : '汽水音乐请求失败 ($statusCode)',
+      );
+    }
+    return decoded;
+  }
 
   @override
   Future<void> restoreSession(Map<String, dynamic>? saved) async {
@@ -263,8 +322,8 @@ class SodaPlatform extends MusicPlatformAdapter {
     try {
       final resp = await _dio.get<dynamic>(
         '$_baseUrl/luna/pc/me',
-        queryParameters: {'aid': _aid, 'iid': _ensureIid(), 'version_code': '30050100'},
-        options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+        queryParameters: _pcQuery(),
+        options: Options(headers: _pcHeaders()),
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       if (data is! Map<String, dynamic>) {
@@ -574,30 +633,187 @@ class SodaPlatform extends MusicPlatformAdapter {
     throw PlatformException('汽水音乐暂不支持关键词搜索，请使用“我的歌单”或粘贴分享链接解析');
   }
 
+  PlaylistSummary? _parsePlaylistItem(
+    Map<String, dynamic> pl, {
+    String fallbackCreator = '',
+  }) {
+    final pid = pl['id']?.toString().trim() ?? '';
+    if (pid.isEmpty) return null;
+    final owner = pl['owner'] as Map<String, dynamic>?;
+    final title = (pl['title']?.toString().trim().isNotEmpty == true)
+        ? pl['title'].toString().trim()
+        : (pl['public_title']?.toString().trim().isNotEmpty == true
+            ? pl['public_title'].toString().trim()
+            : '未命名歌单');
+    final creator = (owner?['public_name']?.toString().trim().isNotEmpty == true)
+        ? owner!['public_name'].toString().trim()
+        : (owner?['nickname']?.toString().trim().isNotEmpty == true
+            ? owner!['nickname'].toString().trim()
+            : fallbackCreator);
+    final resCnt = pl['resource_cnt'] as Map<String, dynamic>?;
+    final countTracks = (pl['count_tracks'] as num?)?.toInt() ?? 0;
+    final trackCount =
+        countTracks > 0 ? countTracks : ((resCnt?['track_cnt'] as num?)?.toInt() ?? 0);
+    return PlaylistSummary(
+      platformId: id,
+      playlistId: pid,
+      title: title,
+      coverUrl: _buildImageUrl(pl['url_cover'] as Map<String, dynamic>?),
+      trackCount: trackCount,
+      creatorName: creator,
+    );
+  }
+
   @override
   Future<List<PlaylistSummary>> getUserPlaylists() async {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
-    final resp = await _dio.get<dynamic>(
-      '$_baseUrl/luna/pc/me/playlist',
-      queryParameters: {'aid': _aid, 'iid': _ensureIid(), 'version_code': '30050100'},
-      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
-    );
-    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
-        as Map<String, dynamic>;
-    final list = payload['playlists'] as List<dynamic>? ?? const [];
-    return list.whereType<Map<String, dynamic>>().map((pl) {
-      final owner = pl['owner'] as Map<String, dynamic>?;
-      final coverObj = pl['url_cover'] as Map<String, dynamic>?;
-      final urls = coverObj?['urls'] as List<dynamic>?;
-      return PlaylistSummary(
-        platformId: id,
-        playlistId: pl['id'].toString(),
-        title: pl['title']?.toString() ?? '未命名歌单',
-        coverUrl: urls?.isNotEmpty == true ? urls!.first.toString() : null,
-        trackCount: (pl['count_tracks'] as num?)?.toInt() ?? 0,
-        creatorName: owner?['nickname']?.toString() ?? '',
-      );
-    }).toList();
+    if ((_account?.userId ?? '').isEmpty) {
+      await refreshAccount();
+    }
+    final userId = _account?.userId ?? '';
+    final fallbackCreator = _account?.nickname ?? '';
+    final results = <PlaylistSummary>[];
+    final seenIds = <String>{};
+    Object? lastError;
+
+    void addPlaylist(Map<String, dynamic> raw) {
+      final item = _parsePlaylistItem(raw, fallbackCreator: fallbackCreator);
+      if (item != null && seenIds.add(item.playlistId)) {
+        results.add(item);
+      }
+    }
+
+    // 1. User playlists (/luna/pc/user/playlist) — includes Liked Music & created playlists.
+    if (userId.isNotEmpty) {
+      try {
+        var cursor = '';
+        final seenCursors = <String>{};
+        for (var round = 0; round < 10; round++) {
+          final resp = await _dio.get<dynamic>(
+            '$_baseUrl/luna/pc/user/playlist',
+            queryParameters: _pcQuery({
+              'user_id': userId,
+              'cursor': cursor,
+              'count': '50',
+            }),
+            options: Options(headers: _pcHeaders()),
+          );
+          final payload = _decodePcPayload(resp.data, '用户歌单');
+          final list = payload['playlists'] as List<dynamic>? ?? const [];
+          for (final pl in list.whereType<Map<String, dynamic>>()) {
+            addPlaylist(pl);
+          }
+          final hasMore = payload['has_more'] == true;
+          final nextCursor = payload['next_cursor']?.toString().trim() ?? '';
+          if (!hasMore ||
+              nextCursor.isEmpty ||
+              nextCursor == cursor ||
+              !seenCursors.add(nextCursor)) {
+            break;
+          }
+          cursor = nextCursor;
+        }
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    // 2. Sidebar created playlists (/luna/pc/me/playlist).
+    try {
+      var cursor = '';
+      final seenCursors = <String>{};
+      for (var round = 0; round < 10; round++) {
+        final resp = await _dio.get<dynamic>(
+          '$_baseUrl/luna/pc/me/playlist',
+          queryParameters: _pcQuery({
+            'cursor': cursor,
+            'count': '50',
+          }),
+          options: Options(headers: _pcHeaders()),
+        );
+        final payload = _decodePcPayload(resp.data, '我创建的歌单');
+        final list = payload['playlists'] as List<dynamic>? ?? const [];
+        for (final pl in list.whereType<Map<String, dynamic>>()) {
+          addPlaylist(pl);
+        }
+        final hasMore = payload['has_more'] == true;
+        final nextCursor = payload['next_cursor']?.toString().trim() ?? '';
+        if (!hasMore ||
+            nextCursor.isEmpty ||
+            nextCursor == cursor ||
+            !seenCursors.add(nextCursor)) {
+          break;
+        }
+        cursor = nextCursor;
+      }
+    } catch (e) {
+      lastError ??= e;
+    }
+
+    // 3. Collected / favorited playlists (/luna/pc/user/collection/mixed -> fallback /luna/me/collection/mixed).
+    Future<bool> fetchCollectedMixed(String path, Map<String, String> extra) async {
+      var cursor = '';
+      final seenCursors = <String>{};
+      var fetchedAny = false;
+      for (var round = 0; round < 10; round++) {
+        final resp = await _dio.get<dynamic>(
+          '$_baseUrl$path',
+          queryParameters: {
+            ..._pcQuery({
+              ...extra,
+              'cursor': cursor,
+              'count': '50',
+            }),
+            'item_types': 'playlist',
+          },
+          options: Options(headers: _pcHeaders()),
+        );
+        final payload = _decodePcPayload(resp.data, '收藏歌单');
+        final mixed = payload['mixed_collections'] as List<dynamic>? ?? const [];
+        for (final item in mixed.whereType<Map<String, dynamic>>()) {
+          final pl = item['playlist'];
+          if (pl is Map<String, dynamic>) {
+            addPlaylist(pl);
+            fetchedAny = true;
+          }
+        }
+        final hasMore = payload['has_more'] == true;
+        final nextCursor = payload['next_cursor']?.toString().trim() ?? '';
+        if (!hasMore ||
+            nextCursor.isEmpty ||
+            nextCursor == cursor ||
+            !seenCursors.add(nextCursor)) {
+          break;
+        }
+        cursor = nextCursor;
+      }
+      return fetchedAny;
+    }
+
+    var collectedOk = false;
+    if (userId.isNotEmpty) {
+      try {
+        collectedOk = await fetchCollectedMixed(
+          '/luna/pc/user/collection/mixed',
+          {'user_id': userId},
+        );
+      } catch (e) {
+        lastError ??= e;
+      }
+    }
+    if (!collectedOk) {
+      try {
+        await fetchCollectedMixed('/luna/me/collection/mixed', const {});
+      } catch (e) {
+        lastError ??= e;
+      }
+    }
+
+    if (results.isEmpty && lastError != null) {
+      if (lastError is PlatformException) throw lastError;
+      throw PlatformException('拉取汽水音乐歌单与收藏失败：$lastError');
+    }
+    return results;
   }
 
   Track? _parseMediaResource(Map<String, dynamic> item) {
@@ -611,7 +827,6 @@ class SodaPlatform extends MusicPlatformAdapter {
         .where((s) => s.isNotEmpty)
         .toList();
     final album = track['album'] as Map<String, dynamic>?;
-    final coverUrls = (album?['url_cover'] as Map<String, dynamic>?)?['urls'] as List<dynamic>?;
     final isVip = track['vip_only'] == true ||
         entity['is_vip'] == true ||
         (track['status'] as num?)?.toInt() == 2;
@@ -621,7 +836,7 @@ class SodaPlatform extends MusicPlatformAdapter {
       title: track['name']?.toString() ?? '未知歌曲',
       artists: artists,
       album: album?['name']?.toString() ?? '',
-      coverUrl: coverUrls?.isNotEmpty == true ? coverUrls!.first.toString() : null,
+      coverUrl: _buildImageUrl(album?['url_cover'] as Map<String, dynamic>?),
       durationMs: (track['duration'] as num?)?.toInt() ?? 0,
       isVip: isVip,
     );
@@ -637,29 +852,22 @@ class SodaPlatform extends MusicPlatformAdapter {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
     final resp = await _dio.get<dynamic>(
       '$_baseUrl/luna/pc/playlist/detail',
-      queryParameters: {
-        'aid': _aid,
-        'iid': _ensureIid(),
-        'version_code': '30050100',
-        'region': 'cn',
-        'geo_region': 'cn',
-        'os_region': 'cn',
-        'sim_region': '',
+      queryParameters: _pcQuery({
         'playlist_id': playlistId,
         'cursor': cursor ?? '',
-        'count': pageSize,
-      },
-      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+        'count': pageSize.toString(),
+      }),
+      options: Options(headers: _pcHeaders()),
     );
-    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
-        as Map<String, dynamic>;
+    final payload = _decodePcPayload(resp.data, '歌单详情');
     final pl = payload['playlist'] as Map<String, dynamic>?;
-    final summary = PlaylistSummary(
-      platformId: id,
-      playlistId: pl?['id']?.toString() ?? playlistId,
-      title: pl?['title']?.toString() ?? '汽水歌单',
-      trackCount: (pl?['count_tracks'] as num?)?.toInt() ?? 0,
-    );
+    final summary = (pl != null ? _parsePlaylistItem(pl) : null) ??
+        PlaylistSummary(
+          platformId: id,
+          playlistId: playlistId,
+          title: '汽水歌单',
+          trackCount: 0,
+        );
     final resources = payload['media_resources'] as List<dynamic>? ?? const [];
     final tracks = resources
         .whereType<Map<String, dynamic>>()
@@ -685,30 +893,16 @@ class SodaPlatform extends MusicPlatformAdapter {
     while (true) {
       final resp = await _dio.get<dynamic>(
         '$_baseUrl/luna/pc/playlist/detail',
-        queryParameters: {
-          'aid': _aid,
-          'iid': _ensureIid(),
-          'version_code': '30050100',
-          'region': 'cn',
-          'geo_region': 'cn',
-          'os_region': 'cn',
-          'sim_region': '',
+        queryParameters: _pcQuery({
           'playlist_id': playlistId,
           'cursor': cursor,
-          'count': 50,
-        },
-        options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
+          'count': '100',
+        }),
+        options: Options(headers: _pcHeaders()),
       );
-      final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
-          as Map<String, dynamic>;
+      final payload = _decodePcPayload(resp.data, '歌单详情');
       if (summary == null && payload['playlist'] is Map<String, dynamic>) {
-        final pl = payload['playlist'] as Map<String, dynamic>;
-        summary = PlaylistSummary(
-          platformId: id,
-          playlistId: pl['id']?.toString() ?? playlistId,
-          title: pl['title']?.toString() ?? '汽水歌单',
-          trackCount: (pl['count_tracks'] as num?)?.toInt() ?? 0,
-        );
+        summary = _parsePlaylistItem(payload['playlist'] as Map<String, dynamic>);
       }
       final resources = payload['media_resources'] as List<dynamic>? ?? const [];
       for (final res in resources.whereType<Map<String, dynamic>>()) {
@@ -782,18 +976,21 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   Future<Map<String, dynamic>> _fetchTrackPayload(String trackId) async {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final bodyStr = jsonEncode({
+      'track_id': trackId,
+      'media_type': 'track',
+      'queue_type': 'search_one_track',
+      'scene_name': 'search',
+    });
     final resp = await _dio.post<String>(
       '$_baseUrl/luna/pc/track_v2',
       queryParameters: _pcQuery(),
-      data: jsonEncode({
-        'track_id': trackId,
-        'media_type': 'track',
-        'queue_type': 'search_one_track',
-        'scene_name': 'search',
-      }),
+      data: bodyStr,
       options: Options(
         contentType: 'application/json; charset=utf-8',
-        headers: {'Cookie': 'sessionid=$_sessionId;'},
+        headers: _pcHeaders({
+          'X-SS-STUB': _md5HexUpper(bodyStr),
+        }),
         responseType: ResponseType.plain,
       ),
     );
@@ -811,7 +1008,7 @@ class SodaPlatform extends MusicPlatformAdapter {
         'media_id': trackId,
         'queue_type': 'search_one_track',
       },
-      options: Options(headers: {'Cookie': 'sessionid=$_sessionId;', 'User-Agent': _webUa}),
+      options: Options(headers: _pcHeaders({'User-Agent': _webUa})),
     );
     final mpData = (mpResp.data is String ? jsonDecode(mpResp.data as String) : mpResp.data)
         as Map<String, dynamic>;
