@@ -1166,11 +1166,22 @@ class SodaPlatform extends MusicPlatformAdapter {
     final meta = map['video_meta'] is Map
         ? (map['video_meta'] as Map).cast<String, dynamic>()
         : const <String, dynamic>{};
+    final enc = (map['encrypt_info'] ?? map['EncryptInfo'] ?? map['encryptInfo'])
+            is Map
+        ? ((map['encrypt_info'] ?? map['EncryptInfo'] ?? map['encryptInfo'])
+                as Map)
+            .cast<String, dynamic>()
+        : const <String, dynamic>{};
     final ownAuth = (map['spade_a'] ??
             map['SpadeA'] ??
             map['spadeA'] ??
             map['play_auth'] ??
             map['PlayAuth'] ??
+            enc['spade_a'] ??
+            enc['SpadeA'] ??
+            enc['spadeA'] ??
+            enc['play_auth'] ??
+            enc['PlayAuth'] ??
             meta['spade_a'] ??
             meta['play_auth'])
         ?.toString()
