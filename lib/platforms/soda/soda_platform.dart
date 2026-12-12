@@ -193,17 +193,28 @@ class SodaPlatform extends MusicPlatformAdapter {
     final payload = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
     final data = payload?['data'] as Map<String, dynamic>?;
     final token = data?['token']?.toString() ?? '';
-    final qrIndexUrl = data?['qrcode_index_url']?.toString() ?? '';
-    final qrDataUri = data?['qrcode']?.toString() ?? '';
+    var qrIndexUrl = data?['qrcode_index_url']?.toString() ?? '';
     if (token.isEmpty) {
       throw PlatformException('获取汽水音乐登录二维码失败');
     }
+    if (qrIndexUrl.contains('/ucenter_web/app/sdk-next')) {
+      final parsed = Uri.tryParse(qrIndexUrl);
+      if (parsed != null) {
+        qrIndexUrl = parsed.replace(path: '/light/invoke/scan_login').toString();
+      } else {
+        qrIndexUrl = qrIndexUrl.replaceFirst(
+          '/ucenter_web/app/sdk-next',
+          '/light/invoke/scan_login',
+        );
+      }
+    } else if (qrIndexUrl.isEmpty) {
+      qrIndexUrl =
+          'https://bff-pc.qishui.com/light/invoke/scan_login?qr_source_aid=$_aid&token=$token&uc_sdk=scan-auth';
+    }
+    // Render rewritten URL locally instead of server PNG (which embeds retired sdk-next URL).
     return QrLoginSession(
       key: token,
-      qrContent: qrIndexUrl.isNotEmpty ? qrIndexUrl : token,
-      qrImageBytes: qrDataUri.contains('base64,')
-          ? base64Decode(qrDataUri.split('base64,').last)
-          : null,
+      qrContent: qrIndexUrl,
     );
   }
 
