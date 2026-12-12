@@ -116,6 +116,10 @@ class PlayerService extends ChangeNotifier {
       }
 
       final upstreamResp = await upstreamReq.close();
+      debugPrint(
+        '[PlayerProxy] ${req.method} ${req.uri.path} -> ${upstreamResp.statusCode} '
+        'ct=${upstreamResp.headers.contentType}',
+      );
       req.response.statusCode = upstreamResp.statusCode;
       for (final h in const [
         HttpHeaders.contentTypeHeader,

@@ -1058,7 +1058,7 @@ class SodaPlatform extends MusicPlatformAdapter {
           : seoResp.data;
       if (seoData is Map<String, dynamic>) {
         final seoTrack = seoData['seo_track'] as Map<String, dynamic>?;
-        final trackPlayer = seoTrack?['track_player'];
+        final trackPlayer = seoData['track_player'] ?? seoTrack?['track_player'];
         if (trackPlayer != null) {
           return {'track_player': trackPlayer, 'track': seoTrack?['track']};
         }
@@ -1100,7 +1100,16 @@ class SodaPlatform extends MusicPlatformAdapter {
     }
     if (node is! Map) return;
     final map = node.cast<String, dynamic>();
-    final ownAuth = (map['spade_a'] ?? map['play_auth'] ?? map['PlayAuth'])
+    final meta = map['video_meta'] is Map
+        ? (map['video_meta'] as Map).cast<String, dynamic>()
+        : const <String, dynamic>{};
+    final ownAuth = (map['spade_a'] ??
+            map['SpadeA'] ??
+            map['spadeA'] ??
+            map['play_auth'] ??
+            map['PlayAuth'] ??
+            meta['spade_a'] ??
+            meta['play_auth'])
         ?.toString()
         .trim();
     final auth = (ownAuth != null && ownAuth.isNotEmpty) ? ownAuth : inheritedAuth;
@@ -1122,6 +1131,7 @@ class SodaPlatform extends MusicPlatformAdapter {
     if ((mainUrl != null && mainUrl.isNotEmpty) ||
         (backupUrl != null && backupUrl.isNotEmpty)) {
       out.add({
+        ...meta,
         ...map,
         '_resolved_main': mainUrl ?? '',
         '_resolved_backup': backupUrl ?? '',
@@ -1218,6 +1228,12 @@ class SodaPlatform extends MusicPlatformAdapter {
         .toLowerCase();
     final isFlac = codec.contains('flac') || def.contains('lossless');
     final ext = isFlac ? '.flac' : (codec.contains('mp3') ? '.mp3' : '.m4a');
+
+    debugPrint(
+      '[Soda] resolved ${track.songId}: ext=$ext quality=${isFlac ? 'lossless' : 'high'} '
+      'hasDecryptKey=${decryptKey != null && decryptKey.isNotEmpty} '
+      'candidates=${candidates.length}',
+    );
 
     return ResolvedMediaStream(
       url: url,
