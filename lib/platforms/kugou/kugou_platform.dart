@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -10,27 +12,29 @@ import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 
 class KugouPlatform extends MusicPlatformAdapter {
-  KugouPlatform({Dio? dio, String apiBaseUrl = 'http://127.0.0.1:3000'})
-      : _apiBaseUrl = apiBaseUrl,
-        _dio = dio ??
+  KugouPlatform({Dio? dio})
+      : _dio = dio ??
             Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 10),
+              connectTimeout: const Duration(seconds: 12),
               receiveTimeout: const Duration(seconds: 25),
               validateStatus: (s) => s != null && s < 500,
             ));
 
-  final Dio _dio;
-  String _apiBaseUrl;
-  final Map<String, String> _cookies = {};
-  PlatformAccount? _account;
+  static const int _appid = 3116;
+  static const int _clientver = 11440;
+  static const int _srcappid = 2919;
+  static const String _androidSalt = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA';
+  static const String _webSalt = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
+  static const String _keySalt = '185672dd44712f60bb1736df5a377e82';
 
-  String get apiBaseUrl => _apiBaseUrl;
-  void updateApiBaseUrl(String url) {
-    final trimmed = url.trim().replaceAll(RegExp(r'/+$'), '');
-    if (trimmed.isNotEmpty) {
-      _apiBaseUrl = trimmed;
-    }
-  }
+  final Dio _dio;
+  final Random _random = Random();
+  final Map<String, String> _cookies = {};
+
+  String _guid = '';
+  String _mid = '';
+  String _dfid = '';
+  PlatformAccount? _account;
 
   @override
   String get id => 'kugou';
@@ -48,8 +52,7 @@ class KugouPlatform extends MusicPlatformAdapter {
   Color get accentColor => const Color(0xFF1976D2);
 
   @override
-  String get loginHint =>
-      '基于 KuGouMusicApi 兼容协议（可在设置中配置服务地址），支持扫码登录或粘贴 token=...; userid=... Cookie。';
+  String get loginHint => '支持酷狗音乐 App 扫码登录，或粘贴账号 Cookie / Token。';
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
@@ -68,78 +71,151 @@ class KugouPlatform extends MusicPlatformAdapter {
   @override
   PlatformAccount? get currentAccount => _account;
 
+  void _ensureDeviceIds() {
+    if (_guid.isEmpty) {
+      String seg(int len) => List.generate(
+            len,
+            (_) => _random.nextInt(16).toRadixString(16),
+          ).join();
+      _guid = '${seg(8)}-${seg(4)}-4${seg(3)}-8${seg(3)}-${seg(12)}';
+    }
+    if (_mid.isEmpty) {
+      final digest = md5.convert(utf8.encode(_guid)).toString();
+      _mid = BigInt.parse(digest, radix: 16).toString();
+    }
+    if (_dfid.isEmpty) {
+      const chars = '1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      _dfid = List.generate(24, (_) => chars[_random.nextInt(chars.length)]).join();
+    }
+  }
+
+  String _md5Hex(String input) => md5.convert(utf8.encode(input)).toString();
+
+  String _signWeb(Map<String, dynamic> params, [String data = '']) {
+    final keys = params.keys.toList()..sort();
+    final joined = keys.map((k) => '$k=${params[k]}').join();
+    return _md5Hex('$_webSalt$joined$data$_webSalt');
+  }
+
+  String _signAndroid(Map<String, dynamic> params, [String data = '']) {
+    final keys = params.keys.toList()..sort();
+    final joined = keys.map((k) {
+      final v = params[k];
+      final str = v is Map || v is List ? jsonEncode(v) : '$v';
+      return '$k=$str';
+    }).join();
+    return _md5Hex('$_androidSalt$joined$data$_androidSalt');
+  }
+
+  String _signKey(String hash) {
+    final uid = _cookies['userid'] ?? '0';
+    return _md5Hex('$hash$_keySalt$_appid$_mid$uid');
+  }
+
   @override
   Future<void> restoreSession(Map<String, dynamic>? saved) async {
     _cookies.clear();
     _account = null;
-    if (saved == null) return;
-    if (saved['apiBaseUrl'] is String &&
-        (saved['apiBaseUrl'] as String).isNotEmpty) {
-      _apiBaseUrl = saved['apiBaseUrl'] as String;
-    }
-    final rawCookies = saved['cookies'] as Map<String, dynamic>?;
-    if (rawCookies != null) {
-      for (final e in rawCookies.entries) {
-        if (e.value != null && e.value.toString().isNotEmpty) {
-          _cookies[e.key] = e.value.toString();
+    if (saved != null) {
+      _guid = (saved['guid'] as String?) ?? '';
+      _mid = (saved['mid'] as String?) ?? '';
+      _dfid = (saved['dfid'] as String?) ?? '';
+      final rawCookies = saved['cookies'] as Map<String, dynamic>?;
+      if (rawCookies != null) {
+        for (final e in rawCookies.entries) {
+          if (e.value != null && e.value.toString().isNotEmpty) {
+            _cookies[e.key] = e.value.toString();
+          }
         }
       }
+      if (saved['account'] is Map<String, dynamic>) {
+        _account = PlatformAccount.fromJson(saved['account'] as Map<String, dynamic>);
+      }
     }
-    if (saved['account'] is Map<String, dynamic>) {
-      _account = PlatformAccount.fromJson(saved['account'] as Map<String, dynamic>);
-    }
+    _ensureDeviceIds();
   }
 
   @override
   Map<String, dynamic>? exportSession() {
+    _ensureDeviceIds();
     return {
-      'apiBaseUrl': _apiBaseUrl,
+      'guid': _guid,
+      'mid': _mid,
+      'dfid': _dfid,
       'cookies': _cookies,
       'account': _account?.toJson(),
     };
   }
 
-  void _absorbSetCookies(Headers headers) {
-    for (final line in headers.map['set-cookie'] ?? const <String>[]) {
-      final first = line.split(';').first;
-      final idx = first.indexOf('=');
-      if (idx > 0) {
-        final k = first.substring(0, idx).trim();
-        final v = first.substring(idx + 1).trim();
-        if (v.isNotEmpty) _cookies[k] = v;
-      }
-    }
-  }
-
-  String get _cookieHeader =>
-      _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-
-  Future<Map<String, dynamic>> _api(
-    String method,
-    String route, {
+  Future<Map<String, dynamic>> _request({
+    String baseUrl = 'https://gateway.kugou.com',
+    required String path,
+    String method = 'GET',
     Map<String, dynamic>? params,
+    Map<String, dynamic>? data,
+    Map<String, String>? extraHeaders,
+    bool useWebSign = false,
+    bool encryptKey = false,
+    bool includeDefaults = true,
   }) async {
-    try {
-      final resp = await _dio.request<dynamic>(
-        '$_apiBaseUrl$route',
-        queryParameters: params,
-        data: method == 'GET' ? null : params,
-        options: Options(
-          method: method,
-          headers: {
-            if (_cookieHeader.isNotEmpty) 'Cookie': _cookieHeader,
-          },
-        ),
-      );
-      _absorbSetCookies(resp.headers);
-      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
-      if (data is Map<String, dynamic>) return data;
-      return {'status': 0, 'data': data};
-    } on DioException catch (e) {
-      throw PlatformException(
-        '无法连接酷狗 API ($_apiBaseUrl)：${e.message ?? '网络错误'}。请在设置中确认 KuGouMusicApi 服务已启动。',
-      );
+    _ensureDeviceIds();
+    final clienttime = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final token = _cookies['token'] ?? '';
+    final userid = _cookies['userid'] ?? '';
+
+    final mergedParams = <String, dynamic>{
+      if (includeDefaults) ...{
+        'dfid': _dfid,
+        'mid': _mid,
+        'uuid': '-',
+        'appid': _appid,
+        'clientver': _clientver,
+        'clienttime': clienttime,
+        if (token.isNotEmpty) 'token': token,
+        if (userid.isNotEmpty && userid != '0') 'userid': userid,
+      },
+      ...?params,
+    };
+
+    if (encryptKey && mergedParams['hash'] != null) {
+      mergedParams['key'] = _signKey(mergedParams['hash'].toString());
     }
+
+    final bodyStr = data != null ? jsonEncode(data) : '';
+    mergedParams['signature'] = useWebSign
+        ? _signWeb(mergedParams, bodyStr)
+        : _signAndroid(mergedParams, bodyStr);
+
+    final headers = <String, dynamic>{
+      'dfid': _dfid,
+      'clienttime': clienttime.toString(),
+      'mid': _mid,
+      'kg-rc': '1',
+      'kg-thash': '5d816a0',
+      'kg-rec': '1',
+      'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+      'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRMV2-wifi',
+      ...?extraHeaders,
+    };
+
+    final resp = await _dio.request<dynamic>(
+      '$baseUrl$path',
+      queryParameters: mergedParams,
+      data: data != null ? bodyStr : null,
+      options: Options(
+        method: method,
+        headers: headers,
+        contentType: data != null ? 'application/json' : null,
+        responseType: ResponseType.plain,
+      ),
+    );
+    final raw = resp.data?.toString() ?? '';
+    if (raw.isEmpty) {
+      throw PlatformException('酷狗服务返回空响应');
+    }
+    final decoded = jsonDecode(raw);
+    if (decoded is Map<String, dynamic>) return decoded;
+    return {'status': 0, 'data': decoded};
   }
 
   @override
@@ -149,17 +225,20 @@ class KugouPlatform extends MusicPlatformAdapter {
       return null;
     }
     try {
-      final res = await _api('GET', '/user/vip/detail');
-      if ((res['status'] as num?)?.toInt() != 1) {
-        return _account;
-      }
+      final res = await _request(
+        baseUrl: 'https://kugouvip.kugou.com',
+        path: '/v1/get_union_vip',
+        params: {'busi_type': 'concept'},
+      );
       final data = res['data'] as Map<String, dynamic>? ?? const {};
-      final vipType = (_cookies['vip_type'] ?? data['vip_type'] ?? '0').toString();
-      final isVip = vipType != '0' && vipType.isNotEmpty;
+      final isVip = (data['is_vip'] as num?)?.toInt() == 1 ||
+          (_cookies['vip_type'] ?? '0') != '0';
       _account = PlatformAccount(
         platformId: id,
-        userId: _cookies['userid'] ?? data['userid']?.toString() ?? 'kugou',
-        nickname: (data['nickname'] ?? '酷狗用户 ${_cookies['userid'] ?? ''}').toString(),
+        userId: _cookies['userid'] ?? 'kugou',
+        nickname: _cookies['nickname']?.isNotEmpty == true
+            ? _cookies['nickname']!
+            : '酷狗用户 ${_cookies['userid'] ?? ''}',
         isVip: isVip,
         vipLabel: isVip ? '酷狗 VIP' : '普通账号',
         loggedInAt: DateTime.now(),
@@ -172,53 +251,55 @@ class KugouPlatform extends MusicPlatformAdapter {
 
   @override
   Future<QrLoginSession> startQrLogin() async {
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    final keyRes = await _api('GET', '/login/qr/key', params: {'timestamp': ts});
-    final data = (keyRes['data'] ?? keyRes) as Map<String, dynamic>;
-    final qrUrl = (data['url'] ?? data['qrurl'] ?? data['qr_url'] ?? '').toString();
-    var key = Uri.tryParse(qrUrl)?.queryParameters['qrcode'] ?? '';
-    if (key.isEmpty) {
-      key = (data['qrcode'] ?? data['key'] ?? data['unikey'] ?? '').toString();
+    final res = await _request(
+      baseUrl: 'https://login-user.kugou.com',
+      path: '/v2/qrcode',
+      useWebSign: true,
+      params: {
+        'appid': 1001,
+        'type': 1,
+        'plat': 4,
+        'qrcode_txt': 'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=$_appid&',
+        'srcappid': _srcappid,
+      },
+    );
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final qrcode = data['qrcode']?.toString() ?? '';
+    final imgUrl = data['qrcode_img']?.toString() ?? '';
+    if (qrcode.isEmpty) {
+      throw PlatformException('获取酷狗登录二维码失败');
     }
-    if (key.isEmpty) {
-      throw PlatformException('获取酷狗二维码 key 失败');
-    }
-
-    final createRes = await _api('GET', '/login/qr/create', params: {
-      'key': key,
-      'qrimg': true,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    });
-    final cData = (createRes['data'] ?? createRes) as Map<String, dynamic>;
-    final qrText = (cData['qrcode'] ?? cData['url'] ?? cData['qrurl'] ?? key).toString();
-    final b64 = (cData['qrcode_img'] ?? cData['base64'] ?? cData['qrimg'] ?? '').toString();
+    final qrContent =
+        'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=$_appid&qrcode=$qrcode';
     return QrLoginSession(
-      key: key,
-      qrContent: qrText,
-      qrImageBytes: b64.contains('base64,') ? base64Decode(b64.split('base64,').last) : null,
+      key: qrcode,
+      qrContent: imgUrl.startsWith('http') ? qrContent : qrContent,
     );
   }
 
   @override
   Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
-    final res = await _api('GET', '/login/qr/check', params: {
-      'key': session.key,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    });
-    final data = (res['data'] ?? res) as Map<String, dynamic>;
-    final status = (data['status'] as num?)?.toInt() ??
-        (res['status'] as num?)?.toInt() ??
-        0;
-    if (status == 4 || status == 803 || (_cookies['token'] ?? '').isNotEmpty) {
+    final res = await _request(
+      baseUrl: 'https://login-user.kugou.com',
+      path: '/v2/get_userinfo_qrcode',
+      useWebSign: true,
+      params: {
+        'plat': 4,
+        'appid': _appid,
+        'srcappid': _srcappid,
+        'qrcode': session.key,
+      },
+    );
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final status = (data['status'] as num?)?.toInt() ?? 0;
+    if (status == 4) {
       if (data['token'] != null) _cookies['token'] = data['token'].toString();
       if (data['userid'] != null) _cookies['userid'] = data['userid'].toString();
-      try {
-        await _api('POST', '/youth/vip');
-      } catch (_) {}
+      if (data['nickname'] != null) _cookies['nickname'] = data['nickname'].toString();
       await refreshAccount();
       return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
     } else if (status == 2) {
-      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请确认');
+      return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认');
     } else if (status == 0) {
       return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期');
     }
@@ -243,17 +324,14 @@ class KugouPlatform extends MusicPlatformAdapter {
     }
     final acc = await refreshAccount();
     if (acc == null) {
-      throw PlatformException('酷狗 Cookie 无效或无法连接到 API 服务');
+      throw PlatformException('酷狗账号凭据无效或已过期');
     }
     return acc;
   }
 
   @override
   Future<void> logout() async {
-    _cookies.remove('token');
-    _cookies.remove('userid');
-    _cookies.remove('vip_type');
-    _cookies.remove('vip_token');
+    _cookies.clear();
     _account = null;
   }
 
@@ -332,11 +410,21 @@ class KugouPlatform extends MusicPlatformAdapter {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final res = await _api('GET', '/search', params: {
-      'keywords': keyword.trim(),
-      'page': page,
-      'pagesize': pageSize,
-    });
+    final res = await _request(
+      path: '/v2/search/song',
+      extraHeaders: {'x-router': 'complexsearch.kugou.com'},
+      params: {
+        'keyword': keyword.trim(),
+        'page': page,
+        'pagesize': pageSize,
+        'platform': 'AndroidFilter',
+        'iscorrection': 1,
+        'privilegefilter': 0,
+        'area_code': 1,
+        'dopicfull': 1,
+        'clientver': 201,
+      },
+    );
     if ((res['error_code'] as num?)?.toInt() == 152) {
       throw PlatformException('酷狗搜索需要先登录账号');
     }
@@ -351,7 +439,25 @@ class KugouPlatform extends MusicPlatformAdapter {
 
   @override
   Future<List<PlaylistSummary>> getUserPlaylists() async {
-    final res = await _api('GET', '/user/playlist');
+    final uid = int.tryParse(_cookies['userid'] ?? '0') ?? 0;
+    final token = _cookies['token'] ?? '';
+    if (uid == 0 || token.isEmpty) {
+      throw PlatformException('请先登录酷狗音乐账号');
+    }
+    final res = await _request(
+      path: '/v7/get_all_list',
+      method: 'POST',
+      extraHeaders: {'x-router': 'cloudlist.service.kugou.com'},
+      params: {'plat': 1, 'userid': uid, 'token': token},
+      data: {
+        'userid': uid,
+        'token': token,
+        'total_ver': 979,
+        'type': 2,
+        'page': 1,
+        'pagesize': 50,
+      },
+    );
     final info = (res['data']?['info'] ?? res['data'] ?? const []) as List<dynamic>;
     return info.whereType<Map<String, dynamic>>().map((pl) {
       return PlaylistSummary(
@@ -370,12 +476,22 @@ class KugouPlatform extends MusicPlatformAdapter {
     final allTracks = <Track>[];
     var page = 1;
     var total = 0;
+    const pagesize = 100;
     do {
-      final res = await _api('GET', '/playlist/track/all', params: {
-        'id': playlistId,
-        'page': page,
-        'pagesize': 200,
-      });
+      final res = await _request(
+        path: '/pubsongs/v2/get_other_list_file_nofilt',
+        params: {
+          'area_code': 1,
+          'begin_idx': (page - 1) * pagesize,
+          'plat': 1,
+          'type': 1,
+          'mode': 1,
+          'personal_switch': 1,
+          'extend_fields': 'abtags,hot_cmt,popularization',
+          'pagesize': pagesize,
+          'global_collection_id': playlistId,
+        },
+      );
       if ((res['status'] as num?)?.toInt() != 1) {
         throw PlatformException('获取酷狗歌单失败');
       }
@@ -401,7 +517,7 @@ class KugouPlatform extends MusicPlatformAdapter {
   @override
   Future<PlaylistDetail> resolveInput(String input) async {
     var text = input.trim();
-    if (text.isEmpty) throw PlatformException('请输入酷狗歌单链接或 global_specialid');
+    if (text.isEmpty) throw PlatformException('请输入酷狗歌单链接或 ID');
     final urlMatch = RegExp(r'https?://\S+').firstMatch(text);
     if (urlMatch != null) {
       final resp = await _dio.head<dynamic>(
@@ -423,8 +539,8 @@ class KugouPlatform extends MusicPlatformAdapter {
     Track track,
     AudioQuality requestedQuality,
   ) async {
-    final hash = (track.extra['hash'] ?? track.songId).toString();
-    final albumId = track.extra['albumId'] ?? 0;
+    final hash = (track.extra['hash'] ?? track.songId).toString().toLowerCase();
+    final albumId = int.tryParse((track.extra['albumId'] ?? '0').toString()) ?? 0;
 
     final qualityOrder = <({AudioQuality q, String param})>[
       if (requestedQuality.priority >= AudioQuality.lossless.priority)
@@ -435,11 +551,30 @@ class KugouPlatform extends MusicPlatformAdapter {
     ];
 
     for (final item in qualityOrder) {
-      final res = await _api('GET', '/song/url', params: {
-        'hash': hash,
-        'quality': item.param,
-        'album_id': albumId,
-      });
+      final res = await _request(
+        path: '/v5/url',
+        extraHeaders: {'x-router': 'trackercdn.kugou.com'},
+        encryptKey: true,
+        params: {
+          'album_id': albumId,
+          'area_code': 1,
+          'hash': hash,
+          'ssa_flag': 'is_fromtrack',
+          'version': 11430,
+          'page_id': 967177915,
+          'quality': item.param,
+          'album_audio_id': 0,
+          'behavior': 'play',
+          'pid': 411,
+          'cmd': 26,
+          'pidversion': 3001,
+          'IsFreePart': 0,
+          'ppage_id': '356753938,823673182,967485191',
+          'cdnBackup': 1,
+          'module': '',
+          'clientver': 11430,
+        },
+      );
       final urls = res['url'] as List<dynamic>? ??
           (res['data']?['url'] as List<dynamic>? ?? const []);
       final url = urls.isNotEmpty
@@ -457,6 +592,6 @@ class KugouPlatform extends MusicPlatformAdapter {
         );
       }
     }
-    throw PlatformException('酷狗未返回可用的歌曲下载地址（可能需要 VIP 或登录状态已过期）');
+    throw PlatformException('酷狗未返回可用的歌曲下载地址（可能需要 VIP 或重新登录）');
   }
 }

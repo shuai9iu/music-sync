@@ -70,9 +70,6 @@ class AppState extends ChangeNotifier {
       } else {
         await adapter.restoreSession(null);
       }
-      if (adapter is KugouPlatform && _settings.kugouApiBaseUrl.isNotEmpty) {
-        adapter.updateApiBaseUrl(_settings.kugouApiBaseUrl);
-      }
     }
 
     _targets = await _configStore.loadSyncTargets();
@@ -99,10 +96,6 @@ class AppState extends ChangeNotifier {
   Future<void> updateSettings(AppSettings next) async {
     _settings = next;
     _downloadManager.setMaxConcurrent(next.maxConcurrentDownloads);
-    final kugou = _registry.byId('kugou');
-    if (kugou is KugouPlatform && next.kugouApiBaseUrl.isNotEmpty) {
-      kugou.updateApiBaseUrl(next.kugouApiBaseUrl);
-    }
     await _configStore.saveSettings(next);
     notifyListeners();
   }

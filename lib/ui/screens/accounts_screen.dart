@@ -16,28 +16,8 @@ class AccountsScreen extends StatelessWidget {
 
     return ListView.builder(
       padding: const EdgeInsets.all(16),
-      itemCount: adapters.length + 1,
+      itemCount: adapters.length,
       itemBuilder: (context, index) {
-        if (index == adapters.length) {
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Icon(Icons.extension_rounded, color: scheme.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      '可扩展平台架构：已预留统一 MusicPlatformAdapter 接口，后续可无缝接入 QQ 音乐等更多平台。',
-                      style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
         final adapter = adapters[index];
         final account = adapter.currentAccount;
         return Card(

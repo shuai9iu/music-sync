@@ -14,17 +14,11 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late TextEditingController _kugouUrlCtrl;
   late TextEditingController _templateCtrl;
 
   @override
   void initState() {
     super.initState();
-    _kugouUrlCtrl = TextEditingController(
-      text: widget.appState.settings.kugouApiBaseUrl.isEmpty
-          ? 'http://127.0.0.1:3000'
-          : widget.appState.settings.kugouApiBaseUrl,
-    );
     _templateCtrl = TextEditingController(
       text: widget.appState.settings.filenameTemplate,
     );
@@ -32,7 +26,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    _kugouUrlCtrl.dispose();
     _templateCtrl.dispose();
     super.dispose();
   }
@@ -166,55 +159,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        Text('外观与平台高级配置', style: Theme.of(context).textTheme.titleSmall),
+        Text('外观', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DropdownButtonFormField<ThemeMode>(
-                  initialValue: s.themeMode,
-                  decoration: const InputDecoration(labelText: '主题模式 (Material 3)'),
-                  items: const [
-                    DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
-                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色模式')),
-                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色模式')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      widget.appState.updateSettings(s.copyWith(themeMode: v));
-                    }
-                  },
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _kugouUrlCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '酷狗 KuGouMusicApi 服务地址',
-                          hintText: 'http://127.0.0.1:3000',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      onPressed: () {
-                        widget.appState.updateSettings(
-                          s.copyWith(kugouApiBaseUrl: _kugouUrlCtrl.text.trim()),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('已保存酷狗 API 地址')),
-                        );
-                      },
-                      child: const Text('保存'),
-                    ),
-                  ],
-                ),
+            child: DropdownButtonFormField<ThemeMode>(
+              initialValue: s.themeMode,
+              decoration: const InputDecoration(labelText: '主题模式 (Material 3)'),
+              items: const [
+                DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
+                DropdownMenuItem(value: ThemeMode.light, child: Text('浅色模式')),
+                DropdownMenuItem(value: ThemeMode.dark, child: Text('深色模式')),
               ],
+              onChanged: (v) {
+                if (v != null) {
+                  widget.appState.updateSettings(s.copyWith(themeMode: v));
+                }
+              },
             ),
           ),
         ),
