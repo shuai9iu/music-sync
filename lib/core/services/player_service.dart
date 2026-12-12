@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
 import '../models/track.dart';
+import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
 
 class _StreamTarget {
@@ -160,7 +162,15 @@ class PlayerService extends ChangeNotifier {
       if (stream.decryptKey != null) {
         final tempDir = await Directory.systemTemp.createTemp('music_sync_play_');
         final rawPath = p.join(tempDir.path, 'preview${stream.extension}');
-        await Dio().download(
+        final directDio = Dio();
+        if (!kIsWeb && directDio.httpClientAdapter is IOHttpClientAdapter) {
+          (directDio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+            final client = HttpClient();
+            client.findProxy = (_) => 'DIRECT';
+            return client;
+          };
+        }
+        await directDio.download(
           stream.url,
           rawPath,
           options: Options(headers: stream.headers),
@@ -183,10 +193,14 @@ class PlayerService extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       _isLoading = false;
-      final msg = e.toString();
-      _error = msg.contains('LinuxAudioError') || msg.contains('PlatformException(')
-          ? '播放流加载失败，请检查网络连接或稍后重试'
-          : msg;
+      if (e is PlatformException) {
+        _error = e.message;
+      } else {
+        final msg = e.toString();
+        _error = msg.contains('LinuxAudioError')
+            ? '播放流加载失败，请检查网络连接或稍后重试'
+            : msg;
+      }
       notifyListeners();
     }
   }

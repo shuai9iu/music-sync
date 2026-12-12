@@ -1087,6 +1087,54 @@ class SodaPlatform extends MusicPlatformAdapter {
     return {'track_player': infos.first};
   }
 
+  void _collectStreamCandidates(
+    dynamic node,
+    List<Map<String, dynamic>> out, {
+    String? inheritedAuth,
+  }) {
+    if (node is List) {
+      for (final item in node) {
+        _collectStreamCandidates(item, out, inheritedAuth: inheritedAuth);
+      }
+      return;
+    }
+    if (node is! Map) return;
+    final map = node.cast<String, dynamic>();
+    final ownAuth = (map['spade_a'] ?? map['play_auth'] ?? map['PlayAuth'])
+        ?.toString()
+        .trim();
+    final auth = (ownAuth != null && ownAuth.isNotEmpty) ? ownAuth : inheritedAuth;
+    final mainUrl = (map['main_url'] ??
+            map['main_play_url'] ??
+            map['MainPlayUrl'] ??
+            map['MainUrl'] ??
+            map['url'] ??
+            map['play_url'])
+        ?.toString()
+        .trim();
+    final backupUrl = (map['backup_url_1'] ??
+            map['backup_play_url'] ??
+            map['BackupPlayUrl'] ??
+            map['backup_url'] ??
+            map['BackupUrl'])
+        ?.toString()
+        .trim();
+    if ((mainUrl != null && mainUrl.isNotEmpty) ||
+        (backupUrl != null && backupUrl.isNotEmpty)) {
+      out.add({
+        ...map,
+        '_resolved_main': mainUrl ?? '',
+        '_resolved_backup': backupUrl ?? '',
+        if (auth != null && auth.isNotEmpty) '_resolved_auth': auth,
+      });
+    }
+    for (final v in map.values) {
+      if (v is Map || v is List) {
+        _collectStreamCandidates(v, out, inheritedAuth: auth);
+      }
+    }
+  }
+
   @override
   Future<ResolvedMediaStream> resolveTrackStream(
     Track track,
@@ -1095,11 +1143,41 @@ class SodaPlatform extends MusicPlatformAdapter {
     final payload = await _fetchTrackPayload(track.songId);
     final player = payload['track_player'] as Map<String, dynamic>?;
     final rawVm = player?['video_model'];
-    final vm = rawVm is String
-        ? jsonDecode(rawVm) as Map<String, dynamic>
-        : rawVm as Map<String, dynamic>?;
-    final videoList = vm?['video_list'] as List<dynamic>? ?? const [];
-    if (videoList.isEmpty) {
+    final dynamic vm = rawVm is String
+        ? (rawVm.trim().isNotEmpty ? jsonDecode(rawVm) : null)
+        : rawVm;
+
+    final candidates = <Map<String, dynamic>>[];
+    if (vm != null) {
+      _collectStreamCandidates(vm, candidates);
+    }
+
+    final trackObj = (payload['track'] ?? payload['track_info']) as Map<String, dynamic>?;
+    final audioInfo = trackObj?['audio_info'] as Map<String, dynamic>?;
+    if (audioInfo?['play_info_list'] != null) {
+      _collectStreamCandidates(audioInfo!['play_info_list'], candidates);
+    }
+
+    if (candidates.isEmpty) {
+      final urlPlayerInfo = player?['url_player_info']?.toString().trim() ?? '';
+      if (urlPlayerInfo.isNotEmpty) {
+        try {
+          final piResp = await _dio.get<dynamic>(
+            urlPlayerInfo,
+            options: Options(headers: {
+              'User-Agent': _webUa,
+              if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+            }),
+          );
+          final piData = piResp.data is String
+              ? jsonDecode(piResp.data as String)
+              : piResp.data;
+          _collectStreamCandidates(piData, candidates);
+        } catch (_) {}
+      }
+    }
+
+    if (candidates.isEmpty) {
       throw PlatformException(
         track.isVip || _account?.isVip != true
             ? '没有 VIP 权限：该汽水音乐曲目需要 VIP 权限才能播放或下载'
@@ -1107,42 +1185,48 @@ class SodaPlatform extends MusicPlatformAdapter {
       );
     }
 
-    final candidates = videoList.whereType<Map<String, dynamic>>().toList()
-      ..sort((a, b) {
-        final brA = (a['bitrate'] as num?)?.toInt() ?? 0;
-        final brB = (b['bitrate'] as num?)?.toInt() ?? 0;
-        return brB.compareTo(brA);
-      });
+    candidates.sort((a, b) {
+      final brA = (a['bitrate'] ?? a['Bitrate'] ?? a['br'] ?? 0) as num;
+      final brB = (b['bitrate'] ?? b['Bitrate'] ?? b['br'] ?? 0) as num;
+      return brB.toInt().compareTo(brA.toInt());
+    });
 
     Map<String, dynamic> chosen;
     if (requestedQuality.priority >= AudioQuality.lossless.priority) {
       chosen = candidates.first;
     } else if (requestedQuality == AudioQuality.high) {
       chosen = candidates.firstWhere(
-        (c) => ((c['bitrate'] as num?)?.toInt() ?? 0) <= 360000,
+        (c) => ((c['bitrate'] ?? c['Bitrate'] ?? c['br'] ?? 0) as num).toInt() <= 360000,
         orElse: () => candidates.first,
       );
     } else {
       chosen = candidates.last;
     }
 
-    final mainUrl = chosen['main_url']?.toString() ?? '';
-    final backupUrl = chosen['backup_url_1']?.toString() ?? '';
+    final mainUrl = chosen['_resolved_main']?.toString() ?? '';
+    final backupUrl = chosen['_resolved_backup']?.toString() ?? '';
     final url = mainUrl.isNotEmpty ? mainUrl : backupUrl;
     if (url.isEmpty) {
       throw PlatformException('音频流下载地址为空');
     }
-    final spadeA = chosen['spade_a']?.toString();
-    final codec = (chosen['codec_type']?.toString() ?? '').toLowerCase();
-    final isFlac = codec.contains('flac') ||
-        (chosen['definition']?.toString() ?? '').toLowerCase().contains('lossless');
+    final decryptKey = chosen['_resolved_auth']?.toString();
+    final codec = (chosen['codec_type'] ?? chosen['format'] ?? chosen['vtype'] ?? '')
+        .toString()
+        .toLowerCase();
+    final def = (chosen['definition'] ?? chosen['quality'] ?? '')
+        .toString()
+        .toLowerCase();
+    final isFlac = codec.contains('flac') || def.contains('lossless');
+    final ext = isFlac ? '.flac' : (codec.contains('mp3') ? '.mp3' : '.m4a');
 
     return ResolvedMediaStream(
       url: url,
-      extension: '.m4a',
+      extension: ext,
       actualQuality: isFlac ? AudioQuality.lossless : AudioQuality.high,
-      expectedSize: (chosen['size'] as num?)?.toInt(),
-      decryptKey: spadeA,
+      expectedSize: (chosen['size'] ?? chosen['Size'] as num?) is num
+          ? ((chosen['size'] ?? chosen['Size']) as num).toInt()
+          : null,
+      decryptKey: (decryptKey != null && decryptKey.isNotEmpty) ? decryptKey : null,
     );
   }
 
