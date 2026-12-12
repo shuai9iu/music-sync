@@ -118,6 +118,11 @@ class AppState extends ChangeNotifier {
     await _configStore.saveSessions(map);
   }
 
+  Future<void> completeQrLogin() async {
+    await persistSessions();
+    notifyListeners();
+  }
+
   Future<PlatformAccount> loginWithCookie(
     MusicPlatformAdapter adapter,
     String cookie,

@@ -146,16 +146,20 @@ class SodaPlatform extends MusicPlatformAdapter {
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       if (data is! Map<String, dynamic>) return _account;
-      final user = (data['user'] ?? data['user_info'] ?? data) as Map<String, dynamic>;
+      final user = (data['my_info'] ?? data['user'] ?? data['user_info'] ?? data)
+          as Map<String, dynamic>;
       final uid = (user['id'] ?? user['uid'] ?? '').toString();
-      if (uid.isEmpty) return _account;
+      final nickname = (user['nickname'] ?? user['name'] ?? '').toString();
       final isVip = user['is_vip'] == true ||
-          (user['vip_info'] is Map && user['vip_info']['is_vip'] == true);
+          (user['vip_info'] is Map && user['vip_info']['is_vip'] == true) ||
+          (user['vip_stage'] != null &&
+              user['vip_stage'].toString().isNotEmpty &&
+              user['vip_stage'].toString() != 'none');
       _account = PlatformAccount(
         platformId: id,
-        userId: uid,
-        nickname: (user['nickname'] ?? user['name'] ?? '汽水用户').toString(),
-        avatarUrl: user['avatar_url']?.toString(),
+        userId: uid.isNotEmpty ? uid : 'soda_user',
+        nickname: nickname.isNotEmpty ? nickname : '汽水音乐用户',
+        avatarUrl: (user['avatar_url'] ?? user['avatar'])?.toString(),
         isVip: isVip,
         vipLabel: isVip ? '汽水 VIP' : '普通账号',
         loggedInAt: DateTime.now(),
@@ -271,13 +275,28 @@ class SodaPlatform extends MusicPlatformAdapter {
     final status = data['status']?.toString() ?? '';
 
     if (status == 'confirmed' || status == 'success') {
-      final sid = _extractSessionId(resp.headers, payload);
+      var sid = _extractSessionId(resp.headers, payload);
+      if (sid.isEmpty) {
+        final redirectUrl = data['redirect_url']?.toString() ?? '';
+        if (redirectUrl.isNotEmpty) {
+          try {
+            final rResp = await _dio.get<dynamic>(
+              redirectUrl,
+              options: Options(
+                followRedirects: true,
+                validateStatus: (_) => true,
+              ),
+            );
+            sid = _extractSessionId(rResp.headers, const {});
+          } catch (_) {}
+        }
+      }
       if (sid.isNotEmpty) {
         _sessionId = sid;
         await refreshAccount();
         return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
       }
-      return const QrPollResult(status: QrLoginStatus.failed, message: '未获取到 sessionid');
+      return const QrPollResult(status: QrLoginStatus.failed, message: '未获取到登录凭据');
     } else if (status == 'scanned') {
       return const QrPollResult(status: QrLoginStatus.scanned, message: '已扫码，请在手机上确认');
     } else if (status == 'expired') {

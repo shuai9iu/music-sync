@@ -90,7 +90,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           break;
         case QrLoginStatus.confirmed:
           _pollTimer?.cancel();
-          await widget.appState.persistSessions();
+          await widget.appState.completeQrLogin();
           if (mounted) {
             Navigator.of(context).pop(true);
           }

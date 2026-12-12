@@ -351,11 +351,11 @@ class KugouPlatform extends MusicPlatformAdapter {
     final s = (raw['songinfo'] ?? raw['info'] ?? raw['song'] ?? raw['data'] ?? raw)
         as Map<String, dynamic>;
     var name = (s['OriSongName'] ??
-            s['name'] ??
-            s['title'] ??
             s['songname'] ??
             s['SongName'] ??
             s['audio_name'] ??
+            s['name'] ??
+            s['title'] ??
             '')
         .toString()
         .trim();
@@ -366,14 +366,23 @@ class KugouPlatform extends MusicPlatformAdapter {
             '')
         .toString()
         .trim();
+    if (singer.isEmpty && s['authors'] is List) {
+      singer = (s['authors'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map((a) => (a['author_name'] ?? a['name'] ?? '').toString().trim())
+          .where((v) => v.isNotEmpty)
+          .join('、');
+    }
     if (name.isEmpty && singer.isEmpty) {
       final fn = (s['FileName'] ?? s['filename'] ?? '').toString();
-      final sep = fn.indexOf(' - ');
+      name = fn.trim();
+    }
+    name = name.replaceFirst(RegExp(r'\.(mp3|flac|wav|m4a)$', caseSensitive: false), '').trim();
+    if (singer.isEmpty && name.contains(' - ')) {
+      final sep = name.indexOf(' - ');
       if (sep > 0) {
-        singer = fn.substring(0, sep).trim();
-        name = fn.substring(sep + 3).trim();
-      } else {
-        name = fn;
+        singer = name.substring(0, sep).trim();
+        name = name.substring(sep + 3).trim();
       }
     }
     final hash = (s['FileHash'] ??
