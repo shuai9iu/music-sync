@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
+import '../widgets/cached_cover_image.dart';
+import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/track_tile.dart';
 import 'player_page.dart';
 import 'playlist_detail_page.dart';
@@ -273,28 +275,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
                 )
-              : ListView.builder(
-                  itemCount: _searchResults.length,
-                  itemBuilder: (context, index) {
-                    final track = _searchResults[index];
-                    return TrackTile(
-                      track: track,
-                      onPlay: () {
-                        widget.appState.playerService.playTrack(track);
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => PlayerPage(appState: widget.appState),
-                          ),
-                        );
-                      },
-                      onDownload: () {
-                        widget.appState.downloadTrack(track);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('已加入下载队列：${track.title}')),
-                        );
-                      },
-                    );
-                  },
+              : Md3PolygonRefreshIndicator(
+                  onRefresh: _doSearch,
+                  child: ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: _searchResults.length,
+                    itemBuilder: (context, index) {
+                      final track = _searchResults[index];
+                      return TrackTile(
+                        track: track,
+                        onPlay: () {
+                          widget.appState.playerService.playTrack(track);
+                          Navigator.of(context, rootNavigator: true).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PlayerPage(appState: widget.appState),
+                            ),
+                          );
+                        },
+                        onDownload: () {
+                          widget.appState.downloadTrack(track);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('已加入下载队列：${track.title}')),
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
         ),
       ],
@@ -324,9 +330,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
       );
     }
-    return RefreshIndicator(
+    return Md3PolygonRefreshIndicator(
       onRefresh: _loadMyPlaylists,
       child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(12),
         itemCount: _myPlaylists.length,
         itemBuilder: (context, index) {
@@ -334,17 +341,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           return Card(
             margin: const EdgeInsets.only(bottom: 10),
             child: ListTile(
-              leading: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: pl.coverUrl != null && pl.coverUrl!.isNotEmpty
-                    ? Image.network(
-                        pl.coverUrl!,
-                        width: 52,
-                        height: 52,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => _plPlaceholder(scheme),
-                      )
-                    : _plPlaceholder(scheme),
+              leading: CachedCoverImage(
+                url: pl.coverUrl,
+                width: 52,
+                height: 52,
+                borderRadius: 10,
+                fallbackIcon: Icons.queue_music_rounded,
               ),
               title: Text(
                 pl.title,

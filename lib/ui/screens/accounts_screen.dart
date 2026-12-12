@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../core/platform/music_platform.dart';
+import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/qr_login_dialog.dart';
 
 class AccountsScreen extends StatelessWidget {
@@ -14,10 +15,20 @@ class AccountsScreen extends StatelessWidget {
     final adapters = appState.registry.all;
     final scheme = Theme.of(context).colorScheme;
 
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: adapters.length,
-      itemBuilder: (context, index) {
+    return Md3PolygonRefreshIndicator(
+      onRefresh: () async {
+        for (final adapter in adapters) {
+          if (adapter.isLoggedIn) {
+            await adapter.refreshAccount();
+          }
+        }
+        await appState.persistSessions();
+      },
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        itemCount: adapters.length,
+        itemBuilder: (context, index) {
         final adapter = adapters[index];
         final account = adapter.currentAccount;
         return Card(
@@ -94,6 +105,7 @@ class AccountsScreen extends StatelessWidget {
           ),
         );
       },
+      ),
     );
   }
 

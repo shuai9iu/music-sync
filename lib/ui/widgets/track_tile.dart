@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/track.dart';
 import '../../core/utils/file_utils.dart';
+import 'cached_cover_image.dart';
 
 class TrackTile extends StatelessWidget {
   const TrackTile({
@@ -40,17 +41,11 @@ class TrackTile extends StatelessWidget {
               value: selected,
               onChanged: onSelectChanged,
             ),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: track.coverUrl != null && track.coverUrl!.isNotEmpty
-                ? Image.network(
-                    track.coverUrl!,
-                    width: 46,
-                    height: 46,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => _placeholder(scheme),
-                  )
-                : _placeholder(scheme),
+          CachedCoverImage(
+            url: track.coverUrl,
+            width: 46,
+            height: 46,
+            borderRadius: 8,
           ),
         ],
       ),
@@ -136,15 +131,6 @@ class TrackTile extends StatelessWidget {
                 ),
             ],
           ),
-    );
-  }
-
-  Widget _placeholder(ColorScheme scheme) {
-    return Container(
-      width: 46,
-      height: 46,
-      color: scheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note_rounded, color: scheme.onSurfaceVariant),
     );
   }
 }

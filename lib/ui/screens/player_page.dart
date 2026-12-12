@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../core/utils/file_utils.dart';
+import '../widgets/cached_cover_image.dart';
 
 class PlayerPage extends StatelessWidget {
   const PlayerPage({super.key, required this.appState});
@@ -50,17 +51,12 @@ class PlayerPage extends StatelessWidget {
             child: Column(
               children: [
                 const Spacer(),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
-                  child: track.coverUrl != null && track.coverUrl!.isNotEmpty
-                      ? Image.network(
-                          track.coverUrl!,
-                          width: 240,
-                          height: 240,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => _coverFallback(scheme),
-                        )
-                      : _coverFallback(scheme),
+                CachedCoverImage(
+                  url: track.coverUrl,
+                  width: 240,
+                  height: 240,
+                  borderRadius: 24,
+                  fallbackIconSize: 72,
                 ),
                 const SizedBox(height: 24),
                 Text(
@@ -169,19 +165,6 @@ class PlayerPage extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-
-  Widget _coverFallback(ColorScheme scheme) {
-    return Container(
-      width: 240,
-      height: 240,
-      color: scheme.surfaceContainerHighest,
-      child: Icon(
-        Icons.music_note_rounded,
-        size: 72,
-        color: scheme.onSurfaceVariant,
-      ),
     );
   }
 }

@@ -4,6 +4,8 @@ import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
+import '../widgets/cached_cover_image.dart';
+import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/track_tile.dart';
 import 'player_page.dart';
 
@@ -96,11 +98,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   void _playTrack(Track track) {
     widget.appState.playerService.playTrack(track);
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(appState: widget.appState),
       ),
     );
+  }
+
+  Future<void> _refreshPlaylist() async {
+    _tracks.clear();
+    _page = 1;
+    _cursor = null;
+    _hasMore = true;
+    await _loadAllInBackground();
   }
 
   void _enterSelectionMode(Track initialTrack) {
@@ -285,18 +295,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                 child: Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: _summary!.coverUrl != null &&
-                              _summary!.coverUrl!.isNotEmpty
-                          ? Image.network(
-                              _summary!.coverUrl!,
-                              width: 56,
-                              height: 56,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => _coverFallback(scheme),
-                            )
-                          : _coverFallback(scheme),
+                    CachedCoverImage(
+                      url: _summary!.coverUrl,
+                      width: 56,
+                      height: 56,
+                      borderRadius: 12,
+                      fallbackIcon: Icons.queue_music_rounded,
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -341,42 +345,46 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             Expanded(
               child: _tracks.isEmpty && _loading
                   ? const Center(child: CircularProgressIndicator())
-                  : ListView.builder(
-                      itemCount: _tracks.length,
-                      itemBuilder: (context, index) {
-                        final track = _tracks[index];
-                        final isSelected = _selectedIds.contains(track.uniqueKey);
-                        return TrackTile(
-                          track: track,
-                          selected: _selectionMode ? isSelected : null,
-                          onSelectChanged: _selectionMode
-                              ? (v) {
-                                  setState(() {
-                                    if (v == true) {
-                                      _selectedIds.add(track.uniqueKey);
-                                    } else {
-                                      _selectedIds.remove(track.uniqueKey);
-                                    }
-                                  });
-                                }
-                              : null,
-                          onLongPress: _selectionMode
-                              ? null
-                              : () => _enterSelectionMode(track),
-                          onPlay: () => _playTrack(track),
-                          onDownload: _selectionMode
-                              ? null
-                              : () {
-                                  widget.appState.downloadTrack(
-                                    track,
-                                    subfolder: _summary?.title,
-                                  );
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('已加入下载队列：${track.title}')),
-                                  );
-                                },
-                        );
-                      },
+                  : Md3PolygonRefreshIndicator(
+                      onRefresh: _refreshPlaylist,
+                      child: ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        itemCount: _tracks.length,
+                        itemBuilder: (context, index) {
+                          final track = _tracks[index];
+                          final isSelected = _selectedIds.contains(track.uniqueKey);
+                          return TrackTile(
+                            track: track,
+                            selected: _selectionMode ? isSelected : null,
+                            onSelectChanged: _selectionMode
+                                ? (v) {
+                                    setState(() {
+                                      if (v == true) {
+                                        _selectedIds.add(track.uniqueKey);
+                                      } else {
+                                        _selectedIds.remove(track.uniqueKey);
+                                      }
+                                    });
+                                  }
+                                : null,
+                            onLongPress: _selectionMode
+                                ? null
+                                : () => _enterSelectionMode(track),
+                            onPlay: () => _playTrack(track),
+                            onDownload: _selectionMode
+                                ? null
+                                : () {
+                                    widget.appState.downloadTrack(
+                                      track,
+                                      subfolder: _summary?.title,
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('已加入下载队列：${track.title}')),
+                                    );
+                                  },
+                          );
+                        },
+                      ),
                     ),
             ),
           ],

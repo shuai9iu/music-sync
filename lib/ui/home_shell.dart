@@ -7,6 +7,7 @@ import 'screens/downloads_screen.dart';
 import 'screens/player_page.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sync_manager_screen.dart';
+import 'widgets/cached_cover_image.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.appState});
@@ -19,6 +20,15 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
+
+  void _onDestinationSelected(int next) {
+    if (next == 0 && _index == 0) {
+      _discoverNavKey.currentState?.popUntil((r) => r.isFirst);
+      return;
+    }
+    setState(() => _index = next);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +65,15 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     final pages = [
-      DiscoverScreen(key: const ValueKey(0), appState: widget.appState),
+      HeroControllerScope.none(
+        key: const ValueKey(0),
+        child: Navigator(
+          key: _discoverNavKey,
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => DiscoverScreen(appState: widget.appState),
+          ),
+        ),
+      ),
       DownloadsScreen(key: const ValueKey(1), appState: widget.appState),
       SyncManagerScreen(key: const ValueKey(2), appState: widget.appState),
       AccountsScreen(key: const ValueKey(3), appState: widget.appState),
@@ -69,79 +87,90 @@ class _HomeShellState extends State<HomeShell> {
       return Icon(icon);
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (_index == 0 && (_discoverNavKey.currentState?.canPop() ?? false)) {
+          _discoverNavKey.currentState!.pop();
+        } else if (_index != 0) {
+          setState(() => _index = 0);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Row(
+            children: [
+              Icon(
+                Icons.music_note_rounded,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              const Text('Music Sync'),
+            ],
+          ),
+        ),
+        body: Row(
           children: [
-            Icon(
-              Icons.music_note_rounded,
-              color: Theme.of(context).colorScheme.primary,
+            if (wide)
+              NavigationRail(
+                selectedIndex: _index,
+                onDestinationSelected: _onDestinationSelected,
+                labelType: NavigationRailLabelType.all,
+                destinations: [
+                  for (var i = 0; i < destinations.length; i++)
+                    NavigationRailDestination(
+                      icon: buildIcon(destinations[i].icon, i),
+                      selectedIcon: buildIcon(destinations[i].selectedIcon, i),
+                      label: Text(destinations[i].label),
+                    ),
+                ],
+              ),
+            if (wide) const VerticalDivider(width: 1),
+            Expanded(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) {
+                        return FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.02, 0),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: pages[_index],
+                    ),
+                  ),
+                  _MiniPlayerBar(appState: widget.appState),
+                ],
+              ),
             ),
-            const SizedBox(width: 8),
-            const Text('Music Sync'),
           ],
         ),
+        bottomNavigationBar: wide
+            ? null
+            : NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: _onDestinationSelected,
+                destinations: [
+                  for (var i = 0; i < destinations.length; i++)
+                    NavigationDestination(
+                      icon: buildIcon(destinations[i].icon, i),
+                      selectedIcon: buildIcon(destinations[i].selectedIcon, i),
+                      label: destinations[i].label,
+                    ),
+                ],
+              ),
       ),
-      body: Row(
-        children: [
-          if (wide)
-            NavigationRail(
-              selectedIndex: _index,
-              onDestinationSelected: (v) => setState(() => _index = v),
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                for (var i = 0; i < destinations.length; i++)
-                  NavigationRailDestination(
-                    icon: buildIcon(destinations[i].icon, i),
-                    selectedIcon: buildIcon(destinations[i].selectedIcon, i),
-                    label: Text(destinations[i].label),
-                  ),
-              ],
-            ),
-          if (wide) const VerticalDivider(width: 1),
-          Expanded(
-            child: Column(
-              children: [
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, anim) {
-                      return FadeTransition(
-                        opacity: anim,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0.02, 0),
-                            end: Offset.zero,
-                          ).animate(anim),
-                          child: child,
-                        ),
-                      );
-                    },
-                    child: pages[_index],
-                  ),
-                ),
-                _MiniPlayerBar(appState: widget.appState),
-              ],
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: wide
-          ? null
-          : NavigationBar(
-              selectedIndex: _index,
-              onDestinationSelected: (v) => setState(() => _index = v),
-              destinations: [
-                for (var i = 0; i < destinations.length; i++)
-                  NavigationDestination(
-                    icon: buildIcon(destinations[i].icon, i),
-                    selectedIcon: buildIcon(destinations[i].selectedIcon, i),
-                    label: destinations[i].label,
-                  ),
-              ],
-            ),
     );
   }
 }
@@ -165,7 +194,7 @@ class _MiniPlayerBar extends StatelessWidget {
           color: scheme.surfaceContainerHigh,
           child: InkWell(
             onTap: () {
-              Navigator.of(context).push(
+              Navigator.of(context, rootNavigator: true).push(
                 MaterialPageRoute<void>(
                   builder: (_) => PlayerPage(appState: appState),
                 ),
@@ -175,17 +204,11 @@ class _MiniPlayerBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Row(
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: track.coverUrl != null && track.coverUrl!.isNotEmpty
-                        ? Image.network(
-                            track.coverUrl!,
-                            width: 40,
-                            height: 40,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => _fallback(scheme),
-                          )
-                        : _fallback(scheme),
+                  CachedCoverImage(
+                    url: track.coverUrl,
+                    width: 40,
+                    height: 40,
+                    borderRadius: 8,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -232,15 +255,6 @@ class _MiniPlayerBar extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-
-  Widget _fallback(ColorScheme scheme) {
-    return Container(
-      width: 40,
-      height: 40,
-      color: scheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note_rounded, color: scheme.onSurfaceVariant),
     );
   }
 }

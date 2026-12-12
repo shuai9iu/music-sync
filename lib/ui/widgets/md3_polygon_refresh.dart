@@ -1,0 +1,165 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+class Md3PolygonRefreshIndicator extends StatefulWidget {
+  const Md3PolygonRefreshIndicator({
+    super.key,
+    required this.onRefresh,
+    required this.child,
+  });
+
+  final Future<void> Function() onRefresh;
+  final Widget child;
+
+  @override
+  State<Md3PolygonRefreshIndicator> createState() =>
+      _Md3PolygonRefreshIndicatorState();
+}
+
+class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  RefreshIndicatorStatus? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _visible =>
+      _status == RefreshIndicatorStatus.drag ||
+      _status == RefreshIndicatorStatus.armed ||
+      _status == RefreshIndicatorStatus.snap ||
+      _status == RefreshIndicatorStatus.refresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Stack(
+      children: [
+        RefreshIndicator.noSpinner(
+          onRefresh: widget.onRefresh,
+          onStatusChange: (status) {
+            setState(() => _status = status);
+            if (status == RefreshIndicatorStatus.refresh ||
+                status == RefreshIndicatorStatus.armed) {
+              if (!_controller.isAnimating) {
+                _controller.repeat();
+              }
+            } else if (status == RefreshIndicatorStatus.done ||
+                status == RefreshIndicatorStatus.canceled ||
+                status == null) {
+              _controller.stop();
+            }
+          },
+          child: widget.child,
+        ),
+        Positioned(
+          top: 12,
+          left: 0,
+          right: 0,
+          child: IgnorePointer(
+            child: Center(
+              child: AnimatedScale(
+                scale: _visible ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutBack,
+                child: AnimatedOpacity(
+                  opacity: _visible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 150),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: scheme.shadow.withValues(alpha: 0.16),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: AnimatedBuilder(
+                      animation: _controller,
+                      builder: (context, _) {
+                        return CustomPaint(
+                          painter: _Md3PolygonPainter(
+                            progress: _controller.value,
+                            color: scheme.primary,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Md3PolygonPainter extends CustomPainter {
+  _Md3PolygonPainter({
+    required this.progress,
+    required this.color,
+  });
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final baseR = size.width * 0.28;
+    // Morph smoothly between 4-lobe clover, 6-petal scallop, and 8-point burst
+    final phase = progress * 2 * math.pi;
+    final lobes = 5 + (math.sin(phase) * 2).round().clamp(-1, 3);
+    final amp = baseR * (0.14 + 0.08 * math.cos(phase * 2));
+
+    final path = Path();
+    const steps = 72;
+    for (var i = 0; i <= steps; i++) {
+      final theta = (i / steps) * 2 * math.pi;
+      final r = baseR + amp * math.cos(lobes * theta);
+      final angle = theta + phase;
+      final pt = Offset(
+        center.dx + r * math.cos(angle),
+        center.dy + r * math.sin(angle),
+      );
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+    path.close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _Md3PolygonPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.color != color;
+  }
+}
