@@ -147,10 +147,26 @@ class SodaPlatform extends MusicPlatformAdapter {
         options: Options(headers: {'Cookie': 'sessionid=$_sessionId;'}),
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
-      if (data is! Map<String, dynamic>) return _account;
-      final user = (data['my_info'] ?? data['user'] ?? data['user_info'] ?? data)
-          as Map<String, dynamic>;
+      if (data is! Map<String, dynamic>) {
+        _account = null;
+        return null;
+      }
+      final statusCode = (data['status_code'] as num?)?.toInt();
+      if (statusCode != null && statusCode != 0) {
+        _account = null;
+        return null;
+      }
+      final user = (data['my_info'] ?? data['user'] ?? data['user_info'])
+          as Map<String, dynamic>?;
+      if (user == null) {
+        _account = null;
+        return null;
+      }
       final uid = (user['id'] ?? user['uid'] ?? '').toString();
+      if (uid.isEmpty || uid == '0') {
+        _account = null;
+        return null;
+      }
       final nickname = (user['nickname'] ?? user['name'] ?? '').toString();
       final isVip = user['is_vip'] == true ||
           (user['vip_info'] is Map && user['vip_info']['is_vip'] == true) ||
@@ -159,8 +175,8 @@ class SodaPlatform extends MusicPlatformAdapter {
               user['vip_stage'].toString() != 'none');
       _account = PlatformAccount(
         platformId: id,
-        userId: uid.isNotEmpty ? uid : 'soda_user',
-        nickname: nickname.isNotEmpty ? nickname : '汽水音乐用户',
+        userId: uid,
+        nickname: nickname.isNotEmpty ? nickname : '汽水用户 $uid',
         avatarUrl: (user['avatar_url'] ?? user['avatar'])?.toString(),
         isVip: isVip,
         vipLabel: isVip ? '汽水 VIP' : '普通账号',
@@ -168,7 +184,7 @@ class SodaPlatform extends MusicPlatformAdapter {
       );
       return _account;
     } catch (_) {
-      return _account;
+      return null;
     }
   }
 
