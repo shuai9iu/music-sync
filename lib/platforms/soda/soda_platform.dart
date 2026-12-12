@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models/audio_quality.dart';
@@ -18,7 +21,15 @@ class SodaPlatform extends MusicPlatformAdapter {
               connectTimeout: const Duration(seconds: 12),
               receiveTimeout: const Duration(seconds: 30),
               validateStatus: (s) => s != null && s < 500,
-            ));
+            )) {
+    if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
+      (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final client = HttpClient();
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      };
+    }
+  }
 
   static const String _baseUrl = 'https://api.qishui.com';
   static const String _aid = '386088';
@@ -28,6 +39,7 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   final Dio _dio;
   final Random _random = Random();
+  final Map<String, String> _qrCookies = {};
 
   String _iid = '';
   String _sessionId = '';
@@ -49,7 +61,7 @@ class SodaPlatform extends MusicPlatformAdapter {
   Color get accentColor => const Color(0xFF00BFA5);
 
   @override
-  String get loginHint => '支持汽水音乐 App 扫码登录，或粘贴 sessionid=... Cookie。';
+  String get loginHint => '请使用「抖音 App」扫码登录（汽水音乐与抖音账号互通），或粘贴 sessionid。';
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
@@ -156,6 +168,7 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   @override
   Future<QrLoginSession> startQrLogin() async {
+    _qrCookies.clear();
     final resp = await _dio.get<dynamic>(
       '$_baseUrl/passport/web/get_qrcode/',
       queryParameters: {
@@ -164,8 +177,19 @@ class SodaPlatform extends MusicPlatformAdapter {
         'is_from_ttaccountsdk': '1',
         'aid': _aid,
         'next': _baseUrl,
+        'need_logo': 'false',
+        'need_short_url': 'false',
+        'is_new_login': '1',
       },
     );
+    for (final line in resp.headers.map['set-cookie'] ?? const <String>[]) {
+      final first = line.split(';').first;
+      final idx = first.indexOf('=');
+      if (idx > 0) {
+        _qrCookies[first.substring(0, idx).trim()] =
+            first.substring(idx + 1).trim();
+      }
+    }
     final payload = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
     final data = payload?['data'] as Map<String, dynamic>?;
     final token = data?['token']?.toString() ?? '';
@@ -203,6 +227,9 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   @override
   Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
+    final qrCookieHeader = _qrCookies.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join('; ');
     final resp = await _dio.post<dynamic>(
       '$_baseUrl/passport/web/check_qrconnect/',
       queryParameters: {
@@ -220,7 +247,12 @@ class SodaPlatform extends MusicPlatformAdapter {
         'is_new_login': '1',
         'next': _baseUrl,
       },
-      options: Options(contentType: Headers.formUrlEncodedContentType),
+      options: Options(
+        contentType: Headers.formUrlEncodedContentType,
+        headers: {
+          if (qrCookieHeader.isNotEmpty) 'Cookie': qrCookieHeader,
+        },
+      ),
     );
     final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
         as Map<String, dynamic>;

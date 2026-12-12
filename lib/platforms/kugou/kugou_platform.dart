@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models/audio_quality.dart';
@@ -18,7 +21,16 @@ class KugouPlatform extends MusicPlatformAdapter {
               connectTimeout: const Duration(seconds: 12),
               receiveTimeout: const Duration(seconds: 25),
               validateStatus: (s) => s != null && s < 500,
-            ));
+            )) {
+    if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
+      (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final client = HttpClient();
+        // Domestic music endpoints fail TLS tunneling through local HTTP proxies.
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      };
+    }
+  }
 
   static const int _appid = 3116;
   static const int _clientver = 11440;

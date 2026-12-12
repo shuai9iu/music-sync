@@ -59,14 +59,16 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
       setState(() {
         _session = session;
         _loadingQr = false;
-        _statusText = '请使用 ${widget.adapter.displayName} 客户端扫码登录';
+        _statusText = widget.adapter.id == 'soda'
+            ? '请使用「抖音 App」扫码登录（与汽水音乐互通）'
+            : '请使用 ${widget.adapter.displayName} 客户端扫码登录';
       });
       _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingQr = false;
-        _error = e.toString();
+        _error = '获取二维码失败，请检查网络后重试';
       });
     }
   }

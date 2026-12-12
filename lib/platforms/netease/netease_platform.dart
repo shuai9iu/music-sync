@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models/audio_quality.dart';
@@ -19,7 +22,15 @@ class NeteasePlatform extends MusicPlatformAdapter {
               receiveTimeout: const Duration(seconds: 25),
               headers: {'User-Agent': _userAgent},
               validateStatus: (status) => status != null && status < 500,
-            ));
+            )) {
+    if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
+      (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final client = HttpClient();
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      };
+    }
+  }
 
   static const String _eapiHost = 'https://interface.music.163.com';
   static const String _userAgent =
