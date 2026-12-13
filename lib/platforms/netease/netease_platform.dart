@@ -34,9 +34,9 @@ class NeteasePlatform extends MusicPlatformAdapter {
 
   static const String _eapiHost = 'https://interface.music.163.com';
   static const String _userAgent =
-      'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 '
-      'NeteaseMusicDesktop/3.1.23.204814';
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 '
+      'NeteaseMusicDesktop/3.1.27.204968';
 
   final Dio _dio;
   final Map<String, String> _cookies = {};
@@ -146,13 +146,13 @@ class NeteasePlatform extends MusicPlatformAdapter {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final reqSuffix = _random.nextInt(10000).toString().padLeft(4, '0');
     final h = <String, String>{
-      'osver': '10.0.19045',
+      'osver': '10.0.22631',
       'deviceId': _ensureDeviceId(),
       'os': 'pc',
-      'appver': '3.1.23.204814',
-      'versioncode': '204814',
+      'appver': '3.1.27.204968',
+      'versioncode': '204968',
       'mobilename': '',
-      'buildver': '1740000000',
+      'buildver': '${nowMs ~/ 1000}',
       'resolution': '1920x1080',
       '__csrf': _cookies['__csrf'] ?? '',
       'channel': 'netease',

@@ -193,7 +193,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         _pendingVerifyUrl = e.verifyUrl;
         _error = e.verifyUrl != null
             ? '${e.message}（请在弹出窗口中完成验证后重试）'
-            : '${e.message}（服务端未下发验证页面，请改用「扫码登录」或「密码登录」）';
+            : '${e.message}（服务端未下发网页验证链接，请直接使用「扫码登录」）';
       });
       if (e.verifyUrl != null) {
         await WebViewLoginHelper.openVerificationWindow(
