@@ -61,7 +61,11 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         _loadingQr = false;
         _statusText = widget.adapter.id == 'soda'
             ? '请使用「汽水音乐」或「抖音」App 扫码登录'
-            : '请使用 ${widget.adapter.displayName} 客户端扫码登录';
+            : (widget.adapter.id == 'bodian'
+                ? '请使用「波点音乐」App 扫码登录'
+                : (widget.adapter.id == 'qq'
+                    ? '请使用手机 QQ 扫码登录'
+                    : '请使用 ${widget.adapter.displayName} 客户端扫码登录'));
       });
       _pollTimer =
           Timer.periodic(const Duration(milliseconds: 2600), (_) => _poll());

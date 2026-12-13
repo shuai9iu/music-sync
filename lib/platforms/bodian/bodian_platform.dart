@@ -56,14 +56,14 @@ class BodianPlatform extends MusicPlatformAdapter {
 
   @override
   String get loginHint =>
-      '波点音乐支持免登录直接搜索与解析歌单；如需使用波点会员权益，可粘贴抓包得到的 uid=xxx; token=xxx。';
+      '支持使用波点音乐 App 扫码登录，或粘贴 uid=xxx; token=xxx 凭证；未登录也可直接搜索与解析歌单。';
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
-        supportsQrLogin: false,
+        supportsQrLogin: true,
         supportsCookieLogin: true,
         supportsSearch: true,
-        supportsUserPlaylists: false,
+        supportsUserPlaylists: true,
         supportsPlaylistLink: true,
         supportedQualities: [
           AudioQuality.lossless,
@@ -157,14 +157,151 @@ class BodianPlatform extends MusicPlatformAdapter {
     return _account;
   }
 
+  Future<Map<String, dynamic>> _callApi(
+    String path, {
+    Map<String, String> params = const {},
+    Map<String, dynamic>? body,
+    String method = 'GET',
+    bool signed = false,
+    bool anonymous = false,
+  }) async {
+    final uid = anonymous ? '-1' : (_uid.isNotEmpty ? _uid : '-1');
+    final token = anonymous ? '' : _token;
+    final query = <String, String>{
+      ...params,
+      'uid': uid,
+      'token': token,
+    };
+    final bodyText = body == null ? '' : jsonEncode(body);
+    if (signed) {
+      query['timestamp'] = DateTime.now().millisecondsSinceEpoch.toString();
+      query['sign'] = _signQuery(path, query, bodyText);
+    }
+    final headers = <String, String>{
+      ..._bdHeaders(),
+      'ver': '1.1.7',
+      if (!anonymous && _token.isNotEmpty) ...{
+        'uid': uid,
+        'token': token,
+      },
+    };
+    final url = 'https://bd-api.kuwo.cn$path';
+    final resp = method == 'POST'
+        ? await _dio.post<dynamic>(
+            url,
+            queryParameters: query,
+            data: bodyText.isNotEmpty ? bodyText : null,
+            options: Options(headers: headers),
+          )
+        : await _dio.get<dynamic>(
+            url,
+            queryParameters: query,
+            data: bodyText.isNotEmpty ? bodyText : null,
+            options: Options(headers: headers),
+          );
+    final decoded = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+    if (decoded is! Map<String, dynamic>) {
+      throw PlatformException('波点音乐接口返回格式异常');
+    }
+    return decoded;
+  }
+
   @override
   Future<QrLoginSession> startQrLogin() async {
-    throw PlatformException('波点音乐暂不支持扫码登录，请使用 Cookie / Token 或直接免登录搜索');
+    final resp = await _callApi(
+      '/api/ucenter/login/qrCode',
+      anonymous: true,
+      signed: true,
+    );
+    final code = (resp['code'] as num?)?.toInt() ?? 0;
+    final qrCode = resp['data']?['qrCode']?.toString().trim() ?? '';
+    if (code != 200 || qrCode.isEmpty) {
+      throw PlatformException('获取波点音乐登录二维码失败');
+    }
+    final scanUrl = Uri.https('bodian-oia.kuwo.cn', '/bodian/download.html', {
+      'pageName': 'login_pc',
+      'pt': '3',
+      'id': qrCode,
+    }).toString();
+    return QrLoginSession(key: qrCode, qrContent: scanUrl);
   }
 
   @override
   Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
-    throw PlatformException('波点音乐暂不支持扫码登录');
+    final statusResp = await _callApi(
+      '/api/ucenter/login/qrCodeStatus',
+      params: {'qrCode': session.key},
+      anonymous: true,
+      signed: true,
+    );
+    final statusCode = (statusResp['code'] as num?)?.toInt() ?? 0;
+    if (statusCode != 200) {
+      return QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '波点二维码状态校验失败 ($statusCode)',
+      );
+    }
+    final qrStatus = (statusResp['data']?['status'] as num?)?.toInt() ?? 0;
+    if (qrStatus == 1) {
+      return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码…');
+    }
+    if (qrStatus == 2) {
+      return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期，请刷新');
+    }
+    if (qrStatus != 3) {
+      return QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '未知扫码状态 ($qrStatus)',
+      );
+    }
+
+    final loginResp = await _callApi(
+      '/api/ucenter/users/login',
+      method: 'POST',
+      body: {'authType': 10, 'qrCode': session.key},
+      anonymous: true,
+      signed: true,
+    );
+    final loginCode = (loginResp['code'] as num?)?.toInt() ?? 0;
+    if (loginCode == 11027) {
+      return const QrPollResult(
+        status: QrLoginStatus.scanned,
+        message: '已扫码，请在手机上确认登录',
+      );
+    }
+    if (loginCode != 200) {
+      return QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '波点登录确认失败 ($loginCode)',
+      );
+    }
+    final loginData = loginResp['data'] as Map<String, dynamic>?;
+    final user = (loginData?['userInfo'] ?? loginData?['user']) as Map<String, dynamic>?;
+    final uid = (loginData?['uid'] ?? loginData?['id'] ?? user?['uid'] ?? user?['id'] ?? '')
+        .toString()
+        .trim();
+    final token = (loginData?['token'] ?? '').toString().trim();
+    if (uid.isEmpty || token.isEmpty) {
+      return const QrPollResult(
+        status: QrLoginStatus.failed,
+        message: '波点登录成功但未返回有效凭证',
+      );
+    }
+    _uid = uid;
+    _token = token;
+    final nickname = (user?['nickname'] ?? '').toString().trim();
+    final avatar = (user?['headImg'] ?? user?['avatarUrl'] ?? '').toString().trim();
+    final isVip = user?['isVip'] == true || (user?['vip'] as num?)?.toInt() == 1;
+    _account = PlatformAccount(
+      platformId: id,
+      userId: uid,
+      nickname: nickname.isNotEmpty ? nickname : '波点用户 $uid',
+      avatarUrl: avatar.isNotEmpty ? avatar : null,
+      isVip: isVip,
+      vipLabel: isVip ? '波点 VIP' : '已登录',
+      loggedInAt: DateTime.now(),
+    );
+    return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
   }
 
   @override
@@ -199,8 +336,10 @@ class BodianPlatform extends MusicPlatformAdapter {
     final album = (raw['album'] ?? '').toString().trim();
     final durationSec = (raw['duration'] as num?)?.toInt() ?? 0;
     final cover = (raw['albumPic'] ?? raw['pic'] ?? '').toString().trim();
+    final payInfo = raw['payInfo'];
     final isVip = raw['isVip'] == true ||
         raw['pay']?.toString() == '16515072' ||
+        (payInfo is Map && payInfo['play']?.toString() == '1100') ||
         (raw['vip'] as num?)?.toInt() == 1;
 
     return Track(
@@ -241,7 +380,62 @@ class BodianPlatform extends MusicPlatformAdapter {
   }
 
   @override
-  Future<List<PlaylistSummary>> getUserPlaylists() async => const [];
+  Future<List<PlaylistSummary>> getUserPlaylists() async {
+    if (_uid.isEmpty || _uid == '-1' || _token.isEmpty) {
+      throw PlatformException('请先登录波点音乐账号');
+    }
+    final results = <PlaylistSummary>[];
+    final seen = <String>{};
+    void addRawPlaylist(Map<String, dynamic> pl) {
+      final pid = (pl['id'] ?? pl['playlistId'] ?? '').toString().trim();
+      if (pid.isEmpty || !seen.add(pid)) return;
+      final pic = (pl['pic'] ?? pl['img'] ?? pl['cover'] ?? '').toString().trim();
+      results.add(PlaylistSummary(
+        platformId: id,
+        playlistId: pid,
+        title: (pl['name'] ?? pl['title'] ?? '未命名歌单').toString().trim(),
+        coverUrl: pic.isNotEmpty ? pic : null,
+        trackCount: (pl['musicCount'] ?? pl['total'] ?? pl['songNum'] ?? 0) is num
+            ? ((pl['musicCount'] ?? pl['total'] ?? pl['songNum']) as num).toInt()
+            : 0,
+        creatorName: _account?.nickname ?? '',
+      ));
+    }
+
+    final userParams = {'userId': _uid, 'fromUid': _uid};
+    try {
+      final fond = await _callApi('/api/service/playlist/fond', params: userParams);
+      if (fond['data'] is Map<String, dynamic>) {
+        addRawPlaylist(fond['data'] as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    try {
+      final owned = await _callApi('/api/service/playlist/userCreate', params: userParams);
+      final list = (owned['data'] is List ? owned['data'] : owned['data']?['list'])
+              as List<dynamic>? ??
+          const [];
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        addRawPlaylist(item);
+      }
+    } catch (_) {}
+    try {
+      final collected = await _callApi(
+        '/api/service/collect/4/list',
+        params: {...userParams, 'offset': '0', 'limit': '50'},
+      );
+      final list = collected['data']?['playLists'] as List<dynamic>? ?? const [];
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        if ((item['sourceType'] as num?)?.toInt() != 6) {
+          addRawPlaylist(item);
+        }
+      }
+    } catch (_) {}
+
+    if (results.isEmpty) {
+      throw PlatformException('未能拉取波点音乐歌单，请检查登录状态');
+    }
+    return results;
+  }
 
   @override
   Future<PlaylistDetail> getPlaylistDetail(

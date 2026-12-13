@@ -654,8 +654,8 @@ class QqPlatform extends MusicPlatformAdapter {
         if (requestedQuality.priority >= AudioQuality.lossless.priority)
           (prefix: 'F000', ext: '.flac', q: AudioQuality.lossless),
         if (requestedQuality.priority >= AudioQuality.high.priority) ...[
-          (prefix: 'O800', ext: '.ogg', q: AudioQuality.high),
           (prefix: 'M800', ext: '.mp3', q: AudioQuality.high),
+          (prefix: 'O800', ext: '.ogg', q: AudioQuality.high),
         ],
         (prefix: 'M500', ext: '.mp3', q: AudioQuality.standard),
         (prefix: 'C400', ext: '.m4a', q: AudioQuality.standard),
