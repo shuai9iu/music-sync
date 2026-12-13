@@ -3,10 +3,28 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/track.dart';
 
 class MetadataTagger {
+  static Dio _directDio() {
+    final client = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 12),
+      responseType: ResponseType.bytes,
+    ));
+    if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
+      (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final http = HttpClient();
+        http.findProxy = (_) => 'DIRECT';
+        return http;
+      };
+    }
+    return client;
+  }
+
   static Future<void> embedMetadata({
     required String filePath,
     required Track track,
@@ -14,7 +32,9 @@ class MetadataTagger {
     Dio? dio,
   }) async {
     final lower = filePath.toLowerCase();
-    if (!lower.endsWith('.mp3') && !lower.endsWith('.flac')) {
+    if (!lower.endsWith('.mp3') &&
+        !lower.endsWith('.flac') &&
+        !lower.endsWith('.m4a')) {
       return;
     }
 
@@ -22,12 +42,7 @@ class MetadataTagger {
     var coverMime = 'image/jpeg';
     if (track.coverUrl != null && track.coverUrl!.isNotEmpty) {
       try {
-        final client = dio ??
-            Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 8),
-              receiveTimeout: const Duration(seconds: 12),
-              responseType: ResponseType.bytes,
-            ));
+        final client = dio ?? _directDio();
         final resp = await client.get<List<int>>(track.coverUrl!);
         if (resp.data != null && resp.data!.isNotEmpty) {
           coverBytes = Uint8List.fromList(resp.data!);
@@ -51,6 +66,8 @@ class MetadataTagger {
       updated = _tagMp3(bytes, track, coverBytes, coverMime, lyrics);
     } else if (lower.endsWith('.flac')) {
       updated = _tagFlac(bytes, track, coverBytes, coverMime, lyrics);
+    } else if (lower.endsWith('.m4a')) {
+      updated = _tagM4a(bytes, track, coverBytes, coverMime, lyrics);
     }
 
     if (updated != null) {
@@ -270,6 +287,156 @@ class MetadataTagger {
       out.add(block.data);
     }
     out.add(Uint8List.sublistView(bytes, pos));
+    return out.takeBytes();
+  }
+
+  static List<int> _be32(int v) => [
+        (v >> 24) & 0xFF,
+        (v >> 16) & 0xFF,
+        (v >> 8) & 0xFF,
+        v & 0xFF,
+      ];
+
+  static Uint8List _mp4Box(String type, List<int> payload) {
+    final total = 8 + payload.length;
+    final b = BytesBuilder(copy: false)
+      ..add(_be32(total))
+      ..add(latin1.encode(type))
+      ..add(payload);
+    return b.takeBytes();
+  }
+
+  static Uint8List _ilstTextItem(String atomType, String value) {
+    final dataPayload = BytesBuilder(copy: false)
+      ..add([0, 0, 0, 1, 0, 0, 0, 0]) // type=1 (UTF-8)
+      ..add(utf8.encode(value));
+    return _mp4Box(atomType, _mp4Box('data', dataPayload.takeBytes()));
+  }
+
+  static Uint8List _ilstCoverItem(Uint8List cover, String mime) {
+    final typeCode = mime == 'image/png' ? 14 : 13;
+    final dataPayload = BytesBuilder(copy: false)
+      ..add([0, 0, 0, typeCode, 0, 0, 0, 0])
+      ..add(cover);
+    return _mp4Box('covr', _mp4Box('data', dataPayload.takeBytes()));
+  }
+
+  static void _shiftChunkOffsets(Uint8List box, int start, int end, int delta) {
+    var pos = start;
+    while (pos + 8 <= end) {
+      final size = _readBe32(box, pos);
+      if (size < 8 || pos + size > end) break;
+      final type = latin1.decode(box.sublist(pos + 4, pos + 8));
+      if (type == 'stco' && pos + 16 <= pos + size) {
+        final count = _readBe32(box, pos + 12);
+        for (var i = 0; i < count && pos + 16 + (i + 1) * 4 <= pos + size; i++) {
+          final offPos = pos + 16 + i * 4;
+          final oldOff = _readBe32(box, offPos);
+          final newOff = oldOff + delta;
+          box[offPos] = (newOff >> 24) & 0xFF;
+          box[offPos + 1] = (newOff >> 16) & 0xFF;
+          box[offPos + 2] = (newOff >> 8) & 0xFF;
+          box[offPos + 3] = newOff & 0xFF;
+        }
+      } else if (type == 'co64' && pos + 16 <= pos + size) {
+        final count = _readBe32(box, pos + 12);
+        final bd = ByteData.sublistView(box);
+        for (var i = 0; i < count && pos + 16 + (i + 1) * 8 <= pos + size; i++) {
+          final offPos = pos + 16 + i * 8;
+          final oldOff = bd.getUint64(offPos, Endian.big);
+          bd.setUint64(offPos, oldOff + delta, Endian.big);
+        }
+      } else if (const {'trak', 'mdia', 'minf', 'stbl'}.contains(type)) {
+        _shiftChunkOffsets(box, pos + 8, pos + size, delta);
+      }
+      pos += size;
+    }
+  }
+
+  static int _readBe32(Uint8List b, int offset) =>
+      (b[offset] << 24) |
+      (b[offset + 1] << 16) |
+      (b[offset + 2] << 8) |
+      b[offset + 3];
+
+  static Uint8List? _tagM4a(
+    Uint8List bytes,
+    Track track,
+    Uint8List? cover,
+    String coverMime,
+    String? lyrics,
+  ) {
+    if (bytes.length < 12) return null;
+    int moovOffset = -1;
+    int moovSize = 0;
+    int mdatOffset = -1;
+    var pos = 0;
+    while (pos + 8 <= bytes.length) {
+      final size = _readBe32(bytes, pos);
+      if (size < 8 || pos + size > bytes.length) break;
+      final type = latin1.decode(bytes.sublist(pos + 4, pos + 8));
+      if (type == 'moov') {
+        moovOffset = pos;
+        moovSize = size;
+      } else if (type == 'mdat') {
+        mdatOffset = pos;
+      }
+      pos += size;
+    }
+    if (moovOffset < 0) return null;
+
+    final ilstContent = BytesBuilder(copy: false)
+      ..add(_ilstTextItem('\xA9nam', track.title))
+      ..add(_ilstTextItem('\xA9ART', track.artistDisplay));
+    if (track.album.isNotEmpty) {
+      ilstContent.add(_ilstTextItem('\xA9alb', track.album));
+    }
+    if (lyrics != null && lyrics.trim().isNotEmpty) {
+      ilstContent.add(_ilstTextItem('\xA9lyr', lyrics.trim()));
+    }
+    if (cover != null && cover.isNotEmpty) {
+      ilstContent.add(_ilstCoverItem(cover, coverMime));
+    }
+    final ilstBox = _mp4Box('ilst', ilstContent.takeBytes());
+    final hdlrPayload = Uint8List.fromList([
+      0, 0, 0, 0, // version + flags
+      0, 0, 0, 0, // pre_defined
+      ...ascii.encode('mdir'),
+      ...ascii.encode('appl'),
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    final metaPayload = BytesBuilder(copy: false)
+      ..add([0, 0, 0, 0])
+      ..add(_mp4Box('hdlr', hdlrPayload))
+      ..add(ilstBox);
+    final udtaBox = _mp4Box('udta', _mp4Box('meta', metaPayload.takeBytes()));
+
+    final moovContent = BytesBuilder(copy: false);
+    var mPos = moovOffset + 8;
+    final mEnd = moovOffset + moovSize;
+    while (mPos + 8 <= mEnd) {
+      final cSize = _readBe32(bytes, mPos);
+      if (cSize < 8 || mPos + cSize > mEnd) break;
+      final cType = latin1.decode(bytes.sublist(mPos + 4, mPos + 8));
+      if (cType != 'udta') {
+        moovContent.add(Uint8List.sublistView(bytes, mPos, mPos + cSize));
+      }
+      mPos += cSize;
+    }
+    moovContent.add(udtaBox);
+
+    final newMoov = _mp4Box('moov', moovContent.takeBytes());
+    if (mdatOffset > moovOffset) {
+      final delta = newMoov.length - moovSize;
+      if (delta != 0) {
+        _shiftChunkOffsets(newMoov, 8, newMoov.length, delta);
+      }
+    }
+
+    final out = BytesBuilder(copy: false)
+      ..add(Uint8List.sublistView(bytes, 0, moovOffset))
+      ..add(newMoov)
+      ..add(Uint8List.sublistView(bytes, moovOffset + moovSize));
     return out.takeBytes();
   }
 }

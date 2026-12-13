@@ -90,7 +90,7 @@ class SodaPlatform extends MusicPlatformAdapter {
   PlatformCapabilities get capabilities => const PlatformCapabilities(
         supportsQrLogin: true,
         supportsCookieLogin: true,
-        supportsSearch: false,
+        supportsSearch: true,
         supportsUserPlaylists: true,
         supportsPlaylistLink: true,
         supportedQualities: [
@@ -635,9 +635,177 @@ class SodaPlatform extends MusicPlatformAdapter {
     _account = null;
   }
 
+  bool _isTrackVip(Map<String, dynamic> track, [Map<String, dynamic>? entity]) {
+    if (track['vip_only'] == true ||
+        entity?['is_vip'] == true ||
+        (track['status'] as num?)?.toInt() == 2) {
+      return true;
+    }
+    final labelInfo = track['label_info'] ?? entity?['label_info'];
+    if (labelInfo is Map) {
+      if (labelInfo['only_vip_download'] == true ||
+          labelInfo['only_vip_playable'] == true) {
+        return true;
+      }
+      final vipDl = labelInfo['quality_only_vip_can_download'];
+      if (vipDl is List && vipDl.isNotEmpty) return true;
+      final vipPlay = labelInfo['quality_only_vip_can_play'];
+      if (vipPlay is List && vipPlay.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  Future<Uri> _signPcRequest({
+    required Uri targetUri,
+    required String method,
+    required String body,
+    required Map<String, String> headers,
+  }) async {
+    if (_signerUrl.isEmpty) return targetUri;
+    final signResp = await _dio.post<dynamic>(
+      _signerUrl,
+      data: jsonEncode({
+        'url': targetUri.toString(),
+        'method': method,
+        'body': body,
+        'ts_ms': DateTime.now().millisecondsSinceEpoch,
+        'headers': headers,
+      }),
+      options: Options(
+        contentType: 'application/json; charset=utf-8',
+        headers: {
+          'Accept': 'application/json',
+          if (_signerToken.isNotEmpty) 'Authorization': 'Bearer $_signerToken',
+        },
+      ),
+    );
+    if ((signResp.statusCode ?? 500) >= 400) {
+      throw PlatformException('签名服务返回错误 (${signResp.statusCode})，请检查服务地址与令牌');
+    }
+    final signData = signResp.data is String
+        ? jsonDecode(signResp.data as String)
+        : signResp.data;
+    if (signData is! Map<String, dynamic>) {
+      throw PlatformException('签名服务返回格式无效');
+    }
+    final signedHeaders = signData['headers'];
+    if (signedHeaders is Map) {
+      for (final entry in signedHeaders.entries) {
+        final k = entry.key.toString();
+        final v = entry.value?.toString() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) {
+          headers[k] = v;
+        }
+      }
+    }
+    final msToken =
+        (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ?? '';
+    final aBogus =
+        (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ?? '';
+    if (msToken.isNotEmpty || aBogus.isNotEmpty) {
+      return targetUri.replace(queryParameters: {
+        ...targetUri.queryParameters,
+        if (msToken.isNotEmpty) 'msToken': msToken,
+        if (aBogus.isNotEmpty) 'a_bogus': aBogus,
+      });
+    }
+    return targetUri;
+  }
+
   @override
   Future<List<Track>> searchTracks(String keyword, {int page = 1, int pageSize = 30}) async {
-    throw PlatformException('汽水音乐暂不支持关键词搜索，请使用“我的歌单”或粘贴分享链接解析');
+    final q = keyword.trim();
+    if (q.isEmpty) return const [];
+    final safePage = page < 1 ? 1 : page;
+    final safeSize = pageSize <= 0 ? 20 : pageSize;
+    final cursor = ((safePage - 1) * safeSize).toString();
+    final rticket = DateTime.now().millisecondsSinceEpoch.toString();
+
+    Map<String, dynamic> payload;
+    if (_signerUrl.isNotEmpty) {
+      final targetUri = Uri.parse('$_baseUrl/luna/pc/search/all').replace(
+        queryParameters: {
+          ..._pcQuery(),
+          'version_name': '3.7.0',
+          'version_code': '30070000',
+          'q': q,
+          'cursor': cursor,
+          'search_id': _randomUuid(),
+          'search_method': 'input',
+          'debug_params': '',
+          'from_search_id': '',
+          'search_scene': '',
+          '_rticket': rticket,
+        },
+      );
+      final headers = <String, String>{
+        'User-Agent': 'LunaPC/3.7.0(452316191)',
+        'Accept': 'application/json',
+        'Accept-Encoding': 'identity',
+        'X-Luna-Background-Type': 'foreground',
+        'X-Luna-Is-Background-Req': '0',
+        'X-Luna-Is-Local-User': '0',
+        if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+      };
+      final signedUri = await _signPcRequest(
+        targetUri: targetUri,
+        method: 'GET',
+        body: '',
+        headers: headers,
+      );
+      final resp = await _dio.get<dynamic>(
+        signedUri.toString(),
+        options: Options(headers: headers),
+      );
+      payload = _decodePcPayload(resp.data, '综合搜索');
+    } else {
+      final resp = await _dio.get<dynamic>(
+        '$_baseUrl/luna/search/track',
+        queryParameters: {
+          'device_platform': 'android',
+          'os': 'android',
+          'ssmix': 'a',
+          'channel': 'xiaomi_8478_64',
+          'aid': _aid,
+          'app_name': 'luna',
+          'version_code': '100198030',
+          'version_name': '19.8.0',
+          'language': 'zh',
+          'os_api': '35',
+          'os_version': '15',
+          'ac': 'wifi',
+          'tz_name': 'Asia/Shanghai',
+          'tz_offset': '28800',
+          'sim_region': 'cn',
+          'iid': _ensureIid(),
+          'device_id': _ensureDeviceId(),
+          '_rticket': rticket,
+          'q': q,
+          'cursor': cursor,
+          'count': safeSize.toString(),
+        },
+        options: Options(headers: {
+          'User-Agent':
+              'com.luna.music/100198030 (Linux; U; Android 15; zh_CN_#Hans; ABR-AL80; Build/V417IR;tt-ok/3.12.13.19)',
+          if (_sessionId.isNotEmpty) 'Cookie': 'sessionid=$_sessionId;',
+        }),
+      );
+      payload = _decodePcPayload(resp.data, '曲目搜索');
+    }
+
+    final results = <Track>[];
+    final seenIds = <String>{};
+    final groups = payload['result_groups'] as List<dynamic>? ?? const [];
+    for (final group in groups.whereType<Map<String, dynamic>>()) {
+      final items = group['data'] as List<dynamic>? ?? const [];
+      for (final item in items.whereType<Map<String, dynamic>>()) {
+        final track = _parseMediaResource(item);
+        if (track != null && seenIds.add(track.songId)) {
+          results.add(track);
+        }
+      }
+    }
+    return results;
   }
 
   PlaylistSummary? _parsePlaylistItem(
@@ -845,9 +1013,7 @@ class SodaPlatform extends MusicPlatformAdapter {
         .where((s) => s.isNotEmpty)
         .toList();
     final album = track['album'] as Map<String, dynamic>?;
-    final isVip = track['vip_only'] == true ||
-        entity['is_vip'] == true ||
-        (track['status'] as num?)?.toInt() == 2;
+    final isVip = _isTrackVip(track, entity);
     return Track(
       platformId: id,
       songId: tid,
@@ -1009,52 +1175,12 @@ class SodaPlatform extends MusicPlatformAdapter {
     });
 
     if (_signerUrl.isNotEmpty) {
-      final signResp = await _dio.post<dynamic>(
-        _signerUrl,
-        data: jsonEncode({
-          'url': targetUri.toString(),
-          'method': 'POST',
-          'body': bodyStr,
-          'ts_ms': DateTime.now().millisecondsSinceEpoch,
-          'headers': reqHeaders,
-        }),
-        options: Options(
-          contentType: 'application/json; charset=utf-8',
-          headers: {
-            'Accept': 'application/json',
-            if (_signerToken.isNotEmpty)
-              'Authorization': 'Bearer $_signerToken',
-          },
-        ),
+      targetUri = await _signPcRequest(
+        targetUri: targetUri,
+        method: 'POST',
+        body: bodyStr,
+        headers: reqHeaders,
       );
-      if ((signResp.statusCode ?? 500) >= 400) {
-        throw PlatformException('签名服务返回错误 (${signResp.statusCode})，请检查服务地址与令牌');
-      }
-      final signData = signResp.data is String
-          ? jsonDecode(signResp.data as String)
-          : signResp.data;
-      if (signData is! Map<String, dynamic>) {
-        throw PlatformException('签名服务返回格式无效');
-      }
-      final signedHeaders = signData['headers'];
-      if (signedHeaders is Map) {
-        for (final entry in signedHeaders.entries) {
-          final k = entry.key.toString();
-          final v = entry.value?.toString() ?? '';
-          if (k.isNotEmpty && v.isNotEmpty) {
-            reqHeaders[k] = v;
-          }
-        }
-      }
-      final msToken = (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ?? '';
-      final aBogus = (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ?? '';
-      if (msToken.isNotEmpty || aBogus.isNotEmpty) {
-        targetUri = targetUri.replace(queryParameters: {
-          ...targetUri.queryParameters,
-          if (msToken.isNotEmpty) 'msToken': msToken,
-          if (aBogus.isNotEmpty) 'a_bogus': aBogus,
-        });
-      }
     }
 
     final resp = await _dio.post<String>(
@@ -1318,6 +1444,53 @@ class SodaPlatform extends MusicPlatformAdapter {
           : null,
       decryptKey: (decryptKey != null && decryptKey.isNotEmpty) ? decryptKey : null,
     );
+  }
+
+  @override
+  Future<String?> fetchLyrics(Track track) async {
+    try {
+      Map<String, dynamic>? payload;
+      if (_sessionId.isNotEmpty) {
+        payload = await _fetchTrackPayload(track.songId);
+      } else {
+        final seoResp = await _dio.get<dynamic>(
+          'https://beta-luna.douyin.com/luna/h5/seo_track',
+          queryParameters: {'track_id': track.songId, 'device_platform': 'web'},
+          options: Options(headers: {'User-Agent': _webUa}),
+        );
+        payload = seoResp.data is String
+            ? jsonDecode(seoResp.data as String) as Map<String, dynamic>
+            : seoResp.data as Map<String, dynamic>?;
+      }
+      final rawLyric = (payload?['lyric'] as Map?)?['content']?.toString() ?? '';
+      if (rawLyric.trim().isEmpty) return null;
+      return _parseSodaLyric(rawLyric);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _parseSodaLyric(String raw) {
+    final buf = StringBuffer();
+    final lineReg = RegExp(r'^\[(\d+),(\d+)\](.*)$');
+    final tagReg = RegExp(r'<[^>]*>');
+    for (final rawLine in raw.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final m = lineReg.firstMatch(line);
+      if (m == null) {
+        if (line.startsWith('[')) buf.writeln(line);
+        continue;
+      }
+      final startMs = int.tryParse(m.group(1) ?? '') ?? 0;
+      final text = (m.group(3) ?? '').replaceAll(tagReg, '').trim();
+      final mm = (startMs ~/ 60000).toString().padLeft(2, '0');
+      final ss = ((startMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+      final cc = ((startMs % 1000) ~/ 10).toString().padLeft(2, '0');
+      buf.writeln('[$mm:$ss.$cc]$text');
+    }
+    final res = buf.toString().trim();
+    return res.isEmpty ? raw : res;
   }
 
   @override
