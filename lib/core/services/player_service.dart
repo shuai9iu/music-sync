@@ -25,8 +25,29 @@ class PlayerService extends ChangeNotifier {
   AudioPlayer? _player;
   HttpServer? _proxyServer;
   HttpClient? _directHttp;
+  Dio? _directDio;
+  CancelToken? _playCancelToken;
+  int _playSeq = 0;
+  final Map<String, String> _decryptedPreviewCache = {};
   final Map<String, _StreamTarget> _targets = {};
   int _seq = 0;
+
+  Dio _ensureDirectDio() {
+    if (_directDio != null) return _directDio!;
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 25),
+    ));
+    if (!kIsWeb && dio.httpClientAdapter is IOHttpClientAdapter) {
+      (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final client = HttpClient();
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      };
+    }
+    _directDio = dio;
+    return dio;
+  }
 
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
@@ -143,6 +164,11 @@ class PlayerService extends ChangeNotifier {
     final adapter = _registry.byId(track.platformId);
     if (adapter == null) return;
 
+    final mySeq = ++_playSeq;
+    _playCancelToken?.cancel('switched_track');
+    final cancelToken = CancelToken();
+    _playCancelToken = cancelToken;
+
     _currentTrack = track;
     _isLoading = true;
     _error = null;
@@ -155,7 +181,23 @@ class PlayerService extends ChangeNotifier {
       final player = _ensurePlayer();
       await player.stop();
 
+      final cachedPath = _decryptedPreviewCache[track.uniqueKey];
+      if (cachedPath != null && await File(cachedPath).exists()) {
+        adapter.fetchLyrics(track).then((lrc) {
+          if (_currentTrack?.uniqueKey == track.uniqueKey) {
+            _lyrics = lrc;
+            notifyListeners();
+          }
+        }).catchError((_) {});
+        await player.play(DeviceFileSource(cachedPath));
+        _isLoading = false;
+        notifyListeners();
+        return;
+      }
+
       final stream = await adapter.resolveTrackStream(track, AudioQuality.standard);
+      if (mySeq != _playSeq) return;
+
       adapter.fetchLyrics(track).then((lrc) {
         if (_currentTrack?.uniqueKey == track.uniqueKey) {
           _lyrics = lrc;
@@ -166,24 +208,40 @@ class PlayerService extends ChangeNotifier {
       if (stream.decryptKey != null) {
         final tempDir = await Directory.systemTemp.createTemp('music_sync_play_');
         final rawPath = p.join(tempDir.path, 'preview${stream.extension}');
-        final directDio = Dio();
-        if (!kIsWeb && directDio.httpClientAdapter is IOHttpClientAdapter) {
-          (directDio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
-            final client = HttpClient();
-            client.findProxy = (_) => 'DIRECT';
-            return client;
-          };
+        final directDio = _ensureDirectDio();
+        try {
+          await directDio.download(
+            stream.url,
+            rawPath,
+            cancelToken: cancelToken,
+            options: Options(headers: stream.headers),
+          );
+        } catch (e) {
+          if (e is DioException && CancelToken.isCancel(e)) {
+            return;
+          }
+          if (stream.backupUrl != null && stream.backupUrl!.isNotEmpty) {
+            await directDio.download(
+              stream.backupUrl!,
+              rawPath,
+              cancelToken: cancelToken,
+              options: Options(headers: stream.headers),
+            );
+          } else {
+            rethrow;
+          }
         }
-        await directDio.download(
-          stream.url,
-          rawPath,
-          options: Options(headers: stream.headers),
-        );
+        if (mySeq != _playSeq) return;
         final finalPath = await adapter.postProcessDownloadedFile(
           rawPath,
           track,
           stream,
         );
+        if (mySeq != _playSeq) return;
+        if (_decryptedPreviewCache.length >= 24) {
+          _decryptedPreviewCache.remove(_decryptedPreviewCache.keys.first);
+        }
+        _decryptedPreviewCache[track.uniqueKey] = finalPath;
         await player.play(DeviceFileSource(finalPath));
       } else {
         final localUrl = await _registerStreamProxy(
@@ -191,11 +249,14 @@ class PlayerService extends ChangeNotifier {
           stream.headers,
           stream.extension,
         );
+        if (mySeq != _playSeq) return;
         await player.play(UrlSource(localUrl));
       }
       _isLoading = false;
       notifyListeners();
     } catch (e) {
+      if (mySeq != _playSeq) return;
+      if (e is DioException && CancelToken.isCancel(e)) return;
       _isLoading = false;
       if (e is PlatformException) {
         _error = e.message;

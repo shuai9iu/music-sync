@@ -8,6 +8,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/models/app_settings.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/platform_account.dart';
 import '../../core/models/playlist.dart';
@@ -47,6 +48,7 @@ class SodaPlatform extends MusicPlatformAdapter {
   final Dio _dio;
   final Random _random = Random();
   final Map<String, String> _qrCookies = {};
+  final Map<String, String> _lyricCache = {};
 
   String _deviceId = '';
   String _iid = '';
@@ -662,54 +664,94 @@ class SodaPlatform extends MusicPlatformAdapter {
     required Map<String, String> headers,
   }) async {
     if (_signerUrl.isEmpty) return targetUri;
-    final signResp = await _dio.post<dynamic>(
-      _signerUrl,
-      data: jsonEncode({
-        'url': targetUri.toString(),
-        'method': method,
-        'body': body,
-        'ts_ms': DateTime.now().millisecondsSinceEpoch,
-        'headers': headers,
-      }),
-      options: Options(
-        contentType: 'application/json; charset=utf-8',
-        headers: {
-          'Accept': 'application/json',
-          if (_signerToken.isNotEmpty) 'Authorization': 'Bearer $_signerToken',
-        },
-      ),
-    );
-    if ((signResp.statusCode ?? 500) >= 400) {
-      throw PlatformException('签名服务返回错误 (${signResp.statusCode})，请检查服务地址与令牌');
-    }
-    final signData = signResp.data is String
-        ? jsonDecode(signResp.data as String)
-        : signResp.data;
-    if (signData is! Map<String, dynamic>) {
-      throw PlatformException('签名服务返回格式无效');
-    }
-    final signedHeaders = signData['headers'];
-    if (signedHeaders is Map) {
-      for (final entry in signedHeaders.entries) {
-        final k = entry.key.toString();
-        final v = entry.value?.toString() ?? '';
-        if (k.isNotEmpty && v.isNotEmpty) {
-          headers[k] = v;
+
+    final endpoints = <({String url, String token})>[
+      (url: _signerUrl, token: _signerToken),
+      if (_signerUrl == AppSettings.defaultSodaSignerUrl)
+        (
+          url: 'https://signer.xxx91n.com/sign',
+          token: '79a91f8685c343e2cc6ade18ada6ccaadcd17578cf1cea59',
+        ),
+    ];
+
+    Object? lastError;
+    for (final ep in endpoints) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final signResp = await _dio.post<dynamic>(
+            ep.url,
+            data: jsonEncode({
+              'url': targetUri.toString(),
+              'method': method,
+              'body': body,
+              'ts_ms': DateTime.now().millisecondsSinceEpoch,
+              'headers': headers,
+            }),
+            options: Options(
+              sendTimeout: const Duration(seconds: 6),
+              receiveTimeout: const Duration(seconds: 7),
+              contentType: 'application/json; charset=utf-8',
+              headers: {
+                'Accept': 'application/json',
+                if (ep.token.isNotEmpty) 'Authorization': 'Bearer ${ep.token}',
+              },
+            ),
+          );
+          final code = signResp.statusCode ?? 500;
+          if (code == 429 || code >= 500) {
+            lastError = PlatformException('签名服务暂时繁忙 ($code)');
+            if (attempt == 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 350));
+              continue;
+            }
+            break;
+          }
+          if (code >= 400) {
+            throw PlatformException('签名服务返回错误 ($code)，请检查服务地址与令牌');
+          }
+          final signData = signResp.data is String
+              ? jsonDecode(signResp.data as String)
+              : signResp.data;
+          if (signData is! Map<String, dynamic>) {
+            throw PlatformException('签名服务返回格式无效');
+          }
+          final signedHeaders = signData['headers'];
+          if (signedHeaders is Map) {
+            for (final entry in signedHeaders.entries) {
+              final k = entry.key.toString();
+              final v = entry.value?.toString() ?? '';
+              if (k.isNotEmpty && v.isNotEmpty) {
+                headers[k] = v;
+              }
+            }
+          }
+          final msToken =
+              (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ??
+                  '';
+          final aBogus =
+              (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ??
+                  '';
+          if (msToken.isNotEmpty || aBogus.isNotEmpty) {
+            return targetUri.replace(queryParameters: {
+              ...targetUri.queryParameters,
+              if (msToken.isNotEmpty) 'msToken': msToken,
+              if (aBogus.isNotEmpty) 'a_bogus': aBogus,
+            });
+          }
+          return targetUri;
+        } catch (e) {
+          if (e is PlatformException && !e.message.contains('暂时繁忙')) {
+            rethrow;
+          }
+          lastError = e;
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+          }
         }
       }
     }
-    final msToken =
-        (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ?? '';
-    final aBogus =
-        (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ?? '';
-    if (msToken.isNotEmpty || aBogus.isNotEmpty) {
-      return targetUri.replace(queryParameters: {
-        ...targetUri.queryParameters,
-        if (msToken.isNotEmpty) 'msToken': msToken,
-        if (aBogus.isNotEmpty) 'a_bogus': aBogus,
-      });
-    }
-    return targetUri;
+    if (lastError is PlatformException) throw lastError;
+    throw PlatformException('签名服务连接失败，请稍后重试');
   }
 
   @override
@@ -1195,6 +1237,13 @@ class SodaPlatform extends MusicPlatformAdapter {
     if (raw.trim().isNotEmpty) {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic> && decoded['track_player'] != null) {
+        final rawLyric = (decoded['lyric'] as Map?)?['content']?.toString() ?? '';
+        if (rawLyric.trim().isNotEmpty) {
+          if (_lyricCache.length >= 200) {
+            _lyricCache.remove(_lyricCache.keys.first);
+          }
+          _lyricCache[trackId] = _parseSodaLyric(rawLyric);
+        }
         return decoded;
       }
     }
@@ -1437,6 +1486,7 @@ class SodaPlatform extends MusicPlatformAdapter {
 
     return ResolvedMediaStream(
       url: url,
+      backupUrl: (backupUrl.isNotEmpty && backupUrl != url) ? backupUrl : null,
       extension: ext,
       actualQuality: isFlac ? AudioQuality.lossless : AudioQuality.high,
       expectedSize: (chosen['size'] ?? chosen['Size'] as num?) is num
@@ -1448,6 +1498,8 @@ class SodaPlatform extends MusicPlatformAdapter {
 
   @override
   Future<String?> fetchLyrics(Track track) async {
+    final cached = _lyricCache[track.songId];
+    if (cached != null && cached.isNotEmpty) return cached;
     try {
       Map<String, dynamic>? payload;
       if (_sessionId.isNotEmpty) {
@@ -1464,7 +1516,12 @@ class SodaPlatform extends MusicPlatformAdapter {
       }
       final rawLyric = (payload?['lyric'] as Map?)?['content']?.toString() ?? '';
       if (rawLyric.trim().isEmpty) return null;
-      return _parseSodaLyric(rawLyric);
+      final parsed = _parseSodaLyric(rawLyric);
+      if (_lyricCache.length >= 200) {
+        _lyricCache.remove(_lyricCache.keys.first);
+      }
+      _lyricCache[track.songId] = parsed;
+      return parsed;
     } catch (_) {
       return null;
     }

@@ -44,6 +44,7 @@ class ResolvedMediaStream {
     required this.url,
     required this.extension,
     required this.actualQuality,
+    this.backupUrl,
     this.headers = const {},
     this.expectedSize,
     this.isTrial = false,
@@ -51,6 +52,7 @@ class ResolvedMediaStream {
   });
 
   final String url;
+  final String? backupUrl;
   final String extension;
   final AudioQuality actualQuality;
   final Map<String, String> headers;
