@@ -31,6 +31,8 @@ class AccountsScreen extends StatelessWidget {
         itemBuilder: (context, index) {
         final adapter = adapters[index];
         final account = adapter.currentAccount;
+        final supportsLogin = adapter.capabilities.supportsQrLogin ||
+            adapter.capabilities.supportsCookieLogin;
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
           child: Padding(
@@ -58,7 +60,9 @@ class AccountsScreen extends StatelessWidget {
                           Text(
                             account != null
                                 ? '${account.nickname} · ${account.vipLabel ?? ''}'
-                                : '未登录（点击右侧登录后可下载会员音质与个人歌单）',
+                                : (supportsLogin
+                                    ? '未登录（点击右侧登录后可下载会员音质与个人歌单）'
+                                    : '免登录即可使用（支持搜索、歌单解析与下载）'),
                             style: TextStyle(
                               color: account != null
                                   ? scheme.primary
@@ -74,7 +78,7 @@ class AccountsScreen extends StatelessWidget {
                         onPressed: () => appState.logoutPlatform(adapter),
                         child: const Text('退出'),
                       )
-                    else
+                    else if (supportsLogin)
                       FilledButton.icon(
                         onPressed: () => _openLogin(context, adapter),
                         icon: const Icon(Icons.login_rounded, size: 18),

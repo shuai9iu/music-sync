@@ -14,8 +14,11 @@ import '../core/services/device_sync_service.dart';
 import '../core/services/download_manager.dart';
 import '../core/services/player_service.dart';
 import '../core/utils/file_utils.dart';
+import '../platforms/bodian/bodian_platform.dart';
 import '../platforms/kugou/kugou_platform.dart';
+import '../platforms/kuwo/kuwo_platform.dart';
 import '../platforms/netease/netease_platform.dart';
+import '../platforms/qq/qq_platform.dart';
 import '../platforms/soda/soda_platform.dart';
 
 class AppState extends ChangeNotifier {
@@ -26,7 +29,10 @@ class AppState extends ChangeNotifier {
     _registry = registry ??
         PlatformRegistry([
           NeteasePlatform(),
+          QqPlatform(),
           KugouPlatform(),
+          KuwoPlatform(),
+          BodianPlatform(),
           SodaPlatform(),
         ]);
     _downloadManager = DownloadManager(registry: _registry);
