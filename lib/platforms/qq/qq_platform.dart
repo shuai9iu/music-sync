@@ -653,7 +653,7 @@ class QqPlatform extends MusicPlatformAdapter {
   ) async {
     final songId = track.songId;
 
-    // 1. Official vkey API when logged in
+    // 1. Official vkey API when logged in (single batched request)
     if (_uin.isNotEmpty && _musicKey.isNotEmpty) {
       final qualities = <({String prefix, String ext, AudioQuality q})>[
         if (requestedQuality.priority >= AudioQuality.lossless.priority)
@@ -665,35 +665,44 @@ class QqPlatform extends MusicPlatformAdapter {
         (prefix: 'M500', ext: '.mp3', q: AudioQuality.standard),
         (prefix: 'C400', ext: '.m4a', q: AudioQuality.standard),
       ];
-      for (final q in qualities) {
-        try {
-          final res = await _postMusicu(
-            'music.vkey.GetVkey',
-            'UrlGetVkey',
-            {
-              'filename': ['${q.prefix}$songId$songId${q.ext}'],
-              'guid': _randomGuid(),
-              'songmid': [songId],
-              'songtype': [0],
-            },
-            ct: '19',
-          );
-          final info = res['music.vkey.GetVkey.UrlGetVkey']?['data']
-              ?['midurlinfo']?[0] as Map<String, dynamic>?;
-          final purl = (info?['purl'] ?? info?['wifiurl'] ?? '').toString().trim();
+      try {
+        final filenames =
+            qualities.map((q) => '${q.prefix}$songId$songId${q.ext}').toList();
+        final res = await _postMusicu(
+          'music.vkey.GetVkey',
+          'UrlGetVkey',
+          {
+            'filename': filenames,
+            'guid': _randomGuid(),
+            'songmid': List.filled(filenames.length, songId),
+            'songtype': List.filled(filenames.length, 0),
+          },
+          ct: '19',
+        );
+        final list = res['music.vkey.GetVkey.UrlGetVkey']?['data']
+                ?['midurlinfo'] as List<dynamic>? ??
+            const [];
+        for (var i = 0; i < list.length && i < qualities.length; i++) {
+          final info = list[i];
+          if (info is! Map<String, dynamic>) continue;
+          final purl = (info['purl'] ?? info['wifiurl'] ?? '').toString().trim();
           if (purl.isNotEmpty) {
             final fullUrl = purl.startsWith('http') ? purl : '$_musicDomain$purl';
             return ResolvedMediaStream(
               url: fullUrl,
-              extension: q.ext,
-              actualQuality: q.q,
+              extension: qualities[i].ext,
+              actualQuality: qualities[i].q,
             );
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
     }
 
-    // 2. Fallback public resolvers (aligned with musicdl)
+    // 2. Fallback public resolvers (strict 4s timeout so VIP failures never hang)
+    final fastOpts = Options(
+      sendTimeout: const Duration(seconds: 3),
+      receiveTimeout: const Duration(seconds: 4),
+    );
     final vkeysQuality = requestedQuality.priority >= AudioQuality.lossless.priority
         ? '10'
         : (requestedQuality == AudioQuality.high ? '8' : '4');
@@ -701,6 +710,7 @@ class QqPlatform extends MusicPlatformAdapter {
       final resp = await _dio.get<dynamic>(
         'https://api.vkeys.cn/music/tencent/song/link',
         queryParameters: {'mid': songId, 'quality': vkeysQuality},
+        options: fastOpts,
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       final url = data?['data']?['url']?.toString().trim() ?? '';
@@ -725,7 +735,11 @@ class QqPlatform extends MusicPlatformAdapter {
               ? 'flac'
               : '320',
         },
-        options: Options(headers: {'Referer': 'https://cp.chksz.top/'}),
+        options: Options(
+          sendTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 4),
+          headers: {'Referer': 'https://cp.chksz.top/'},
+        ),
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       final url = data?['url']?.toString().trim() ?? '';

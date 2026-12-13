@@ -223,11 +223,13 @@ class _MiniPlayerBar extends StatelessWidget {
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                         Text(
-                          track.artistDisplay,
+                          player.error ?? track.artistDisplay,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: scheme.onSurfaceVariant,
+                            color: player.error != null
+                                ? scheme.error
+                                : scheme.onSurfaceVariant,
                             fontSize: 12,
                           ),
                         ),
@@ -240,6 +242,8 @@ class _MiniPlayerBar extends StatelessWidget {
                       height: 24,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
+                  else if (player.error != null)
+                    Icon(Icons.error_outline_rounded, color: scheme.error)
                   else
                     IconButton(
                       onPressed: player.togglePlayPause,
