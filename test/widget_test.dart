@@ -7,6 +7,7 @@ import 'package:music_sync/app/app_state.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
+import 'package:music_sync/core/services/update_service.dart';
 import 'package:music_sync/core/utils/audio_integrity.dart';
 import 'package:music_sync/main.dart';
 import 'package:music_sync/platforms/kugou/kugou_platform.dart';
@@ -140,5 +141,13 @@ void main() {
     expect(parsed.lrc, contains('[00:01.00]你好世界'));
     expect(parsed.lrc, contains('[00:03.50]Goodbye'));
     expect(parsed.lrc, contains('[00:03.50]再见'));
+  });
+
+  test('UpdateService.isNewerVersion compares semver correctly', () {
+    expect(UpdateService.isNewerVersion('0.0.2', '0.0.1'), isTrue);
+    expect(UpdateService.isNewerVersion('0.1.0', '0.0.9'), isTrue);
+    expect(UpdateService.isNewerVersion('1.0.0', '0.9.9'), isTrue);
+    expect(UpdateService.isNewerVersion('0.0.1', '0.0.1'), isFalse);
+    expect(UpdateService.isNewerVersion('0.0.1', '0.0.2'), isFalse);
   });
 }

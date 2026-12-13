@@ -113,4 +113,14 @@ class PlatformStorageService {
       return false;
     }
   }
+
+  static Future<bool> openUrl(String url) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openUrl', {'url': url}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

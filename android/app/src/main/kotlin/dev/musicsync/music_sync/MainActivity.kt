@@ -36,6 +36,18 @@ class MainActivity : FlutterActivity() {
                     "hasStoragePermission" -> {
                         result.success(hasStoragePermission())
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     "requestStoragePermission" -> {
                         requestStoragePermission(result)
                     }

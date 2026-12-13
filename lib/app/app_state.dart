@@ -14,6 +14,7 @@ import '../core/services/config_store.dart';
 import '../core/services/device_sync_service.dart';
 import '../core/services/download_manager.dart';
 import '../core/services/player_service.dart';
+import '../core/services/update_service.dart';
 import '../core/utils/file_utils.dart';
 import '../platforms/bodian/bodian_platform.dart';
 import '../platforms/kugou/kugou_platform.dart';
@@ -60,6 +61,8 @@ class AppState extends ChangeNotifier {
   late String _activePlatformId;
   List<SyncTarget> _targets = [];
   List<PlaylistSummary> _bookmarkedPlaylists = [];
+  ReleaseInfo? _latestRelease;
+  bool _checkingUpdate = false;
 
   bool get initialized => _initialized;
   PlatformRegistry get registry => _registry;
@@ -70,6 +73,22 @@ class AppState extends ChangeNotifier {
   List<SyncTarget> get targets => List.unmodifiable(_targets);
   List<PlaylistSummary> get bookmarkedPlaylists =>
       List.unmodifiable(_bookmarkedPlaylists);
+  ReleaseInfo? get latestRelease => _latestRelease;
+  bool get checkingUpdate => _checkingUpdate;
+
+  Future<ReleaseInfo?> checkForUpdates() async {
+    if (_checkingUpdate) return _latestRelease;
+    _checkingUpdate = true;
+    notifyListeners();
+    try {
+      final info = await UpdateService.checkLatestRelease();
+      _latestRelease = info;
+      return info;
+    } finally {
+      _checkingUpdate = false;
+      notifyListeners();
+    }
+  }
 
   MusicPlatformAdapter get activePlatform =>
       _registry.byId(_activePlatformId) ?? _registry.all.first;

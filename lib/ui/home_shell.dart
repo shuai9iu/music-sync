@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app/app_state.dart';
+import '../core/services/update_service.dart';
 import 'screens/discover_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/player_page.dart';
@@ -20,6 +21,89 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkUpdateOnStartup();
+    });
+  }
+
+  Future<void> _checkUpdateOnStartup() async {
+    final release = await widget.appState.checkForUpdates();
+    if (!mounted || release == null || !release.hasUpdate) return;
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (ctx, _, __) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.system_update_rounded,
+                color: Theme.of(ctx).colorScheme.primary),
+            const SizedBox(width: 10),
+            Expanded(child: Text('发现新版本 ${release.tagName}')),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 320),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '当前版本：v${UpdateService.currentVersion} → 最新版本：${release.tagName}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(ctx).colorScheme.primary,
+                  ),
+                ),
+                if (release.body.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    release.body,
+                    style: const TextStyle(fontSize: 13, height: 1.45),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('稍后再说'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              await UpdateService.openExternalUrl(release.htmlUrl);
+            },
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: const Text('前往 GitHub 下载'),
+          ),
+        ],
+      ),
+      transitionBuilder: (ctx, anim, _, child) {
+        final curved = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
 
   void _onDestinationSelected(int next) {
     if (next == 0 && _index == 0) {

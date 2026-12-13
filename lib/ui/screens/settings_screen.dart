@@ -3,11 +3,13 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/platform/music_platform.dart';
 import '../../core/services/platform_storage_service.dart';
+import '../../core/services/update_service.dart';
 import '../widgets/qr_login_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -429,6 +431,211 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 20),
+        Text('关于', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Row(
+                  children: [
+                    ClipOval(
+                      child: Image.asset(
+                        'assets/images/author_avatar.jpg',
+                        width: 48,
+                        height: 48,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                UpdateService.authorName,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.bold),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .secondaryContainer,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'v${UpdateService.currentVersion}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSecondaryContainer,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Music Sync 作者 · AGPL-3.0 开源协议',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.code_rounded),
+                title: const Text('GitHub 开源仓库'),
+                subtitle: const Text(UpdateService.repoUrl),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '复制仓库地址',
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          const ClipboardData(text: UpdateService.repoUrl),
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('已复制仓库地址')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: '在浏览器中打开',
+                      onPressed: () async {
+                        final ok = await UpdateService.openExternalUrl(
+                          UpdateService.repoUrl,
+                        );
+                        if (!ok && context.mounted) {
+                          await Clipboard.setData(
+                            const ClipboardData(text: UpdateService.repoUrl),
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('已复制仓库地址到剪贴板')),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    ),
+                  ],
+                ),
+                onTap: () =>
+                    UpdateService.openExternalUrl(UpdateService.repoUrl),
+              ),
+              const Divider(height: 1),
+              Builder(
+                builder: (context) {
+                  final release = widget.appState.latestRelease;
+                  final checking = widget.appState.checkingUpdate;
+                  final hasUpdate = release != null && release.hasUpdate;
+                  final subtitleText = checking
+                      ? '正在检查 GitHub Releases…'
+                      : hasUpdate
+                          ? '发现新版本 ${release.tagName}（当前 v${UpdateService.currentVersion}）'
+                          : release != null
+                              ? '当前已是最新版本（${release.tagName}）'
+                              : '当前版本 v${UpdateService.currentVersion}，点击检查 GitHub Releases';
+
+                  return ListTile(
+                    leading: Icon(
+                      hasUpdate
+                          ? Icons.system_update_rounded
+                          : Icons.update_rounded,
+                      color: hasUpdate
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                    title: Text(hasUpdate ? '发现新版本可更新' : '检查更新'),
+                    subtitle: Text(subtitleText),
+                    trailing: checking
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : hasUpdate
+                            ? FilledButton.tonalIcon(
+                                onPressed: () => UpdateService.openExternalUrl(
+                                  release.htmlUrl,
+                                ),
+                                icon: const Icon(
+                                  Icons.open_in_new_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('前往更新'),
+                              )
+                            : OutlinedButton(
+                                onPressed: () async {
+                                  final info =
+                                      await widget.appState.checkForUpdates();
+                                  if (!context.mounted) return;
+                                  if (info == null) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('暂无已发布的 GitHub Release'),
+                                      ),
+                                    );
+                                  } else if (info.hasUpdate) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content:
+                                            Text('发现新版本 ${info.tagName}'),
+                                        action: SnackBarAction(
+                                          label: '去下载',
+                                          onPressed: () =>
+                                              UpdateService.openExternalUrl(
+                                            info.htmlUrl,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  } else {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          '当前已是最新版本（${info.tagName}）',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                                child: const Text('检查更新'),
+                              ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
       ],
     );
   }
