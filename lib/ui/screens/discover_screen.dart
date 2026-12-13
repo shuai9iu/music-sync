@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
@@ -23,6 +24,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   int _section = 0; // 0: 搜索, 1: 我的歌单, 2: 链接/ID解析
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _linkCtrl = TextEditingController();
+  final ScrollController _platformScrollCtrl = ScrollController();
 
   bool _loading = false;
   String? _error;
@@ -34,6 +36,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void dispose() {
     _searchCtrl.dispose();
     _linkCtrl.dispose();
+    _platformScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -151,6 +154,30 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Future<void> _confirmLogout() async {
+    final platform = widget.appState.activePlatform;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('退出 ${platform.displayName}？'),
+        content: const Text('退出后将清除本地登录凭证，需要重新登录才能拉取个人歌单与会员音质。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.appState.logoutPlatform(platform);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final platform = widget.appState.activePlatform;
@@ -164,13 +191,25 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
     return Column(
       children: [
-        // Platform Selector Bar (left-aligned horizontal scroll, MD3 ChoiceChip)
+        // Platform Selector Bar (left-aligned horizontal scroll + mouse wheel, MD3 ChoiceChip)
         SizedBox(
           height: 52,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            itemCount: adapters.length,
+          child: Listener(
+            onPointerSignal: (event) {
+              if (event is PointerScrollEvent &&
+                  _platformScrollCtrl.hasClients) {
+                final next = (_platformScrollCtrl.offset +
+                        event.scrollDelta.dy +
+                        event.scrollDelta.dx)
+                    .clamp(0.0, _platformScrollCtrl.position.maxScrollExtent);
+                _platformScrollCtrl.jumpTo(next);
+              }
+            },
+            child: ListView.separated(
+              controller: _platformScrollCtrl,
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              itemCount: adapters.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
               final adapter = adapters[index];
@@ -201,6 +240,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 },
               );
             },
+            ),
           ),
         ),
 
@@ -246,7 +286,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       visualDensity: VisualDensity.compact,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    onPressed: () => widget.appState.logoutPlatform(platform),
+                    onPressed: _confirmLogout,
                     child: Text(
                       '退出',
                       style: TextStyle(color: scheme.error, fontSize: 12.5),

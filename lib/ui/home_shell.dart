@@ -180,29 +180,44 @@ class _MiniPlayerBar extends StatelessWidget {
       builder: (context, _) {
         final player = appState.playerService;
         final track = player.currentTrack;
-        if (track == null) return const SizedBox.shrink();
-
         final scheme = Theme.of(context).colorScheme;
+
         return Material(
           color: scheme.surfaceContainerHigh,
           child: InkWell(
-            onTap: () {
-              Navigator.of(context, rootNavigator: true).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => PlayerPage(appState: appState),
-                ),
-              );
-            },
+            onTap: track == null
+                ? null
+                : () {
+                    Navigator.of(context, rootNavigator: true).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PlayerPage(appState: appState),
+                      ),
+                    );
+                  },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Row(
                 children: [
-                  CachedCoverImage(
-                    url: track.coverUrl,
-                    width: 40,
-                    height: 40,
-                    borderRadius: 8,
-                  ),
+                  if (track != null)
+                    CachedCoverImage(
+                      url: track.coverUrl,
+                      width: 40,
+                      height: 40,
+                      borderRadius: 8,
+                    )
+                  else
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.music_note_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -210,13 +225,15 @@ class _MiniPlayerBar extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          track.title,
+                          track?.title ?? '暂无正在播放的歌曲',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                         Text(
-                          player.error ?? track.artistDisplay,
+                          track == null
+                              ? '点击搜索结果或歌单曲目即可试听'
+                              : (player.error ?? track.artistDisplay),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -248,7 +265,7 @@ class _MiniPlayerBar extends StatelessWidget {
                         icon: const Icon(Icons.skip_previous_rounded),
                       ),
                     IconButton(
-                      onPressed: player.togglePlayPause,
+                      onPressed: track == null ? null : player.togglePlayPause,
                       tooltip: player.isPlaying ? '暂停' : '播放',
                       icon: Icon(
                         player.isPlaying

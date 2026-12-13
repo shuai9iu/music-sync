@@ -68,6 +68,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _confirmLogout(MusicPlatformAdapter adapter) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('退出 ${adapter.displayName}？'),
+        content: const Text('退出后将清除本地登录凭证，需要重新登录才能拉取个人歌单与会员音质。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.appState.logoutPlatform(adapter);
+    }
+  }
+
   Future<void> _refreshAllAccounts() async {
     for (final adapter in widget.appState.registry.all) {
       if (adapter.isLoggedIn) {
@@ -147,8 +170,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       trailing: account != null
                           ? OutlinedButton(
-                              onPressed: () =>
-                                  widget.appState.logoutPlatform(adapter),
+                              onPressed: () => _confirmLogout(adapter),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: scheme.error,
                               ),
@@ -231,13 +253,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 DropdownButtonFormField<AudioQuality>(
                   initialValue: currentQuality,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: '优先下载音质（不可用时自动逐级降级）',
                   ),
                   items: _allowedQualities
                       .map((q) => DropdownMenuItem(
                             value: q,
-                            child: Text('${q.label} — ${q.description}'),
+                            child: Text(
+                              '${q.label} — ${q.description}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ))
                       .toList(),
                   onChanged: (v) {
@@ -275,6 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   initialValue: currentTemplate,
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: '歌曲文件命名方式',
                     helperText: '示例：${currentPreset.preview}',
@@ -282,7 +310,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   items: _namingPresets
                       .map((preset) => DropdownMenuItem(
                             value: preset.template,
-                            child: Text(preset.label),
+                            child: Text(
+                              preset.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ))
                       .toList(),
                   onChanged: (v) {

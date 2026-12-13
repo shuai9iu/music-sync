@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 
 import 'app/app_state.dart';
@@ -45,6 +47,13 @@ class _MusicSyncAppState extends State<MusicSyncApp> {
         return MaterialApp(
           title: 'Music Sync',
           debugShowCheckedModeBanner: false,
+          scrollBehavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: {
+              PointerDeviceKind.touch,
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.trackpad,
+            },
+          ),
           themeMode: _appState.settings.themeMode,
           theme: AppTheme.build(Brightness.light, seedColor: seed),
           darkTheme: AppTheme.build(Brightness.dark, seedColor: seed),
