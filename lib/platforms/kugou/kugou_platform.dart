@@ -668,4 +668,72 @@ class KugouPlatform extends MusicPlatformAdapter {
     }
     throw PlatformException('酷狗未返回可用的歌曲下载地址（可能暂无版权或登录状态已过期）');
   }
+
+  @override
+  Future<String?> fetchLyrics(Track track) async {
+    try {
+      final hash = (track.extra['hash'] ?? track.songId).toString().trim();
+      final keyword = track.artistDisplay.isNotEmpty
+          ? '${track.artistDisplay} - ${track.title}'
+          : track.title;
+      final duration = track.durationMs > 0 ? track.durationMs : 240000;
+
+      Future<List<dynamic>> searchCandidates({required bool withHash}) async {
+        final resp = await _dio.get<dynamic>(
+          'https://lyrics.kugou.com/search',
+          queryParameters: {
+            'ver': 1,
+            'man': 'yes',
+            'client': 'pc',
+            'keyword': keyword,
+            'duration': duration,
+            if (withHash && hash.isNotEmpty) 'hash': hash,
+          },
+        );
+        final data =
+            resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+        if (data is! Map<String, dynamic>) return const [];
+        return data['candidates'] as List<dynamic>? ?? const [];
+      }
+
+      var candidates = await searchCandidates(withHash: true);
+      if (candidates.isEmpty && hash.isNotEmpty) {
+        candidates = await searchCandidates(withHash: false);
+      }
+      if (candidates.isEmpty) return null;
+
+      final first = candidates.first;
+      if (first is! Map<String, dynamic>) return null;
+      final id = first['id']?.toString() ?? '';
+      final accesskey = first['accesskey']?.toString() ?? '';
+      if (id.isEmpty || accesskey.isEmpty) return null;
+
+      final dlResp = await _dio.get<dynamic>(
+        'https://lyrics.kugou.com/download',
+        queryParameters: {
+          'ver': 1,
+          'client': 'pc',
+          'id': id,
+          'accesskey': accesskey,
+          'fmt': 'lrc',
+          'charset': 'utf8',
+        },
+      );
+      final dlData = dlResp.data is String
+          ? jsonDecode(dlResp.data as String)
+          : dlResp.data;
+      if (dlData is! Map<String, dynamic>) return null;
+      final encoded = dlData['content']?.toString() ?? '';
+      if (encoded.isEmpty) return null;
+
+      var decoded = utf8.decode(base64Decode(encoded), allowMalformed: true);
+      if (decoded.startsWith('\uFEFF')) {
+        decoded = decoded.substring(1);
+      }
+      final trimmed = decoded.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    } catch (_) {
+      return null;
+    }
+  }
 }

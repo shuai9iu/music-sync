@@ -610,28 +610,40 @@ class BodianPlatform extends MusicPlatformAdapter {
 
   @override
   Future<String?> fetchLyrics(Track track) async {
-    try {
-      final resp = await _dio.get<dynamic>(
-        'https://m.kuwo.cn/newh5/singles/songinfoandlrc',
-        queryParameters: {'musicId': track.songId},
-      );
-      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
-      final list = data?['data']?['lrclist'] as List<dynamic>? ?? const [];
-      if (list.isEmpty) return null;
-      final buf = StringBuffer();
-      for (final item in list.whereType<Map<String, dynamic>>()) {
-        final timeSec = double.tryParse(item['time']?.toString() ?? '') ?? 0;
-        final line = item['lineLyric']?.toString().trim() ?? '';
-        final totalMs = (timeSec * 1000).round();
-        final mm = (totalMs ~/ 60000).toString().padLeft(2, '0');
-        final ss = ((totalMs % 60000) ~/ 1000).toString().padLeft(2, '0');
-        final cc = ((totalMs % 1000) ~/ 10).toString().padLeft(2, '0');
-        buf.writeln('[$mm:$ss.$cc]$line');
+    final musicId = track.songId.replaceFirst(RegExp(r'^MUSIC_'), '');
+    final endpoints = <String>[
+      'https://www.kuwo.cn/openapi/v1/www/lyric/getlyric',
+      'http://kuwo.cn/newh5/singles/songinfoandlrc',
+    ];
+    for (final url in endpoints) {
+      try {
+        final resp = await _dio.get<dynamic>(
+          url,
+          queryParameters: {'musicId': musicId},
+          options: Options(headers: {
+            'Referer': 'https://www.kuwo.cn/play_detail/$musicId',
+          }),
+        );
+        final data =
+            resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+        final list = data?['data']?['lrclist'] as List<dynamic>? ?? const [];
+        if (list.isEmpty) continue;
+        final buf = StringBuffer();
+        for (final item in list.whereType<Map<String, dynamic>>()) {
+          final timeSec = double.tryParse(item['time']?.toString() ?? '') ?? 0;
+          final line = item['lineLyric']?.toString().trim() ?? '';
+          final totalMs = (timeSec * 1000).round();
+          final mm = (totalMs ~/ 60000).toString().padLeft(2, '0');
+          final ss = ((totalMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+          final cc = ((totalMs % 1000) ~/ 10).toString().padLeft(2, '0');
+          buf.writeln('[$mm:$ss.$cc]$line');
+        }
+        final lrc = buf.toString().trim();
+        if (lrc.isNotEmpty) return lrc;
+      } catch (_) {
+        // Try next endpoint.
       }
-      final lrc = buf.toString().trim();
-      return lrc.isEmpty ? null : lrc;
-    } catch (_) {
-      return null;
     }
+    return null;
   }
 }
