@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/track.dart';
@@ -652,40 +653,11 @@ class _PlayerPageState extends State<PlayerPage> {
       color: scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        child: ListView.builder(
-          itemCount: timedLyrics.length,
-          itemBuilder: (context, i) {
-            final isActive = i == activeIdx;
-            return InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () =>
-                  player.seek(Duration(milliseconds: timedLyrics[i].ms)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 8,
-                ),
-                child: AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 220),
-                  style: TextStyle(
-                    color: isActive
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                    fontSize: isActive ? 18 : 15,
-                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
-                    height: 1.45,
-                  ),
-                  child: Text(
-                    timedLyrics[i].text,
-                    textAlign: TextAlign.left,
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+      child: _TimedLyricsList(
+        lines: timedLyrics,
+        activeIdx: activeIdx,
+        scheme: scheme,
+        onSeek: (ms) => player.seek(Duration(milliseconds: ms)),
       ),
     );
   }
@@ -739,6 +711,137 @@ class _PlayerPageState extends State<PlayerPage> {
                 : null,
           );
         },
+      ),
+    );
+  }
+}
+
+class _TimedLyricsList extends StatefulWidget {
+  const _TimedLyricsList({
+    required this.lines,
+    required this.activeIdx,
+    required this.scheme,
+    required this.onSeek,
+  });
+
+  final List<({int ms, String text})> lines;
+  final int activeIdx;
+  final ColorScheme scheme;
+  final ValueChanged<int> onSeek;
+
+  @override
+  State<_TimedLyricsList> createState() => _TimedLyricsListState();
+}
+
+class _TimedLyricsListState extends State<_TimedLyricsList> {
+  final ScrollController _scrollCtrl = ScrollController();
+  late List<GlobalKey> _keys;
+  DateTime? _pauseUntil;
+
+  @override
+  void initState() {
+    super.initState();
+    _keys = List.generate(widget.lines.length, (_) => GlobalKey());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToActive(animated: false);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _TimedLyricsList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final linesChanged = widget.lines.length != oldWidget.lines.length ||
+        (widget.lines.isNotEmpty &&
+            oldWidget.lines.isNotEmpty &&
+            widget.lines.first.text != oldWidget.lines.first.text);
+    if (linesChanged) {
+      _keys = List.generate(widget.lines.length, (_) => GlobalKey());
+      _pauseUntil = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToActive(animated: false);
+      });
+      return;
+    }
+    if (widget.activeIdx != oldWidget.activeIdx) {
+      final paused =
+          _pauseUntil != null && DateTime.now().isBefore(_pauseUntil!);
+      if (!paused) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _scrollToActive(animated: true);
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToActive({required bool animated}) {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    if (widget.activeIdx < 0 || widget.activeIdx >= _keys.length) return;
+    final ctx = _keys[widget.activeIdx].currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.38,
+      duration: animated ? const Duration(milliseconds: 360) : Duration.zero,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<UserScrollNotification>(
+      onNotification: (n) {
+        if (n.direction != ScrollDirection.idle) {
+          _pauseUntil = DateTime.now().add(const Duration(seconds: 3));
+        }
+        return false;
+      },
+      child: SingleChildScrollView(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < widget.lines.length; i++)
+              InkWell(
+                key: _keys[i],
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  _pauseUntil = null;
+                  widget.onSeek(widget.lines[i].ms);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 9,
+                  ),
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 220),
+                    style: TextStyle(
+                      color: i == widget.activeIdx
+                          ? widget.scheme.primary
+                          : widget.scheme.onSurfaceVariant
+                              .withValues(alpha: 0.72),
+                      fontSize: i == widget.activeIdx ? 18 : 15,
+                      fontWeight: i == widget.activeIdx
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                      height: 1.45,
+                    ),
+                    child: Text(
+                      widget.lines[i].text,
+                      textAlign: TextAlign.left,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
