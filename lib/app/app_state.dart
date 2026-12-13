@@ -5,6 +5,7 @@ import '../core/models/app_settings.dart';
 import '../core/models/audio_quality.dart';
 import '../core/models/download_task.dart';
 import '../core/models/platform_account.dart';
+import '../core/models/playlist.dart';
 import '../core/models/sync_target.dart';
 import '../core/models/track.dart';
 import '../core/platform/music_platform.dart';
@@ -55,6 +56,7 @@ class AppState extends ChangeNotifier {
   AppSettings _settings = const AppSettings();
   late String _activePlatformId;
   List<SyncTarget> _targets = [];
+  List<PlaylistSummary> _bookmarkedPlaylists = [];
 
   bool get initialized => _initialized;
   PlatformRegistry get registry => _registry;
@@ -63,6 +65,8 @@ class AppState extends ChangeNotifier {
   DeviceSyncService get syncService => _syncService;
   AppSettings get settings => _settings;
   List<SyncTarget> get targets => List.unmodifiable(_targets);
+  List<PlaylistSummary> get bookmarkedPlaylists =>
+      List.unmodifiable(_bookmarkedPlaylists);
 
   MusicPlatformAdapter get activePlatform =>
       _registry.byId(_activePlatformId) ?? _registry.all.first;
@@ -87,6 +91,7 @@ class AppState extends ChangeNotifier {
     }
 
     _targets = await _configStore.loadSyncTargets();
+    _bookmarkedPlaylists = await _configStore.loadBookmarkedPlaylists();
     _initialized = true;
     notifyListeners();
 
@@ -224,6 +229,42 @@ class AppState extends ChangeNotifier {
       quality: quality ?? _settings.preferredQuality,
       filenameTemplate: _settings.filenameTemplate,
     );
+  }
+
+  bool isPlaylistBookmarked(String uniqueKey) {
+    return _bookmarkedPlaylists.any((p) => p.uniqueKey == uniqueKey);
+  }
+
+  Future<bool> toggleBookmarkPlaylist(PlaylistSummary summary) async {
+    final idx =
+        _bookmarkedPlaylists.indexWhere((p) => p.uniqueKey == summary.uniqueKey);
+    final added = idx < 0;
+    if (added) {
+      _bookmarkedPlaylists.insert(0, summary);
+    } else {
+      _bookmarkedPlaylists.removeAt(idx);
+    }
+    await _configStore.saveBookmarkedPlaylists(_bookmarkedPlaylists);
+    notifyListeners();
+    return added;
+  }
+
+  Future<void> addBookmarkPlaylist(PlaylistSummary summary) async {
+    final idx =
+        _bookmarkedPlaylists.indexWhere((p) => p.uniqueKey == summary.uniqueKey);
+    if (idx >= 0) {
+      _bookmarkedPlaylists[idx] = summary;
+    } else {
+      _bookmarkedPlaylists.insert(0, summary);
+    }
+    await _configStore.saveBookmarkedPlaylists(_bookmarkedPlaylists);
+    notifyListeners();
+  }
+
+  Future<void> removeBookmarkPlaylist(String uniqueKey) async {
+    _bookmarkedPlaylists.removeWhere((p) => p.uniqueKey == uniqueKey);
+    await _configStore.saveBookmarkedPlaylists(_bookmarkedPlaylists);
+    notifyListeners();
   }
 
   @override

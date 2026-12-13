@@ -111,7 +111,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
-  Future<void> _resolveLink() async {
+  Future<void> _resolveLink({bool bookmark = false}) async {
     final input = _linkCtrl.text.trim();
     if (input.isEmpty) return;
     setState(() {
@@ -120,8 +120,18 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
     try {
       final detail = await widget.appState.activePlatform.resolveInput(input);
+      if (bookmark) {
+        await widget.appState.addBookmarkPlaylist(detail.summary);
+      }
       if (!mounted) return;
       setState(() => _loading = false);
+      if (bookmark) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已收藏歌单「${detail.summary.title}」'),
+          ),
+        );
+      }
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlaylistDetailPage(
@@ -590,51 +600,140 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildLinkResolverView(ColorScheme scheme) {
     final platform = widget.appState.activePlatform;
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '解析 ${platform.displayName} 歌单 / 专辑 / 单曲链接',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+    final bookmarked = widget.appState.bookmarkedPlaylists;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '解析 ${platform.displayName} 歌单 / 专辑 / 单曲链接',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '支持粘贴官方分享文案、短链接或纯数字 ID，收藏后可直接用于随身听同步或收听。',
+                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _linkCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    hintText: '粘贴分享链接、分享文本或歌单 ID…',
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '支持粘贴官方分享文案、短链接或纯数字 ID，解析后可批量下载全部或部分曲目。',
-                    style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: _linkCtrl,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      hintText: '粘贴分享链接、分享文本或歌单 ID…',
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed:
+                          _loading ? null : () => _resolveLink(bookmark: true),
+                      icon: const Icon(Icons.bookmark_add_outlined),
+                      label: const Text('解析并收藏'),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: FilledButton.icon(
+                    const SizedBox(width: 10),
+                    FilledButton.icon(
                       onPressed: _loading ? null : _resolveLink,
                       icon: const Icon(Icons.auto_fix_high_rounded),
                       label: const Text('解析歌单'),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Row(
+            children: [
+              Icon(Icons.bookmark_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 8),
+              Text(
+                '已收藏的链接歌单 (${bookmarked.length})',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        if (bookmarked.isEmpty)
+          Card.filled(
+            color: scheme.surfaceContainerLow,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                '暂无收藏的链接歌单。点击上方“解析并收藏”，或在任意歌单详情页右上角点击书签图标即可收藏。',
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          )
+        else
+          for (final pl in bookmarked)
+            Builder(builder: (context) {
+              final adapter = widget.appState.registry.byId(pl.platformId);
+              return Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ListTile(
+                  leading: CachedCoverImage(
+                    url: pl.coverUrl,
+                    width: 48,
+                    height: 48,
+                    borderRadius: 10,
+                    fallbackIcon: Icons.queue_music_rounded,
+                  ),
+                  title: Text(
+                    pl.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    '${adapter?.shortName ?? pl.platformId} · ${pl.trackCount} 首歌曲'
+                    '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: IconButton(
+                    tooltip: '取消收藏',
+                    onPressed: () =>
+                        widget.appState.removeBookmarkPlaylist(pl.uniqueKey),
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  onTap: () {
+                    if (adapter == null) return;
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PlaylistDetailPage(
+                          appState: widget.appState,
+                          adapter: adapter,
+                          initialSummary: pl,
+                          playlistId: pl.playlistId,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            }),
+      ],
     );
   }
 

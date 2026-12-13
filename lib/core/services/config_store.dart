@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/app_settings.dart';
+import '../models/playlist.dart';
 import '../models/sync_target.dart';
 
 class ConfigStore {
@@ -120,6 +121,30 @@ class ConfigStore {
     await _writeJson(
       'targets.json',
       targets.map((t) => t.toJson()).toList(),
+    );
+  }
+
+  Future<List<PlaylistSummary>> loadBookmarkedPlaylists() async {
+    final base = await getBaseDirectory();
+    final file = File(p.join(base.path, 'bookmarked_playlists.json'));
+    if (!await file.exists()) return [];
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(PlaylistSummary.fromJson)
+          .where((pl) => pl.platformId.isNotEmpty && pl.playlistId.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveBookmarkedPlaylists(List<PlaylistSummary> playlists) async {
+    await _writeJson(
+      'bookmarked_playlists.json',
+      playlists.map((pl) => pl.toJson()).toList(),
     );
   }
 }

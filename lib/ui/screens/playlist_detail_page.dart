@@ -273,6 +273,35 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 : (_summary?.title ?? '歌单详情'),
           ),
           actions: [
+            if (!_selectionMode && _summary != null)
+              ListenableBuilder(
+                listenable: widget.appState,
+                builder: (context, _) {
+                  final saved =
+                      widget.appState.isPlaylistBookmarked(_summary!.uniqueKey);
+                  return IconButton(
+                    tooltip: saved ? '取消收藏歌单' : '收藏到链接歌单',
+                    onPressed: () async {
+                      final added = await widget.appState
+                          .toggleBookmarkPlaylist(_summary!);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(added
+                              ? '已收藏歌单，可在“链接解析”与“随身听同步”中使用'
+                              : '已取消收藏歌单'),
+                        ),
+                      );
+                    },
+                    icon: Icon(
+                      saved
+                          ? Icons.bookmark_rounded
+                          : Icons.bookmark_border_rounded,
+                      color: saved ? scheme.primary : null,
+                    ),
+                  );
+                },
+              ),
             if (_selectionMode && _tracks.isNotEmpty)
               TextButton(
                 onPressed: () {

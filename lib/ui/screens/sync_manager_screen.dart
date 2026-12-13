@@ -8,6 +8,7 @@ import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
+import '../../core/platform/music_platform.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../widgets/cached_cover_image.dart';
 
@@ -229,10 +230,12 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     final loggedAdapters = widget.appState.registry.all
         .where((a) => a.isLoggedIn && a.capabilities.supportsUserPlaylists)
         .toList();
+    final bookmarked = widget.appState.bookmarkedPlaylists;
 
     final selectedKeys = current.map((e) => e.uniqueKey).toSet();
     final mapByKey = <String, PlaylistSummary>{
       for (final p in current) p.uniqueKey: p,
+      for (final p in bookmarked) p.uniqueKey: p,
       for (final list in _playlistCache.values)
         for (final p in list) p.uniqueKey: p,
     };
@@ -242,9 +245,11 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         if (!_playlistCache.containsKey(a.id)) a.id,
     };
     final platformErrors = <String, String>{};
-    var activeFilter = loggedAdapters.length == 1
+    var activeFilter = (loggedAdapters.length == 1 && bookmarked.isEmpty)
         ? loggedAdapters.first.id
-        : 'all';
+        : (loggedAdapters.isEmpty && bookmarked.isNotEmpty
+            ? 'bookmarked'
+            : 'all');
     var started = false;
 
     return showDialog<List<PlaylistSummary>>(
@@ -280,7 +285,13 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
 
           final visibleAdapters = activeFilter == 'all'
               ? loggedAdapters
-              : loggedAdapters.where((a) => a.id == activeFilter).toList();
+              : activeFilter == 'bookmarked'
+                  ? const <MusicPlatformAdapter>[]
+                  : loggedAdapters.where((a) => a.id == activeFilter).toList();
+          final showBookmarked = bookmarked.isNotEmpty &&
+              (activeFilter == 'all' || activeFilter == 'bookmarked');
+          final showFilterBar =
+              loggedAdapters.length + (bookmarked.isNotEmpty ? 1 : 0) > 1;
 
           return AlertDialog(
             title: Row(
@@ -303,14 +314,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             content: SizedBox(
               width: 440,
               height: 400,
-              child: loggedAdapters.isEmpty
+              child: loggedAdapters.isEmpty && bookmarked.isEmpty
                   ? const Center(
-                      child: Text('请先在“设置 → 平台账号”或“发现下载”中登录至少一个音乐平台'),
+                      child: Text('请先在“设置 → 平台账号”登录平台，或在“发现下载 → 链接解析”中收藏歌单'),
                     )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (loggedAdapters.length > 1) ...[
+                        if (showFilterBar) ...[
                           SizedBox(
                             height: 40,
                             child: ListView(
@@ -318,12 +329,27 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                               children: [
                                 ChoiceChip(
                                   showCheckmark: false,
-                                  label: const Text('全部平台'),
+                                  label: const Text('全部'),
                                   selected: activeFilter == 'all',
                                   onSelected: (_) =>
                                       setModalState(() => activeFilter = 'all'),
                                 ),
                                 const SizedBox(width: 8),
+                                if (bookmarked.isNotEmpty) ...[
+                                  ChoiceChip(
+                                    showCheckmark: false,
+                                    avatar: Icon(
+                                      Icons.bookmark_rounded,
+                                      size: 16,
+                                      color: Theme.of(ctx).colorScheme.primary,
+                                    ),
+                                    label: Text('已收藏 (${bookmarked.length})'),
+                                    selected: activeFilter == 'bookmarked',
+                                    onSelected: (_) => setModalState(
+                                        () => activeFilter = 'bookmarked'),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
                                 for (final a in loggedAdapters) ...[
                                   ChoiceChip(
                                     showCheckmark: false,
@@ -355,6 +381,68 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         Expanded(
                           child: ListView(
                             children: [
+                              if (showBookmarked) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.bookmark_rounded,
+                                        size: 18,
+                                        color: Theme.of(ctx).colorScheme.primary,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Text(
+                                        '已收藏的链接歌单',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '${bookmarked.length} 个',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: Theme.of(ctx)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                for (final pl in bookmarked)
+                                  CheckboxListTile(
+                                    contentPadding:
+                                        const EdgeInsets.symmetric(horizontal: 4),
+                                    secondary: CachedCoverImage(
+                                      url: pl.coverUrl,
+                                      width: 44,
+                                      height: 44,
+                                      borderRadius: 8,
+                                      fallbackIcon: Icons.queue_music_rounded,
+                                    ),
+                                    value: selectedKeys.contains(pl.uniqueKey),
+                                    title: Text(
+                                      pl.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    subtitle: Text(
+                                      '${widget.appState.registry.byId(pl.platformId)?.shortName ?? pl.platformId} · ${pl.trackCount} 首歌曲',
+                                    ),
+                                    onChanged: (v) {
+                                      setModalState(() {
+                                        if (v == true) {
+                                          selectedKeys.add(pl.uniqueKey);
+                                        } else {
+                                          selectedKeys.remove(pl.uniqueKey);
+                                        }
+                                      });
+                                    },
+                                  ),
+                                const Divider(height: 12),
+                              ],
                               for (final a in visibleAdapters) ...[
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
