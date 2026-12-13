@@ -69,6 +69,8 @@ class NeteasePlatform extends MusicPlatformAdapter {
   PlatformCapabilities get capabilities => const PlatformCapabilities(
         supportsQrLogin: true,
         supportsCookieLogin: true,
+        supportsSmsLogin: true,
+        supportsPasswordLogin: true,
         supportsSearch: true,
         supportsUserPlaylists: true,
         supportsPlaylistLink: true,
@@ -332,6 +334,105 @@ class NeteasePlatform extends MusicPlatformAdapter {
         _cookies[k] = v;
       }
     }
+  }
+
+  Future<PlatformAccount> _finishDirectLogin(
+    Map<String, dynamic> res, {
+    required String actionLabel,
+  }) async {
+    final code = (res['code'] as num?)?.toInt() ?? -1;
+    if (code != 200) {
+      final msg =
+          (res['message'] ?? res['msg'] ?? '$actionLabel失败 ($code)').toString();
+      final verifyUrl =
+          (res['redirectUrl'] ?? res['verifyUrl'] ?? '').toString().trim();
+      if (verifyUrl.startsWith('http') || code == -460 || code == 250) {
+        throw VerificationRequiredException(
+          '网易云安全验证：$msg',
+          verifyUrl: verifyUrl.startsWith('http') ? verifyUrl : null,
+        );
+      }
+      throw PlatformException('$actionLabel失败：$msg');
+    }
+    final cookieStr = res['cookie']?.toString();
+    if (cookieStr != null && cookieStr.isNotEmpty) {
+      _importCookieString(cookieStr);
+    }
+    _guestChecked = true;
+    final acc = await refreshAccount();
+    if (acc == null) {
+      throw PlatformException('$actionLabel成功，但未获取到有效登录态');
+    }
+    return acc;
+  }
+
+  @override
+  Future<void> sendSmsCode(String phone) async {
+    final mobile = phone.trim();
+    if (!RegExp(r'^1\d{10}$').hasMatch(mobile)) {
+      throw PlatformException('请输入正确的 11 位手机号码');
+    }
+    final res = await _eapiRaw('/sms/captcha/sent', {
+      'cellphone': mobile,
+      'ctcode': '86',
+    });
+    final code = (res['code'] as num?)?.toInt() ?? -1;
+    if (code != 200) {
+      final msg = (res['message'] ?? res['msg'] ?? '发送验证码失败 ($code)').toString();
+      final verifyUrl =
+          (res['redirectUrl'] ?? res['verifyUrl'] ?? '').toString().trim();
+      if (verifyUrl.startsWith('http') || code == -460) {
+        throw VerificationRequiredException(
+          '网易云安全验证：$msg',
+          verifyUrl: verifyUrl.startsWith('http') ? verifyUrl : null,
+        );
+      }
+      throw PlatformException('发送验证码失败：$msg');
+    }
+  }
+
+  @override
+  Future<PlatformAccount> loginWithSmsCode(String phone, String code) async {
+    final mobile = phone.trim();
+    final captcha = code.trim();
+    if (mobile.isEmpty || captcha.isEmpty) {
+      throw PlatformException('手机号和验证码不能为空');
+    }
+    final res = await _eapiRaw('/login/cellphone', {
+      'phone': mobile,
+      'countrycode': '86',
+      'captcha': captcha,
+      'rememberLogin': 'true',
+    });
+    return _finishDirectLogin(res, actionLabel: '网易云验证码登录');
+  }
+
+  @override
+  Future<PlatformAccount> loginWithPassword(
+    String account,
+    String password,
+  ) async {
+    final user = account.trim();
+    if (user.isEmpty || password.isEmpty) {
+      throw PlatformException('账号和密码不能为空');
+    }
+    final pwdMd5 = NeteaseCrypto.md5Hex(password);
+    final Map<String, dynamic> res;
+    if (user.contains('@')) {
+      res = await _eapiRaw('/login', {
+        'email': user,
+        'password': pwdMd5,
+        'rememberLogin': 'true',
+      });
+    } else {
+      res = await _eapiRaw('/login/cellphone', {
+        'phone': user,
+        'countrycode': '86',
+        'password': pwdMd5,
+        'rememberLogin': 'true',
+      });
+    }
+    return _finishDirectLogin(res, actionLabel: '网易云密码登录');
   }
 
   @override

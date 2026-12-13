@@ -99,6 +99,33 @@ class WebViewLoginHelper {
     return _loginDesktop(appState: appState, adapter: adapter, config: cfg);
   }
 
+  static Future<void> openVerificationWindow(
+    BuildContext context, {
+    required String title,
+    required String url,
+  }) async {
+    if (kIsWeb) return;
+    if (Platform.isAndroid) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => _AndroidVerificationPage(title: title, url: url),
+        ),
+      );
+      return;
+    }
+    if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
+      final webview = await WebviewWindow.create(
+        configuration: CreateConfiguration(
+          windowWidth: 520,
+          windowHeight: 680,
+          title: title,
+        ),
+      );
+      webview.launch(url);
+      await webview.onClose;
+    }
+  }
+
   static Future<bool> _loginDesktop({
     required AppState appState,
     required MusicPlatformAdapter adapter,
@@ -283,6 +310,45 @@ class _AndroidWebViewLoginPageState extends State<_AndroidWebViewLoginPage> {
           TextButton(
             onPressed: () => _tryCapture(manual: true),
             child: const Text('我已登录'),
+          ),
+        ],
+      ),
+      body: WebViewWidget(controller: _controller),
+    );
+  }
+}
+
+class _AndroidVerificationPage extends StatefulWidget {
+  const _AndroidVerificationPage({required this.title, required this.url});
+
+  final String title;
+  final String url;
+
+  @override
+  State<_AndroidVerificationPage> createState() =>
+      _AndroidVerificationPageState();
+}
+
+class _AndroidVerificationPageState extends State<_AndroidVerificationPage> {
+  late final WebViewController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..loadRequest(Uri.parse(widget.url));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('完成'),
           ),
         ],
       ),

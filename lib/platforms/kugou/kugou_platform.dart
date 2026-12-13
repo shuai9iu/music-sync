@@ -82,6 +82,7 @@ class KugouPlatform extends MusicPlatformAdapter {
         supportsQrLogin: true,
         supportsCookieLogin: true,
         supportsSmsLogin: true,
+        supportsPasswordLogin: true,
         supportsSearch: true,
         supportsUserPlaylists: true,
         supportsPlaylistLink: true,
@@ -462,6 +463,29 @@ class KugouPlatform extends MusicPlatformAdapter {
     return _bytesToHex(out, upper: true);
   }
 
+  String? _extractVerifyUrl(Map<String, dynamic> res) {
+    final data = res['data'];
+    final candidates = <dynamic>[
+      res['verify_url'],
+      res['secu_url'],
+      res['url'],
+      res['redirectUrl'],
+      if (data is Map) ...[
+        data['verify_url'],
+        data['secu_url'],
+        data['url'],
+        data['redirectUrl'],
+      ],
+    ];
+    for (final c in candidates) {
+      final s = c?.toString().trim() ?? '';
+      if (s.startsWith('http://') || s.startsWith('https://')) {
+        return s;
+      }
+    }
+    return null;
+  }
+
   @override
   Future<void> sendSmsCode(String phone) async {
     final mobile = phone.trim();
@@ -473,6 +497,7 @@ class KugouPlatform extends MusicPlatformAdapter {
       baseUrl: 'http://login.user.kugou.com',
       path: '/v7/send_mobile_code',
       method: 'POST',
+      extraHeaders: {'Cookie': 'mid=$_mid'},
       data: {
         'businessid': 5,
         'mobile': mobile,
@@ -482,8 +507,101 @@ class KugouPlatform extends MusicPlatformAdapter {
     final status = (res['status'] as num?)?.toInt() ?? 0;
     if (status != 1) {
       final msg = (res['error_msg'] ?? res['data'] ?? '发送验证码失败').toString();
+      final verifyUrl = _extractVerifyUrl(res);
+      if (verifyUrl != null || msg.contains('验证')) {
+        throw VerificationRequiredException(
+          '发送验证码需要人机验证：$msg',
+          verifyUrl: verifyUrl,
+        );
+      }
       throw PlatformException('发送验证码失败：$msg');
     }
+  }
+
+  @override
+  Future<PlatformAccount> loginWithPassword(
+    String account,
+    String password,
+  ) async {
+    final user = account.trim();
+    if (user.isEmpty || password.isEmpty) {
+      throw PlatformException('账号和密码不能为空');
+    }
+    _ensureDeviceIds();
+    final dateNow = DateTime.now().millisecondsSinceEpoch;
+    final enc = _aesEncryptHex(
+      jsonEncode({'pwd': password, 'code': '', 'clienttime_ms': dateNow}),
+    );
+    final tempKey = enc.tempKey ?? '';
+    final pk = _rsaPkcs1v15EncryptUpperHex(
+      jsonEncode({'clienttime_ms': dateNow, 'key': tempKey}),
+    );
+    final res = await _request(
+      baseUrl: 'https://gateway.kugou.com',
+      path: '/v9/login_by_pwd',
+      method: 'POST',
+      extraHeaders: const {'x-router': 'login.user.kugou.com'},
+      data: {
+        'plat': 1,
+        'support_multi': 1,
+        'clienttime_ms': dateNow,
+        't1':
+            '562a6f12a6e803453647d16a08f5f0c2ff7eee692cba2ab74cc4c8ab47fc467561a7c6b586ce7dc46a63613b246737c03a1dc8f8d162d8ce1d2c71893d19f1d4b797685a4c6d3d81341cbde65e488c4829a9b4d42ef2df470eb102979fa5adcdd9b4eecfea8b909ff7599abeb49867640f10c3c70fc444effca9d15db44a9a6c907731e2bb0f22cd9b3536380169995693e5f0e2424e3378097d3813186e3fe96bbe7023808a0981b4e2b6135a76faac',
+        't2':
+            '31c4daf4cf480169ccea1cb7d4a209295865a9d2b788510301694db229b87807469ea0d41b4d4b9173c2151da7294aeebfc9738df154bbdf11a4e117bb5dff6a3af8ce5ce333e681c1f29a44038f27567d58992eb81283e080778ac77db1400fdf49b7cf7e26be2e5af4da7830cc3be4',
+        't3': 'MCwwLDAsMCwwLDAsMCwwLDA=',
+        'username': user,
+        'params': enc.cipherHex,
+        'pk': pk,
+      },
+    );
+    final status = (res['status'] as num?)?.toInt() ?? 0;
+    if (status != 1) {
+      final msg =
+          (res['error_msg'] ?? res['data'] ?? '账号密码登录失败').toString();
+      final verifyUrl = _extractVerifyUrl(res);
+      if (verifyUrl != null || msg.contains('验证')) {
+        throw VerificationRequiredException(
+          '酷狗登录需要人机验证：$msg',
+          verifyUrl: verifyUrl,
+        );
+      }
+      throw PlatformException('酷狗密码登录失败：$msg');
+    }
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final secu = data['secu_params']?.toString() ?? '';
+    if (secu.isNotEmpty && tempKey.isNotEmpty) {
+      final decrypted = _aesDecryptJson(secu, tempKey);
+      if (decrypted is Map) {
+        for (final e in decrypted.entries) {
+          if (e.value != null && e.value.toString().isNotEmpty) {
+            _cookies[e.key.toString()] = e.value.toString();
+          }
+        }
+      } else if (decrypted is String && decrypted.isNotEmpty) {
+        _cookies['token'] = decrypted;
+      }
+    }
+    if ((data['token']?.toString() ?? '').isNotEmpty) {
+      _cookies['token'] = data['token'].toString();
+    }
+    if ((data['userid']?.toString() ?? '').isNotEmpty) {
+      _cookies['userid'] = data['userid'].toString();
+    }
+    if (data['vip_type'] != null) {
+      _cookies['vip_type'] = data['vip_type'].toString();
+    }
+    if ((data['vip_token']?.toString() ?? '').isNotEmpty) {
+      _cookies['vip_token'] = data['vip_token'].toString();
+    }
+    if ((data['nickname']?.toString() ?? '').isNotEmpty) {
+      _cookies['nickname'] = data['nickname'].toString();
+    }
+    final acc = await refreshAccount();
+    if (acc == null) {
+      throw PlatformException('酷狗密码登录成功，但未获取到有效的客户端 Token');
+    }
+    return acc;
   }
 
   @override

@@ -66,6 +66,7 @@ class PlatformCapabilities {
     this.supportsQrLogin = true,
     this.supportsCookieLogin = true,
     this.supportsSmsLogin = false,
+    this.supportsPasswordLogin = false,
     this.supportsSearch = true,
     this.supportsUserPlaylists = true,
     this.supportsPlaylistLink = true,
@@ -79,6 +80,7 @@ class PlatformCapabilities {
   final bool supportsQrLogin;
   final bool supportsCookieLogin;
   final bool supportsSmsLogin;
+  final bool supportsPasswordLogin;
   final bool supportsSearch;
   final bool supportsUserPlaylists;
   final bool supportsPlaylistLink;
@@ -93,6 +95,16 @@ class PlatformException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class VerificationRequiredException extends PlatformException {
+  VerificationRequiredException(
+    super.message, {
+    this.verifyUrl,
+    super.code,
+  });
+
+  final String? verifyUrl;
 }
 
 class PlaylistPage {
@@ -150,6 +162,14 @@ abstract class MusicPlatformAdapter {
   /// Login with phone number and SMS verification code.
   Future<PlatformAccount> loginWithSmsCode(String phone, String code) async {
     throw PlatformException('当前平台不支持短信验证码登录');
+  }
+
+  /// Login with account (phone/email/username) and password.
+  Future<PlatformAccount> loginWithPassword(
+    String account,
+    String password,
+  ) async {
+    throw PlatformException('当前平台不支持账号密码登录');
   }
 
   /// Clear local credentials.

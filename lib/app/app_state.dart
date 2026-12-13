@@ -162,6 +162,17 @@ class AppState extends ChangeNotifier {
     return account;
   }
 
+  Future<PlatformAccount> loginWithPassword(
+    MusicPlatformAdapter adapter,
+    String accountName,
+    String password,
+  ) async {
+    final account = await adapter.loginWithPassword(accountName, password);
+    await persistSessions();
+    notifyListeners();
+    return account;
+  }
+
   Future<void> logoutPlatform(MusicPlatformAdapter adapter) async {
     await adapter.logout();
     await persistSessions();
