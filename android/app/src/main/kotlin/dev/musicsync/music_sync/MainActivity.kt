@@ -1,5 +1,269 @@
 package dev.musicsync.music_sync
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val CHANNEL = "dev.musicsync.music_sync/storage"
+        private const val REQ_MANAGE_STORAGE = 4101
+        private const val REQ_LEGACY_PERM = 4102
+        private const val REQ_SAF_TREE = 4103
+    }
+
+    private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingSafResult: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasStoragePermission" -> {
+                        result.success(hasStoragePermission())
+                    }
+                    "requestStoragePermission" -> {
+                        requestStoragePermission(result)
+                    }
+                    "pickSafDirectory" -> {
+                        pendingSafResult?.error("cancelled", "Replaced by new request", null)
+                        pendingSafResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                            )
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_SAF_TREE)
+                    }
+                    "safStat" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val info = findChildDocument(Uri.parse(tree), name)
+                                runOnUiThread {
+                                    if (info != null) {
+                                        result.success(mapOf("exists" to true, "size" to info.second))
+                                    } else {
+                                        result.success(mapOf("exists" to false, "size" to 0L))
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("saf_stat_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "safReadText" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val info = findChildDocument(Uri.parse(tree), name)
+                                if (info == null) {
+                                    runOnUiThread { result.success(null) }
+                                    return@Thread
+                                }
+                                val text = contentResolver.openInputStream(info.first)?.use {
+                                    it.bufferedReader(Charsets.UTF_8).readText()
+                                }
+                                runOnUiThread { result.success(text) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("saf_read_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "safWriteFile" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        val localPath = call.argument<String>("localPath") ?: ""
+                        val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
+                        Thread {
+                            try {
+                                val treeUri = Uri.parse(tree)
+                                val parentId = DocumentsContract.getTreeDocumentId(treeUri)
+                                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                                val existing = findChildDocument(treeUri, name)
+                                val targetUri = if (existing != null) {
+                                    existing.first
+                                } else {
+                                    DocumentsContract.createDocument(contentResolver, parentUri, mimeType, name)
+                                        ?: throw IllegalStateException("Failed to create SAF document: $name")
+                                }
+                                contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                                    FileInputStream(File(localPath)).use { input ->
+                                        input.copyTo(out)
+                                    }
+                                    out.flush()
+                                } ?: throw IllegalStateException("Failed to open SAF output stream")
+                                runOnUiThread { result.success(true) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("saf_write_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "safDelete" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val existing = findChildDocument(Uri.parse(tree), name)
+                                val ok = if (existing != null) {
+                                    DocumentsContract.deleteDocument(contentResolver, existing.first)
+                                } else {
+                                    false
+                                }
+                                runOnUiThread { result.success(ok) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("saf_del_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "safDisplayName" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        Thread {
+                            try {
+                                val treeUri = Uri.parse(tree)
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                                    treeUri,
+                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                )
+                                var name: String? = null
+                                contentResolver.query(
+                                    docUri,
+                                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                                    null,
+                                    null,
+                                    null
+                                )?.use { c ->
+                                    if (c.moveToFirst()) name = c.getString(0)
+                                }
+                                runOnUiThread { result.success(name) }
+                            } catch (_: Exception) {
+                                runOnUiThread { result.success(null) }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun hasStoragePermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestStoragePermission(result: MethodChannel.Result) {
+        if (hasStoragePermission()) {
+            result.success(true)
+            return
+        }
+        pendingPermResult?.success(false)
+        pendingPermResult = result
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_MANAGE_STORAGE)
+            } catch (_: Exception) {
+                val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_MANAGE_STORAGE)
+            }
+        } else {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ),
+                REQ_LEGACY_PERM
+            )
+        }
+    }
+
+    private fun findChildDocument(treeUri: Uri, displayName: String): Pair<Uri, Long>? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val docId = cursor.getString(0)
+                val name = cursor.getString(1)
+                val size = if (cursor.isNull(2)) 0L else cursor.getLong(2)
+                if (name == displayName) {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    return Pair(docUri, size)
+                }
+            }
+        }
+        return null
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_LEGACY_PERM) {
+            pendingPermResult?.success(hasStoragePermission())
+            pendingPermResult = null
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MANAGE_STORAGE) {
+            pendingPermResult?.success(hasStoragePermission())
+            pendingPermResult = null
+        } else if (requestCode == REQ_SAF_TREE) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri != null) {
+                try {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    contentResolver.takePersistableUriPermission(uri, flags)
+                } catch (_: Exception) {
+                }
+                pendingSafResult?.success(uri.toString())
+            } else {
+                pendingSafResult?.success(null)
+            }
+            pendingSafResult = null
+        }
+    }
+}

@@ -7,6 +7,7 @@ import 'package:music_sync/app/app_state.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
+import 'package:music_sync/core/utils/audio_integrity.dart';
 import 'package:music_sync/main.dart';
 import 'package:music_sync/platforms/netease/netease_crypto.dart';
 import 'package:music_sync/platforms/soda/soda_decryptor.dart';
@@ -80,5 +81,29 @@ void main() {
     expect(find.text('网易云音乐'), findsOneWidget);
     expect(find.text('酷狗音乐'), findsOneWidget);
     expect(find.text('汽水音乐'), findsOneWidget);
+  });
+
+  test('AudioIntegrity detects corrupted HTML and validates FLAC/MP3 headers',
+      () async {
+    final tempDir = Directory.systemTemp.createTempSync('audio_integrity_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    final htmlFake = File('${tempDir.path}/bad.mp3')
+      ..writeAsStringSync('<html><body>403 Forbidden</body></html>' * 200);
+    expect(await AudioIntegrity.isValidAudioFile(htmlFake), isFalse);
+
+    final tiny = File('${tempDir.path}/tiny.flac')
+      ..writeAsBytesSync([0x66, 0x4C, 0x61, 0x43, 0x00, 0x01]);
+    expect(await AudioIntegrity.isValidAudioFile(tiny), isFalse);
+
+    final validFlac = File('${tempDir.path}/good.flac')
+      ..writeAsBytesSync([0x66, 0x4C, 0x61, 0x43, ...List.filled(5000, 1)]);
+    expect(await AudioIntegrity.isValidAudioFile(validFlac), isTrue);
+
+    final validMp3 = File('${tempDir.path}/good.mp3')
+      ..writeAsBytesSync([0x49, 0x44, 0x33, ...List.filled(5000, 0)]);
+    expect(await AudioIntegrity.isValidAudioFile(validMp3), isTrue);
   });
 }

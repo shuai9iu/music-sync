@@ -1,0 +1,116 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// Cross-platform storage & Android SAF / All-Files permission helper.
+class PlatformStorageService {
+  static const MethodChannel _channel =
+      MethodChannel('dev.musicsync.music_sync/storage');
+
+  static bool isSafUri(String path) =>
+      path.trim().startsWith('content://');
+
+  static Future<bool> hasStoragePermission() async {
+    if (kIsWeb || !Platform.isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>('hasStoragePermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> requestStoragePermission() async {
+    if (kIsWeb || !Platform.isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>('requestStoragePermission') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String?> pickSafDirectory() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<String>('pickSafDirectory');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> safDisplayName(String treeUri) async {
+    if (kIsWeb || !Platform.isAndroid || !isSafUri(treeUri)) return null;
+    try {
+      return await _channel.invokeMethod<String>(
+        'safDisplayName',
+        {'treeUri': treeUri},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<({bool exists, int size})> safStat(
+    String treeUri,
+    String fileName,
+  ) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'safStat',
+        {'treeUri': treeUri, 'fileName': fileName},
+      );
+      return (
+        exists: res?['exists'] == true,
+        size: (res?['size'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      return (exists: false, size: 0);
+    }
+  }
+
+  static Future<String?> safReadText(String treeUri, String fileName) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'safReadText',
+        {'treeUri': treeUri, 'fileName': fileName},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> safWriteFile({
+    required String treeUri,
+    required String fileName,
+    required String localPath,
+    String mimeType = 'application/octet-stream',
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'safWriteFile',
+            {
+              'treeUri': treeUri,
+              'fileName': fileName,
+              'localPath': localPath,
+              'mimeType': mimeType,
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> safDelete(String treeUri, String fileName) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'safDelete',
+            {'treeUri': treeUri, 'fileName': fileName},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+}

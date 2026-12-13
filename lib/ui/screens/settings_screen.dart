@@ -1,9 +1,13 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/platform/music_platform.dart';
+import '../../core/services/platform_storage_service.dart';
 import '../widgets/qr_login_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -190,6 +194,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
+        if (!kIsWeb && Platform.isAndroid) ...[
+          Text('Android 存储权限', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Card(
+            child: FutureBuilder<bool>(
+              future: PlatformStorageService.hasStoragePermission(),
+              builder: (context, snap) {
+                final granted = snap.data ?? false;
+                return ListTile(
+                  leading: Icon(
+                    granted
+                        ? Icons.verified_user_rounded
+                        : Icons.folder_off_rounded,
+                    color: granted ? scheme.primary : scheme.error,
+                  ),
+                  title: const Text('所有文件访问权限'),
+                  subtitle: Text(
+                    granted
+                        ? '已授权，可直接读写手机本地目录'
+                        : '未授权，下载到公共目录或同步本地文件夹前请先授权',
+                  ),
+                  trailing: FilledButton.tonal(
+                    onPressed: () async {
+                      await PlatformStorageService.requestStoragePermission();
+                      if (mounted) setState(() {});
+                    },
+                    child: Text(granted ? '已授权' : '去授权'),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
         Text('目录与存储', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
         Card(

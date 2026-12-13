@@ -10,6 +10,7 @@ import '../models/audio_quality.dart';
 import '../models/download_task.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
+import '../utils/audio_integrity.dart';
 import 'metadata_tagger.dart';
 
 class DownloadManager extends ChangeNotifier {
@@ -165,51 +166,40 @@ class DownloadManager extends ChangeNotifier {
         stream.extension,
       );
       final destPath = p.join(dir.path, filename);
-      if (await File(destPath).exists()) {
-        task.status = DownloadStatus.skipped;
-        task.outputPath = destPath;
-        task.errorMessage = '文件已存在，已跳过';
-        notifyListeners();
-        return;
+      final destFile = File(destPath);
+      if (await destFile.exists()) {
+        if (await AudioIntegrity.isValidAudioFile(destFile)) {
+          task.status = DownloadStatus.skipped;
+          task.outputPath = destPath;
+          task.errorMessage = '文件已存在且完整，已跳过';
+          notifyListeners();
+          return;
+        } else {
+          // Corrupted or truncated file: remove and re-download.
+          await destFile.delete();
+        }
       }
 
       final partPath = '$destPath.part';
       final partFile = File(partPath);
-      if (await partFile.exists()) {
-        await partFile.delete();
-      }
+      final existingBytes = await partFile.exists() ? await partFile.length() : 0;
 
       task.status = DownloadStatus.downloading;
+      task.receivedBytes = existingBytes;
       notifyListeners();
 
-      var lastTick = DateTime.now();
-      var lastBytes = 0;
-
-      await _dio.download(
-        stream.url,
-        partPath,
+      await _downloadWithResume(
+        url: stream.url,
+        headers: stream.headers,
+        partFile: partFile,
+        existingBytes: existingBytes,
+        expectedSize: stream.expectedSize,
         cancelToken: cancelToken,
-        options: Options(
-          headers: stream.headers,
-          responseType: ResponseType.stream,
-        ),
-        onReceiveProgress: (received, total) {
-          task.receivedBytes = received;
-          task.totalBytes = total > 0 ? total : (stream.expectedSize ?? 0);
-          final now = DateTime.now();
-          final elapsedMs = now.difference(lastTick).inMilliseconds;
-          if (elapsedMs >= 350) {
-            final delta = received - lastBytes;
-            task.speedBytesPerSec = delta * 1000 / elapsedMs;
-            lastTick = now;
-            lastBytes = received;
-            notifyListeners();
-          }
-        },
+        task: task,
       );
 
       if (cancelToken.isCancelled) return;
-      await File(partPath).rename(destPath);
+      await partFile.rename(destPath);
 
       task.status = DownloadStatus.processing;
       task.speedBytesPerSec = 0;
@@ -220,6 +210,13 @@ class DownloadManager extends ChangeNotifier {
         task.track,
         stream,
       );
+
+      if (!await AudioIntegrity.isValidAudioFile(File(finalPath))) {
+        try {
+          await File(finalPath).delete();
+        } catch (_) {}
+        throw StateError('下载文件损坏或格式无效，已自动清理');
+      }
 
       final lyrics = await adapter.fetchLyrics(task.track).catchError((_) => null);
       await MetadataTagger.embedMetadata(
@@ -250,6 +247,91 @@ class DownloadManager extends ChangeNotifier {
       _cancelTokens.remove(task.id);
       _activeWorkers--;
       _pumpQueue();
+    }
+  }
+
+  Future<void> _downloadWithResume({
+    required String url,
+    required Map<String, String>? headers,
+    required File partFile,
+    required int existingBytes,
+    required int? expectedSize,
+    required CancelToken cancelToken,
+    required DownloadTask task,
+  }) async {
+    var offset = existingBytes;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final reqHeaders = <String, dynamic>{...?headers};
+      if (offset > 0) {
+        reqHeaders['Range'] = 'bytes=$offset-';
+      }
+
+      final response = await _dio.get<ResponseBody>(
+        url,
+        cancelToken: cancelToken,
+        options: Options(
+          headers: reqHeaders,
+          responseType: ResponseType.stream,
+          validateStatus: (s) =>
+              s != null && (s == 200 || s == 206 || s == 416),
+        ),
+      );
+
+      final status = response.statusCode ?? 200;
+      if (status == 416) {
+        // Range invalid or file already complete: restart cleanly from 0.
+        if (await partFile.exists()) await partFile.delete();
+        offset = 0;
+        continue;
+      }
+
+      final isAppend = status == 206 && offset > 0;
+      final baseOffset = isAppend ? offset : 0;
+      if (!isAppend && await partFile.exists()) {
+        await partFile.delete();
+      }
+
+      final contentLen =
+          int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
+      task.totalBytes = contentLen > 0
+          ? baseOffset + contentLen
+          : (expectedSize ?? 0);
+
+      final sink = partFile.openSync(
+        mode: isAppend ? FileMode.append : FileMode.write,
+      );
+      var received = baseOffset;
+      var lastTick = DateTime.now();
+      var lastBytes = received;
+
+      try {
+        await for (final chunk in response.data!.stream) {
+          if (cancelToken.isCancelled) break;
+          sink.writeFromSync(chunk);
+          received += chunk.length;
+          task.receivedBytes = received;
+          final now = DateTime.now();
+          final elapsedMs = now.difference(lastTick).inMilliseconds;
+          if (elapsedMs >= 350) {
+            final delta = received - lastBytes;
+            task.speedBytesPerSec = delta * 1000 / elapsedMs;
+            lastTick = now;
+            lastBytes = received;
+            notifyListeners();
+          }
+        }
+        sink.flushSync();
+      } finally {
+        sink.closeSync();
+      }
+
+      if (cancelToken.isCancelled) return;
+
+      final finalLen = await partFile.length();
+      if (contentLen > 0 && finalLen < baseOffset + contentLen) {
+        throw StateError('下载未完成（$finalLen / ${baseOffset + contentLen} 字节），可点击重试继续断点续传');
+      }
+      return;
     }
   }
 }

@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
+import '../../core/services/platform_storage_service.dart';
 
 class SyncManagerScreen extends StatefulWidget {
   const SyncManagerScreen({super.key, required this.appState});
@@ -78,6 +82,29 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             icon: const Icon(Icons.folder_open_rounded),
                             tooltip: '浏览文件夹',
                           ),
+                          if (!kIsWeb && Platform.isAndroid) ...[
+                            const SizedBox(width: 6),
+                            IconButton.filledTonal(
+                              onPressed: () async {
+                                final uri =
+                                    await PlatformStorageService.pickSafDirectory();
+                                if (uri != null && uri.isNotEmpty) {
+                                  final display =
+                                      await PlatformStorageService.safDisplayName(uri);
+                                  setModalState(() {
+                                    pathCtrl.text = uri;
+                                    if (nameCtrl.text.trim().isEmpty &&
+                                        display != null &&
+                                        display.isNotEmpty) {
+                                      nameCtrl.text = display;
+                                    }
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.sd_card_rounded),
+                              tooltip: 'SAF 授权外接存储 / 内存卡 / MP3',
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 12),

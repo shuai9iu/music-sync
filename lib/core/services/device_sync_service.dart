@@ -7,8 +7,10 @@ import '../models/audio_quality.dart';
 import '../models/sync_target.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
+import '../utils/audio_integrity.dart';
 import '../utils/file_utils.dart';
 import 'download_manager.dart';
+import 'platform_storage_service.dart';
 
 class SyncPlan {
   const SyncPlan({
@@ -75,6 +77,18 @@ class DeviceSyncService {
   }
 
   Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async {
+    if (PlatformStorageService.isSafUri(folderPath)) {
+      final raw = await PlatformStorageService.safReadText(
+        folderPath,
+        folderManifestName,
+      );
+      if (raw == null || raw.isEmpty) return {};
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } catch (_) {}
+      return {};
+    }
     final file = File(p.join(folderPath, folderManifestName));
     if (!await file.exists()) return {};
     try {
@@ -96,9 +110,12 @@ class DeviceSyncService {
     required String repoRoot,
     required SyncTarget target,
   }) async {
-    final targetDir = Directory(target.targetPath);
-    if (!await targetDir.exists() && !await targetDir.parent.exists()) {
-      throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
+    final isSaf = PlatformStorageService.isSafUri(target.targetPath);
+    if (!isSaf) {
+      final targetDir = Directory(target.targetPath);
+      if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+        throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
+      }
     }
     if (target.boundPlaylists.isEmpty) {
       throw StateError('该文件夹尚未绑定云端歌单，请先在规则中绑定歌单。');
@@ -125,12 +142,23 @@ class DeviceSyncService {
       final expectedName = record?['filename'] as String?;
       if (expectedName != null &&
           expectedName.isNotEmpty &&
-          record?['format'] == target.format.id &&
-          await File(p.join(target.targetPath, expectedName)).exists()) {
-        alreadySynced++;
-      } else {
-        needTransfer.add(track);
+          record?['format'] == target.format.id) {
+        if (isSaf) {
+          final st =
+              await PlatformStorageService.safStat(target.targetPath, expectedName);
+          if (st.exists && st.size >= AudioIntegrity.minValidBytes) {
+            alreadySynced++;
+            continue;
+          }
+        } else {
+          final destFile = File(p.join(target.targetPath, expectedName));
+          if (await AudioIntegrity.isValidAudioFile(destFile)) {
+            alreadySynced++;
+            continue;
+          }
+        }
       }
+      needTransfer.add(track);
     }
 
     final orphaned = <({String key, String filename})>[];
@@ -236,11 +264,19 @@ class DeviceSyncService {
     void Function(SyncProgress progress)? onProgress,
   }) async {
     final target = plan.target;
-    final targetDir = Directory(target.targetPath);
-    if (!await targetDir.exists() && !await targetDir.parent.exists()) {
-      throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
+    final isSaf = PlatformStorageService.isSafUri(target.targetPath);
+    if (!isSaf) {
+      if (Platform.isAndroid &&
+          !target.targetPath.contains('/Android/data/') &&
+          !await PlatformStorageService.hasStoragePermission()) {
+        throw StateError('缺少 Android 存储写入权限，请在「设置 → 存储权限」中授权，或使用 SAF 选择外接目录');
+      }
+      final targetDir = Directory(target.targetPath);
+      if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+        throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
+      }
+      await targetDir.create(recursive: true);
     }
-    await targetDir.create(recursive: true);
 
     final manifest = await _readFolderManifest(target.targetPath);
     final tracksState = _extractTracksState(manifest);
@@ -248,9 +284,16 @@ class DeviceSyncService {
     // 1. Delete orphaned files if enabled
     if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
       for (final orphan in plan.orphanedTracks) {
-        final f = File(p.join(target.targetPath, orphan.filename));
-        if (await f.exists()) {
-          await f.delete();
+        if (isSaf) {
+          await PlatformStorageService.safDelete(
+            target.targetPath,
+            orphan.filename,
+          );
+        } else {
+          final f = File(p.join(target.targetPath, orphan.filename));
+          if (await f.exists()) {
+            await f.delete();
+          }
         }
         tracksState.remove(orphan.key);
       }
@@ -383,23 +426,36 @@ class DeviceSyncService {
               );
 
               final ext = p.extension(artifact.path).toLowerCase();
+              final finalExt = ext.isEmpty ? '.mp3' : ext;
               final destName = _pickCleanFilename(
                 track: track,
-                ext: ext.isEmpty ? '.mp3' : ext,
+                ext: finalExt,
                 tracksState: tracksState,
               );
-              final destFile = File(p.join(target.targetPath, destName));
 
-              final tmpDest = File('${destFile.path}.sync.tmp');
-              await artifact.copy(tmpDest.path);
-              await tmpDest.rename(destFile.path);
+              if (isSaf) {
+                final ok = await PlatformStorageService.safWriteFile(
+                  treeUri: target.targetPath,
+                  fileName: destName,
+                  localPath: artifact.path,
+                  mimeType: AudioIntegrity.mimeTypeForExtension(finalExt),
+                );
+                if (!ok) {
+                  throw StateError('SAF 写入失败：$destName');
+                }
+              } else {
+                final destFile = File(p.join(target.targetPath, destName));
+                final tmpDest = File('${destFile.path}.sync.tmp');
+                await artifact.copy(tmpDest.path);
+                await tmpDest.rename(destFile.path);
+              }
 
               tracksState[track.uniqueKey] = {
                 'filename': destName,
                 'title': track.title,
                 'artist': track.artistDisplay,
                 'format': target.format.id,
-                'size': await destFile.length(),
+                'size': await artifact.length(),
                 'synced_at': DateTime.now().toIso8601String(),
               };
               copied++;
@@ -418,7 +474,6 @@ class DeviceSyncService {
     }
 
     // Write per-folder manifest (.music-sync.json)
-    final stateFile = File(p.join(target.targetPath, folderManifestName));
     final newManifest = <String, dynamic>{
       'version': 2,
       'updated_at': DateTime.now().toIso8601String(),
@@ -426,12 +481,29 @@ class DeviceSyncService {
       'playlists': target.boundPlaylists.map((p) => p.toJson()).toList(),
       'tracks': tracksState,
     };
-    final tmpState = File('${stateFile.path}.tmp');
-    await tmpState.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(newManifest),
-      flush: true,
-    );
-    await tmpState.rename(stateFile.path);
+    final manifestJson = const JsonEncoder.withIndent('  ').convert(newManifest);
+    if (isSaf) {
+      final tmpDir = await Directory.systemTemp.createTemp('music_sync_mf_');
+      try {
+        final tmpMf = File(p.join(tmpDir.path, folderManifestName));
+        await tmpMf.writeAsString(manifestJson, flush: true);
+        await PlatformStorageService.safWriteFile(
+          treeUri: target.targetPath,
+          fileName: folderManifestName,
+          localPath: tmpMf.path,
+          mimeType: 'application/json',
+        );
+      } finally {
+        try {
+          await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    } else {
+      final stateFile = File(p.join(target.targetPath, folderManifestName));
+      final tmpState = File('${stateFile.path}.tmp');
+      await tmpState.writeAsString(manifestJson, flush: true);
+      await tmpState.rename(stateFile.path);
+    }
 
     final finalProgress = SyncProgress(
       stage: '同步完成',

@@ -1,0 +1,108 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+class AudioIntegrity {
+  static const int minValidBytes = 4096;
+
+  static String mimeTypeForExtension(String ext) {
+    switch (ext.toLowerCase()) {
+      case '.mp3':
+        return 'audio/mpeg';
+      case '.flac':
+        return 'audio/flac';
+      case '.m4a':
+      case '.mp4':
+        return 'audio/mp4';
+      case '.aac':
+        return 'audio/aac';
+      case '.ogg':
+      case '.opus':
+        return 'audio/ogg';
+      case '.wav':
+        return 'audio/wav';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
+  /// Validates that an audio file exists, is non-trivial in size, is not an
+  /// HTML/JSON error page, and matches expected container magic bytes.
+  static Future<bool> isValidAudioFile(
+    File file, {
+    int? expectedMinSize,
+  }) async {
+    try {
+      if (!await file.exists()) return false;
+      final len = await file.length();
+      if (len < minValidBytes) return false;
+      if (expectedMinSize != null &&
+          expectedMinSize > minValidBytes &&
+          len < (expectedMinSize * 0.95).floor()) {
+        return false;
+      }
+
+      final raf = await file.open();
+      final header = await raf.read(4096);
+      await raf.close();
+      if (header.length < 16) return false;
+
+      // Reject HTML/JSON/XML error payloads masquerading as audio.
+      final headText =
+          utf8.decode(header.take(128).toList(), allowMalformed: true)
+              .trimLeft()
+              .toLowerCase();
+      if (headText.startsWith('<!doctype') ||
+          headText.startsWith('<html') ||
+          headText.startsWith('<?xml') ||
+          (headText.startsWith('{') && headText.contains('"'))) {
+        return false;
+      }
+
+      final ext = p.extension(file.path).toLowerCase();
+      switch (ext) {
+        case '.flac':
+          return header[0] == 0x66 &&
+              header[1] == 0x4C &&
+              header[2] == 0x61 &&
+              header[3] == 0x43; // fLaC
+        case '.ogg':
+        case '.opus':
+          return header[0] == 0x4F &&
+              header[1] == 0x67 &&
+              header[2] == 0x67 &&
+              header[3] == 0x53; // OggS
+        case '.wav':
+          return header[0] == 0x52 &&
+              header[1] == 0x49 &&
+              header[2] == 0x46 &&
+              header[3] == 0x46 &&
+              header[8] == 0x57 &&
+              header[9] == 0x41 &&
+              header[10] == 0x56 &&
+              header[11] == 0x45; // RIFF....WAVE
+        case '.m4a':
+        case '.mp4':
+          return header[4] == 0x66 &&
+              header[5] == 0x74 &&
+              header[6] == 0x79 &&
+              header[7] == 0x70; // ftyp
+        case '.mp3':
+          if (header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33) {
+            return true; // ID3
+          }
+          for (var i = 0; i + 1 < header.length; i++) {
+            if (header[i] == 0xFF && (header[i + 1] & 0xE0) == 0xE0) {
+              return true; // MPEG frame sync
+            }
+          }
+          return false;
+        default:
+          return true;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+}
