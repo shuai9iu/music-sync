@@ -1147,38 +1147,171 @@ class KugouPlatform extends MusicPlatformAdapter {
       }
       if (candidates.isEmpty) return null;
 
-      final first = candidates.first;
-      if (first is! Map<String, dynamic>) return null;
-      final id = first['id']?.toString() ?? '';
-      final accesskey = first['accesskey']?.toString() ?? '';
-      if (id.isEmpty || accesskey.isEmpty) return null;
+      Future<({String lrc, bool hasTranslation})?> downloadCandidate(
+        Map<String, dynamic> cand,
+      ) async {
+        final id = cand['id']?.toString() ?? '';
+        final accesskey = cand['accesskey']?.toString() ?? '';
+        if (id.isEmpty || accesskey.isEmpty) return null;
 
-      final dlResp = await _dio.get<dynamic>(
-        'https://lyrics.kugou.com/download',
-        queryParameters: {
-          'ver': 1,
-          'client': 'pc',
-          'id': id,
-          'accesskey': accesskey,
-          'fmt': 'lrc',
-          'charset': 'utf8',
-        },
-      );
-      final dlData = dlResp.data is String
-          ? jsonDecode(dlResp.data as String)
-          : dlResp.data;
-      if (dlData is! Map<String, dynamic>) return null;
-      final encoded = dlData['content']?.toString() ?? '';
-      if (encoded.isEmpty) return null;
+        final krcResp = await _dio.get<dynamic>(
+          'https://lyrics.kugou.com/download',
+          queryParameters: {
+            'ver': 1,
+            'client': 'pc',
+            'id': id,
+            'accesskey': accesskey,
+            'fmt': 'krc',
+            'charset': 'utf8',
+          },
+        );
+        final krcData = krcResp.data is String
+            ? jsonDecode(krcResp.data as String)
+            : krcResp.data;
+        if (krcData is Map<String, dynamic>) {
+          final encoded = krcData['content']?.toString() ?? '';
+          if (encoded.isNotEmpty) {
+            final decodedKrc = decodeKrcBytes(base64Decode(encoded));
+            if (decodedKrc != null && decodedKrc.trim().isNotEmpty) {
+              return parseKrcToLrc(decodedKrc);
+            }
+          }
+        }
 
-      var decoded = utf8.decode(base64Decode(encoded), allowMalformed: true);
-      if (decoded.startsWith('\uFEFF')) {
-        decoded = decoded.substring(1);
+        // Fallback to plain LRC if KRC fails
+        final dlResp = await _dio.get<dynamic>(
+          'https://lyrics.kugou.com/download',
+          queryParameters: {
+            'ver': 1,
+            'client': 'pc',
+            'id': id,
+            'accesskey': accesskey,
+            'fmt': 'lrc',
+            'charset': 'utf8',
+          },
+        );
+        final dlData = dlResp.data is String
+            ? jsonDecode(dlResp.data as String)
+            : dlResp.data;
+        if (dlData is! Map<String, dynamic>) return null;
+        final encoded = dlData['content']?.toString() ?? '';
+        if (encoded.isEmpty) return null;
+
+        var decoded = utf8.decode(base64Decode(encoded), allowMalformed: true);
+        if (decoded.startsWith('\uFEFF')) {
+          decoded = decoded.substring(1);
+        }
+        final trimmed = decoded.trim();
+        if (trimmed.isEmpty) return null;
+        return (lrc: trimmed, hasTranslation: false);
       }
-      final trimmed = decoded.trim();
-      return trimmed.isEmpty ? null : trimmed;
+
+      String? fallbackLrc;
+      for (final cand in candidates.take(3)) {
+        if (cand is! Map<String, dynamic>) continue;
+        final parsed = await downloadCandidate(cand);
+        if (parsed == null) continue;
+        if (parsed.hasTranslation) return parsed.lrc;
+        fallbackLrc ??= parsed.lrc;
+      }
+      return fallbackLrc;
     } catch (_) {
       return null;
     }
+  }
+
+  static const List<int> _krcKey = [
+    64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105,
+  ];
+
+  static String? decodeKrcBytes(Uint8List raw) {
+    if (raw.length <= 4) return null;
+    // Check 'krc1' header
+    if (raw[0] != 0x6B || raw[1] != 0x72 || raw[2] != 0x63 || raw[3] != 0x31) {
+      var text = utf8.decode(raw, allowMalformed: true);
+      if (text.startsWith('\uFEFF')) text = text.substring(1);
+      return text;
+    }
+    final xored = Uint8List(raw.length - 4);
+    for (var i = 0; i < xored.length; i++) {
+      xored[i] = raw[i + 4] ^ _krcKey[i % _krcKey.length];
+    }
+    final decompressed = zlib.decode(xored);
+    var text = utf8.decode(decompressed, allowMalformed: true);
+    if (text.startsWith('\uFEFF')) text = text.substring(1);
+    return text;
+  }
+
+  static ({String lrc, bool hasTranslation}) parseKrcToLrc(String krcText) {
+    List<String>? translations;
+    final timedLines = <({String ts, String text})>[];
+    final lineReg = RegExp(r'^\[(\d+),(\d+)\](.*)$');
+    final wordTagReg = RegExp(r'<[^>]*>');
+
+    for (final rawLine in krcText.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('[language:') && line.endsWith(']')) {
+        try {
+          final b64 = line.substring('[language:'.length, line.length - 1);
+          final langJson = jsonDecode(
+            utf8.decode(base64Decode(b64), allowMalformed: true),
+          );
+          if (langJson is Map<String, dynamic>) {
+            final content = langJson['content'] as List<dynamic>? ?? const [];
+            for (final item in content) {
+              if (item is Map && item['type'] == 1) {
+                final lc = item['lyricContent'] as List<dynamic>? ?? const [];
+                translations = lc.map((entry) {
+                  if (entry is List) {
+                    return entry.map((e) => e?.toString() ?? '').join('').trim();
+                  }
+                  return entry?.toString().trim() ?? '';
+                }).toList();
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+        continue;
+      }
+
+      final m = lineReg.firstMatch(line);
+      if (m == null) continue;
+      final startMs = int.tryParse(m.group(1) ?? '') ?? 0;
+      final text = (m.group(3) ?? '').replaceAll(wordTagReg, '').trim();
+      final mm = (startMs ~/ 60000).toString().padLeft(2, '0');
+      final ss = ((startMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+      final cc = ((startMs % 1000) ~/ 10).toString().padLeft(2, '0');
+      timedLines.add((ts: '[$mm:$ss.$cc]', text: text));
+    }
+
+    final origBuf = StringBuffer();
+    final transBuf = StringBuffer();
+    var hasTranslation = false;
+
+    for (var i = 0; i < timedLines.length; i++) {
+      final item = timedLines[i];
+      if (item.text.isNotEmpty) {
+        origBuf.writeln('${item.ts}${item.text}');
+      }
+      if (translations != null && i < translations.length) {
+        final tr = translations[i];
+        if (tr.isNotEmpty && item.text.isNotEmpty) {
+          hasTranslation = true;
+          transBuf.writeln('${item.ts}$tr');
+        }
+      }
+    }
+
+    final orig = origBuf.toString().trim();
+    final trans = transBuf.toString().trim();
+    if (orig.isEmpty) {
+      return (lrc: krcText.trim(), hasTranslation: false);
+    }
+    return (
+      lrc: trans.isNotEmpty ? '$orig\n$trans' : orig,
+      hasTranslation: hasTranslation,
+    );
   }
 }

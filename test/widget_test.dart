@@ -9,6 +9,7 @@ import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
 import 'package:music_sync/core/utils/audio_integrity.dart';
 import 'package:music_sync/main.dart';
+import 'package:music_sync/platforms/kugou/kugou_platform.dart';
 import 'package:music_sync/platforms/netease/netease_crypto.dart';
 import 'package:music_sync/platforms/soda/soda_decryptor.dart';
 
@@ -105,5 +106,39 @@ void main() {
     final validMp3 = File('${tempDir.path}/good.mp3')
       ..writeAsBytesSync([0x49, 0x44, 0x33, ...List.filled(5000, 0)]);
     expect(await AudioIntegrity.isValidAudioFile(validMp3), isTrue);
+  });
+
+  test('KugouPlatform decodeKrcBytes and parseKrcToLrc extract translations', () {
+    final langPayload = base64Encode(utf8.encode(jsonEncode({
+      'content': [
+        {
+          'type': 1,
+          'lyricContent': [
+            ['你好世界'],
+            ['再见'],
+          ],
+        }
+      ],
+    })));
+    final krcText = '[ti:Test]\n[language:$langPayload]\n'
+        '[1000,2000]<0,500,0>Hello <500,500,0>world\n'
+        '[3500,1500]<0,500,0>Goodbye\n';
+
+    const key = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+    final compressed = zlib.encode(utf8.encode(krcText));
+    final encoded = Uint8List(4 + compressed.length);
+    encoded.setRange(0, 4, utf8.encode('krc1'));
+    for (var i = 0; i < compressed.length; i++) {
+      encoded[4 + i] = compressed[i] ^ key[i % key.length];
+    }
+
+    final decoded = KugouPlatform.decodeKrcBytes(encoded);
+    expect(decoded, isNotNull);
+    final parsed = KugouPlatform.parseKrcToLrc(decoded!);
+    expect(parsed.hasTranslation, isTrue);
+    expect(parsed.lrc, contains('[00:01.00]Hello world'));
+    expect(parsed.lrc, contains('[00:01.00]你好世界'));
+    expect(parsed.lrc, contains('[00:03.50]Goodbye'));
+    expect(parsed.lrc, contains('[00:03.50]再见'));
   });
 }

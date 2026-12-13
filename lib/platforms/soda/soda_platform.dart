@@ -1238,12 +1238,12 @@ class SodaPlatform extends MusicPlatformAdapter {
     if (raw.trim().isNotEmpty) {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic> && decoded['track_player'] != null) {
-        final rawLyric = (decoded['lyric'] as Map?)?['content']?.toString() ?? '';
-        if (rawLyric.trim().isNotEmpty) {
+        final formattedLyric = _formatSodaLyricMap(decoded['lyric'] as Map?);
+        if (formattedLyric != null && formattedLyric.isNotEmpty) {
           if (_lyricCache.length >= 200) {
             _lyricCache.remove(_lyricCache.keys.first);
           }
-          _lyricCache[trackId] = _parseSodaLyric(rawLyric);
+          _lyricCache[trackId] = formattedLyric;
         }
         return decoded;
       }
@@ -1299,7 +1299,12 @@ class SodaPlatform extends MusicPlatformAdapter {
         final seoTrack = seoData['seo_track'] as Map<String, dynamic>?;
         final trackPlayer = seoData['track_player'] ?? seoTrack?['track_player'];
         if (trackPlayer != null) {
-          return {'track_player': trackPlayer, 'track': seoTrack?['track']};
+          return {
+            'track_player': trackPlayer,
+            'track': seoTrack?['track'],
+            if ((seoData['lyric'] ?? seoTrack?['lyric']) != null)
+              'lyric': seoData['lyric'] ?? seoTrack?['lyric'],
+          };
         }
       }
     } catch (_) {}
@@ -1515,21 +1520,11 @@ class SodaPlatform extends MusicPlatformAdapter {
             ? jsonDecode(seoResp.data as String) as Map<String, dynamic>
             : seoResp.data as Map<String, dynamic>?;
       }
-      final lyricMap = payload?['lyric'] as Map?;
-      final rawLyric = lyricMap?['content']?.toString() ?? '';
-      if (rawLyric.trim().isEmpty) return null;
-      var parsed = _parseSodaLyric(rawLyric);
-      final translations = lyricMap?['translations'];
-      if (translations is Map && translations.isNotEmpty) {
-        final transRaw = (translations['zh'] ??
-                translations['zh-Hans'] ??
-                translations['cn'] ??
-                translations.values.first)
-            ?.toString();
-        if (transRaw != null && transRaw.trim().isNotEmpty) {
-          parsed = '$parsed\n${_parseSodaLyric(transRaw)}';
-        }
-      }
+      final lyricMap =
+          (payload?['lyric'] ?? (payload?['seo_track'] as Map?)?['lyric'])
+              as Map?;
+      final parsed = _formatSodaLyricMap(lyricMap);
+      if (parsed == null || parsed.isEmpty) return null;
       if (_lyricCache.length >= 200) {
         _lyricCache.remove(_lyricCache.keys.first);
       }
@@ -1538,6 +1533,51 @@ class SodaPlatform extends MusicPlatformAdapter {
     } catch (_) {
       return null;
     }
+  }
+
+  String? _formatSodaLyricMap(Map? lyricMap) {
+    if (lyricMap == null) return null;
+    final rawLyric = lyricMap['content']?.toString() ?? '';
+    if (rawLyric.trim().isEmpty) return null;
+    var parsed = _parseSodaLyric(rawLyric);
+
+    String? extractTransContent(dynamic value) {
+      if (value is String) return value;
+      if (value is Map) {
+        return (value['content'] ?? value['lyric'] ?? value['text'])
+            ?.toString();
+      }
+      return null;
+    }
+
+    final translations = lyricMap['translations'];
+    String? transRaw;
+    if (translations is Map && translations.isNotEmpty) {
+      final preferred = translations['zh'] ??
+          translations['zh-Hans'] ??
+          translations['cn'] ??
+          translations['zh_cn'] ??
+          translations.values.first;
+      transRaw = extractTransContent(preferred);
+    } else if (translations is List && translations.isNotEmpty) {
+      for (final item in translations) {
+        if (item is Map) {
+          final lang = (item['lang'] ?? item['language'] ?? '')
+              .toString()
+              .toLowerCase();
+          if (lang.contains('zh') || lang == 'cn') {
+            transRaw = extractTransContent(item);
+            if (transRaw != null && transRaw.trim().isNotEmpty) break;
+          }
+        }
+      }
+      transRaw ??= extractTransContent(translations.first);
+    }
+
+    if (transRaw != null && transRaw.trim().isNotEmpty) {
+      parsed = '$parsed\n${_parseSodaLyric(transRaw)}';
+    }
+    return parsed;
   }
 
   String _parseSodaLyric(String raw) {
