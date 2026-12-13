@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../app/app_state.dart';
+import '../../core/models/track.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart';
 import '../widgets/cached_cover_image.dart';
@@ -24,11 +25,14 @@ class _PlayerPageState extends State<PlayerPage>
   static bool _shaderLoadTried = false;
 
   late final AnimationController _flowCtrl;
-  bool _showLyrics = false;
+  late final PageController _compactPager;
+  int _compactTab = 1; // 0: 播放列表, 1: 封面, 2: 歌词
+  int _wideRightTab = 0; // 0: 歌词, 1: 播放列表
 
   @override
   void initState() {
     super.initState();
+    _compactPager = PageController(initialPage: 1);
     _flowCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 42),
@@ -46,43 +50,25 @@ class _PlayerPageState extends State<PlayerPage>
       _flowingProgram = prog;
       if (mounted) setState(() {});
     } catch (_) {
-      // Headless test environment fallback.
+      // Headless test fallback.
     }
   }
 
   @override
   void dispose() {
+    _compactPager.dispose();
     _flowCtrl.dispose();
     super.dispose();
   }
 
-  prism.LiquidGlassStyle _dockGlassStyle(ColorScheme scheme) {
-    return prism.LiquidGlassStyle(
-      tint: Colors.black.withValues(alpha: 0.36),
-      contrast: -0.35,
-      blur: 1.5,
-      haze: 0.72,
-      hazeBlur: 16.0,
-      refraction: 58,
-      bevel: 22,
-      saturation: 2.1,
-      brightness: 1.06,
-      rim: 0.42,
-      rimWidth: 1.35,
-      rimTail: 0.22,
-      rimFocus: 0.9,
-      rimAdded: 0.36,
-      dispersion: 4.5,
-      hairline: 0.2,
-      hairlineSide: 0.75,
-    );
-  }
-
-  prism.LiquidGlassStyle _pillGlassStyle({bool active = false, Color? tint}) {
+  prism.LiquidGlassStyle _glassPillStyle({
+    bool active = false,
+    Color? tint,
+  }) {
     return prism.LiquidGlassStyle(
       tint: tint ??
           (active ? Colors.white : Colors.black)
-              .withValues(alpha: active ? 0.24 : 0.30),
+              .withValues(alpha: active ? 0.24 : 0.28),
       contrast: -0.25,
       blur: 1.0,
       haze: 0.58,
@@ -91,13 +77,35 @@ class _PlayerPageState extends State<PlayerPage>
       bevel: 18,
       saturation: 2.0,
       brightness: 1.08,
-      rim: 0.48,
+      rim: 0.45,
       rimWidth: 1.3,
       rimTail: 0.2,
       rimFocus: 0.95,
       rimAdded: 0.4,
       dispersion: 5.0,
       hairline: 0.22,
+      hairlineSide: 0.75,
+    );
+  }
+
+  prism.LiquidGlassStyle _glassPanelStyle() {
+    return prism.LiquidGlassStyle(
+      tint: Colors.black.withValues(alpha: 0.30),
+      contrast: -0.30,
+      blur: 1.5,
+      haze: 0.68,
+      hazeBlur: 16.0,
+      refraction: 56,
+      bevel: 22,
+      saturation: 2.0,
+      brightness: 1.06,
+      rim: 0.38,
+      rimWidth: 1.25,
+      rimTail: 0.2,
+      rimFocus: 0.9,
+      rimAdded: 0.34,
+      dispersion: 4.0,
+      hairline: 0.2,
       hairlineSide: 0.75,
     );
   }
@@ -122,142 +130,6 @@ class _PlayerPageState extends State<PlayerPage>
     return lines;
   }
 
-  void _openQueueSheet(BuildContext context, PlayerService player, ColorScheme scheme) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) {
-        return ListenableBuilder(
-          listenable: player,
-          builder: (ctx, _) {
-            final queue = player.queue;
-            return DraggableScrollableSheet(
-              initialChildSize: 0.55,
-              minChildSize: 0.35,
-              maxChildSize: 0.85,
-              expand: false,
-              builder: (ctx, scrollCtrl) {
-                return prism.LiquidGlassScope(
-                  enabled: true,
-                  quality: prism.LiquidGlassQuality.ultra,
-                  child: prism.LiquidGlassHost(
-                    enabled: true,
-                    child: prism.LiquidGlass(
-                      style: _dockGlassStyle(scheme),
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(28),
-                      ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: Column(
-                          children: [
-                            const SizedBox(height: 10),
-                            Container(
-                              width: 38,
-                              height: 4,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.38),
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 14, 16, 8),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.queue_music_rounded,
-                                    color: Colors.white,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    '播放列表 (${queue.length})',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    player.loopMode.label,
-                                    style: TextStyle(
-                                      color: Colors.white.withValues(alpha: 0.72),
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Divider(
-                              height: 1,
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
-                            Expanded(
-                              child: ListView.builder(
-                                controller: scrollCtrl,
-                                itemCount: queue.length,
-                                itemBuilder: (ctx, i) {
-                                  final item = queue[i];
-                                  final active = i == player.queueIndex;
-                                  return ListTile(
-                                    onTap: () {
-                                      player.playAt(i);
-                                      Navigator.of(ctx).pop();
-                                    },
-                                    leading: CachedCoverImage(
-                                      url: item.coverUrl,
-                                      width: 42,
-                                      height: 42,
-                                      borderRadius: 10,
-                                    ),
-                                    title: Text(
-                                      item.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: active
-                                            ? const Color(0xFF80F2D8)
-                                            : Colors.white,
-                                        fontWeight: active
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      item.artistDisplay,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.65),
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    trailing: active
-                                        ? const Icon(
-                                            Icons.equalizer_rounded,
-                                            color: Color(0xFF80F2D8),
-                                          )
-                                        : null,
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
   IconData _loopIcon(PlayLoopMode mode) {
     switch (mode) {
       case PlayLoopMode.sequence:
@@ -266,6 +138,17 @@ class _PlayerPageState extends State<PlayerPage>
         return Icons.repeat_one_rounded;
       case PlayLoopMode.shuffle:
         return Icons.shuffle_rounded;
+    }
+  }
+
+  void _goCompactTab(int index) {
+    setState(() => _compactTab = index);
+    if (_compactPager.hasClients) {
+      _compactPager.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
@@ -285,15 +168,6 @@ class _PlayerPageState extends State<PlayerPage>
           );
         }
 
-        final totalMs = player.duration.inMilliseconds > 0
-            ? player.duration.inMilliseconds
-            : (track.durationMs > 0 ? track.durationMs : 1);
-        final posMs = player.position.inMilliseconds.clamp(0, totalMs);
-        final hasLyrics = player.lyrics != null && player.lyrics!.trim().isNotEmpty;
-        final timedLyrics = hasLyrics
-            ? _parseTimedLyrics(player.lyrics!)
-            : const <({int ms, String text})>[];
-
         return Scaffold(
           backgroundColor: const Color(0xFF0B0F17),
           body: prism.LiquidGlassScope(
@@ -304,7 +178,7 @@ class _PlayerPageState extends State<PlayerPage>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // Real md3Music flowing_background.frag GPU shader
+                  // md3Music flowing_background.frag GPU shader
                   AnimatedBuilder(
                     animation: _flowCtrl,
                     builder: (context, _) {
@@ -321,9 +195,9 @@ class _PlayerPageState extends State<PlayerPage>
                   ),
                   if (track.coverUrl != null && track.coverUrl!.isNotEmpty)
                     Opacity(
-                      opacity: 0.24,
+                      opacity: 0.26,
                       child: ImageFiltered(
-                        imageFilter: ui.ImageFilter.blur(sigmaX: 44, sigmaY: 44),
+                        imageFilter: ui.ImageFilter.blur(sigmaX: 48, sigmaY: 48),
                         child: CachedCoverImage(
                           url: track.coverUrl,
                           width: double.infinity,
@@ -340,273 +214,20 @@ class _PlayerPageState extends State<PlayerPage>
                           end: Alignment.bottomCenter,
                           colors: [
                             Colors.black.withValues(alpha: 0.20),
-                            Colors.black.withValues(alpha: 0.42),
+                            Colors.black.withValues(alpha: 0.44),
                           ],
                         ),
                       ),
                     ),
                   ),
-
                   SafeArea(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 520),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
-                          child: Column(
-                            children: [
-                              // Top prism_ui LiquidGlass Bar
-                              Row(
-                                children: [
-                                  _PrismGlassIconButton(
-                                    style: _pillGlassStyle(),
-                                    icon: Icons.keyboard_arrow_down_rounded,
-                                    tooltip: '收起播放器',
-                                    onPressed: () => Navigator.of(context).pop(),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Center(
-                                      child: prism.LiquidGlass(
-                                        style: _pillGlassStyle(),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 7,
-                                          ),
-                                          child: Text(
-                                            player.queue.length > 1
-                                                ? '正在播放 · ${player.queueIndex + 1}/${player.queue.length}'
-                                                : '正在播放',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  if (hasLyrics) ...[
-                                    _PrismGlassIconButton(
-                                      style: _pillGlassStyle(active: _showLyrics),
-                                      icon: _showLyrics
-                                          ? Icons.album_rounded
-                                          : Icons.lyrics_rounded,
-                                      tooltip: _showLyrics ? '显示封面' : '显示歌词',
-                                      onPressed: () => setState(
-                                        () => _showLyrics = !_showLyrics,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  _PrismGlassIconButton(
-                                    style: _pillGlassStyle(),
-                                    icon: Icons.download_rounded,
-                                    tooltip: '下载该歌曲',
-                                    onPressed: () {
-                                      widget.appState.downloadTrack(track);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(
-                                          content: Text('已加入下载队列：${track.title}'),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-
-                              // Center Artwork or prism_ui LiquidGlass Lyrics Card
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 280),
-                                  child: _showLyrics && hasLyrics
-                                      ? _buildLyricsGlassCard(
-                                          player,
-                                          timedLyrics,
-                                          posMs,
-                                          scheme,
-                                        )
-                                      : _buildArtworkStage(player, track),
-                                ),
-                              ),
-                              const SizedBox(height: 14),
-
-                              Text(
-                                track.title,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: -0.2,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                track.album.isNotEmpty
-                                    ? '${track.artistDisplay} · ${track.album}'
-                                    : track.artistDisplay,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.74),
-                                  fontSize: 13.5,
-                                ),
-                              ),
-
-                              if (player.error != null) ...[
-                                const SizedBox(height: 10),
-                                prism.LiquidGlass(
-                                  style: _pillGlassStyle(
-                                    tint: const Color(0x66FF5252),
-                                  ),
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 8,
-                                    ),
-                                    child: Text(
-                                      player.error!,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12.5,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 16),
-
-                              // Bottom prism_ui LiquidGlass Control Dock
-                              prism.LiquidGlass(
-                                style: _dockGlassStyle(scheme),
-                                borderRadius: BorderRadius.circular(28),
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SliderTheme(
-                                        data: SliderTheme.of(context).copyWith(
-                                          trackHeight: 4,
-                                          thumbShape: const RoundSliderThumbShape(
-                                            enabledThumbRadius: 6,
-                                          ),
-                                          activeTrackColor: Colors.white,
-                                          inactiveTrackColor:
-                                              Colors.white.withValues(alpha: 0.24),
-                                          thumbColor: Colors.white,
-                                          overlayColor:
-                                              Colors.white.withValues(alpha: 0.16),
-                                        ),
-                                        child: Slider(
-                                          value: posMs.toDouble(),
-                                          max: totalMs.toDouble(),
-                                          onChanged: (v) => player.seek(
-                                            Duration(milliseconds: v.round()),
-                                          ),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Text(
-                                              formatDuration(posMs),
-                                              style: TextStyle(
-                                                color: Colors.white
-                                                    .withValues(alpha: 0.74),
-                                                fontSize: 11.5,
-                                              ),
-                                            ),
-                                            Text(
-                                              formatDuration(totalMs),
-                                              style: TextStyle(
-                                                color: Colors.white
-                                                    .withValues(alpha: 0.74),
-                                                fontSize: 11.5,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(height: 10),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceEvenly,
-                                        children: [
-                                          IconButton(
-                                            onPressed: player.cycleLoopMode,
-                                            tooltip: player.loopMode.label,
-                                            icon: Icon(
-                                              _loopIcon(player.loopMode),
-                                              color: Colors.white
-                                                  .withValues(alpha: 0.85),
-                                              size: 22,
-                                            ),
-                                          ),
-                                          _PrismGlassIconButton(
-                                            style: _pillGlassStyle(),
-                                            icon: Icons.skip_previous_rounded,
-                                            size: 48,
-                                            iconSize: 28,
-                                            tooltip: '上一首',
-                                            onPressed: player.hasPrevious
-                                                ? player.playPrevious
-                                                : null,
-                                          ),
-                                          _LiquidGlassPlayButton(
-                                            isLoading: player.isLoading,
-                                            isPlaying: player.isPlaying,
-                                            onPressed: player.togglePlayPause,
-                                          ),
-                                          _PrismGlassIconButton(
-                                            style: _pillGlassStyle(),
-                                            icon: Icons.skip_next_rounded,
-                                            size: 48,
-                                            iconSize: 28,
-                                            tooltip: '下一首',
-                                            onPressed: player.hasNext
-                                                ? player.playNext
-                                                : null,
-                                          ),
-                                          IconButton(
-                                            onPressed: () => _openQueueSheet(
-                                              context,
-                                              player,
-                                              scheme,
-                                            ),
-                                            tooltip: '播放列表',
-                                            icon: Icon(
-                                              Icons.queue_music_rounded,
-                                              color: Colors.white
-                                                  .withValues(alpha: 0.85),
-                                              size: 22,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (constraints.maxWidth >= 720) {
+                          return _buildExpandedLayout(player, track, scheme);
+                        }
+                        return _buildCompactLayout(player, track, scheme);
+                      },
                     ),
                   ),
                 ],
@@ -618,52 +239,496 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  Widget _buildArtworkStage(PlayerService player, dynamic track) {
-    return Center(
-      key: const ValueKey('artwork'),
-      child: AnimatedScale(
-        scale: player.isPlaying ? 1.0 : 0.93,
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeOutCubic,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(28),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.48),
-                blurRadius: 36,
-                offset: const Offset(0, 18),
+  // ── md3Music Expanded / Desktop Two-Pane Layout ─────────────────────────
+  Widget _buildExpandedLayout(
+    PlayerService player,
+    Track track,
+    ColorScheme scheme,
+  ) {
+    return Column(
+      children: [
+        _buildTopBar(player, track, wide: true),
+        Expanded(
+          child: Row(
+            children: [
+              // Left Pane (flex 4): Cover + Title + SeekBar + MD3E Transport
+              Expanded(
+                flex: 4,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(36, 12, 24, 28),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Spacer(),
+                      Flexible(
+                        flex: 5,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: 320,
+                              maxHeight: 320,
+                            ),
+                            child: AspectRatio(
+                              aspectRatio: 1,
+                              child: _buildCoverArtwork(player, track),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      _buildTitleBlock(player, track, centered: false),
+                      if (player.error != null) ...[
+                        const SizedBox(height: 10),
+                        _buildErrorPill(player.error!),
+                      ],
+                      const SizedBox(height: 14),
+                      _buildProgressBar(player, track),
+                      const SizedBox(height: 14),
+                      _buildMainControls(
+                        player,
+                        track,
+                        isExpanded: true,
+                      ),
+                      const Spacer(),
+                    ],
+                  ),
+                ),
+              ),
+              // Right Pane (flex 5): Glass Segmented Switcher + Lyrics / Playlist
+              Expanded(
+                flex: 5,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 36, 28),
+                  child: Column(
+                    children: [
+                      _buildWideRightTabBar(),
+                      const SizedBox(height: 14),
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          child: _wideRightTab == 0
+                              ? _buildLyricsView(player)
+                              : _buildPlaylistView(player),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
-          child: CachedCoverImage(
-            url: track.coverUrl,
-            width: 248,
-            height: 248,
-            borderRadius: 28,
-            fallbackIconSize: 76,
+        ),
+      ],
+    );
+  }
+
+  // ── md3Music Compact / Mobile 3-Page Layout ─────────────────────────────
+  Widget _buildCompactLayout(
+    PlayerService player,
+    Track track,
+    ColorScheme scheme,
+  ) {
+    return Column(
+      children: [
+        _buildTopBar(player, track, wide: false),
+        Expanded(
+          child: PageView(
+            controller: _compactPager,
+            onPageChanged: (i) => setState(() => _compactTab = i),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: _buildPlaylistView(player),
+              ),
+              GestureDetector(
+                onTap: () => _goCompactTab(2),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: 300,
+                        maxHeight: 300,
+                      ),
+                      child: AspectRatio(
+                        aspectRatio: 1,
+                        child: _buildCoverArtwork(player, track),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _goCompactTab(1),
+                behavior: HitTestBehavior.translucent,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: _buildLyricsView(player),
+                ),
+              ),
+            ],
           ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 6, 24, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildTitleBlock(player, track, centered: false),
+              if (player.error != null) ...[
+                const SizedBox(height: 8),
+                _buildErrorPill(player.error!),
+              ],
+              const SizedBox(height: 10),
+              _buildProgressBar(player, track),
+              const SizedBox(height: 10),
+              _buildMainControls(player, track, isExpanded: false),
+              const SizedBox(height: 14),
+              _buildCompactTabStrip(),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTopBar(PlayerService player, Track track, {required bool wide}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+      child: Row(
+        children: [
+          _PrismGlassIconButton(
+            style: _glassPillStyle(),
+            icon: Icons.keyboard_arrow_down_rounded,
+            tooltip: '收起播放器',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          const Spacer(),
+          if (!wide)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(3, (i) {
+                final active = _compactTab == i;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: active ? 18 : 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: active ? 0.92 : 0.35),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                );
+              }),
+            ),
+          const Spacer(),
+          _PrismGlassIconButton(
+            style: _glassPillStyle(),
+            icon: Icons.download_rounded,
+            tooltip: '下载该歌曲',
+            onPressed: () {
+              widget.appState.downloadTrack(track);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('已加入下载队列：${track.title}')),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWideRightTabBar() {
+    return prism.LiquidGlass(
+      style: _glassPillStyle(),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SegmentTabButton(
+              label: '歌词',
+              selected: _wideRightTab == 0,
+              onTap: () => setState(() => _wideRightTab = 0),
+            ),
+            _SegmentTabButton(
+              label: '播放列表 (${widget.appState.playerService.queue.length})',
+              selected: _wideRightTab == 1,
+              onTap: () => setState(() => _wideRightTab = 1),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildLyricsGlassCard(
+  Widget _buildCompactTabStrip() {
+    const labels = ['列表', '封面', '歌词'];
+    return prism.LiquidGlass(
+      style: _glassPillStyle(),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(3, (i) {
+            return _SegmentTabButton(
+              label: labels[i],
+              selected: _compactTab == i,
+              compact: true,
+              onTap: () => _goCompactTab(i),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCoverArtwork(PlayerService player, Track track) {
+    return AnimatedScale(
+      scale: player.isPlaying ? 1.0 : 0.93,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.45),
+              blurRadius: 34,
+              offset: const Offset(0, 16),
+            ),
+          ],
+        ),
+        child: CachedCoverImage(
+          url: track.coverUrl,
+          width: double.infinity,
+          height: double.infinity,
+          borderRadius: 24,
+          fallbackIconSize: 72,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTitleBlock(
     PlayerService player,
-    List<({int ms, String text})> timedLyrics,
-    int posMs,
-    ColorScheme scheme,
-  ) {
+    Track track, {
+    bool centered = false,
+  }) {
+    final align = centered ? CrossAxisAlignment.center : CrossAxisAlignment.start;
+    final textAlign = centered ? TextAlign.center : TextAlign.left;
+    return SizedBox(
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: align,
+        children: [
+          Text(
+            track.title,
+            textAlign: textAlign,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 21,
+              fontWeight: FontWeight.bold,
+              letterSpacing: -0.2,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            track.album.isNotEmpty
+                ? '${track.artistDisplay} · ${track.album}'
+                : track.artistDisplay,
+            textAlign: textAlign,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 13.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildErrorPill(String message) {
+    return prism.LiquidGlass(
+      style: _glassPillStyle(tint: const Color(0x66FF5252)),
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        child: Text(
+          message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white, fontSize: 12.5),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProgressBar(PlayerService player, Track track) {
+    final totalMs = player.duration.inMilliseconds > 0
+        ? player.duration.inMilliseconds
+        : (track.durationMs > 0 ? track.durationMs : 1);
+    final posMs = player.position.inMilliseconds.clamp(0, totalMs);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 4,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            activeTrackColor: Colors.white,
+            inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
+            thumbColor: Colors.white,
+            overlayColor: Colors.white.withValues(alpha: 0.16),
+          ),
+          child: Slider(
+            value: posMs.toDouble(),
+            max: totalMs.toDouble(),
+            onChanged: (v) => player.seek(Duration(milliseconds: v.round())),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                formatDuration(posMs),
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.72),
+                  fontSize: 11.5,
+                ),
+              ),
+              Text(
+                formatDuration(totalMs),
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.72),
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // md3Music-style Transport Row: LoopMode + [Prev | Play/Pause | Next] + Queue/Download
+  Widget _buildMainControls(
+    PlayerService player,
+    Track track, {
+    required bool isExpanded,
+  }) {
+    final sideSize = isExpanded ? 44.0 : 52.0;
+    final playSize = isExpanded ? 60.0 : 70.0;
+    final spacing = isExpanded ? 8.0 : 12.0;
+
+    return Row(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: IconButton(
+              onPressed: player.cycleLoopMode,
+              tooltip: player.loopMode.label,
+              icon: Icon(
+                _loopIcon(player.loopMode),
+                color: Colors.white.withValues(alpha: 0.85),
+                size: 22,
+              ),
+            ),
+          ),
+        ),
+        // MD3E 3-button rounded-rect transport cluster
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _TransportGlassButton(
+              style: _glassPillStyle(),
+              size: sideSize,
+              radius: 16,
+              icon: Icons.skip_previous_rounded,
+              iconSize: isExpanded ? 24 : 28,
+              tooltip: '上一首',
+              onPressed: player.hasPrevious ? player.playPrevious : null,
+            ),
+            SizedBox(width: spacing),
+            _TransportPlayButton(
+              size: playSize,
+              isLoading: player.isLoading,
+              isPlaying: player.isPlaying,
+              onPressed: player.togglePlayPause,
+            ),
+            SizedBox(width: spacing),
+            _TransportGlassButton(
+              style: _glassPillStyle(),
+              size: sideSize,
+              radius: 16,
+              icon: Icons.skip_next_rounded,
+              iconSize: isExpanded ? 24 : 28,
+              tooltip: '下一首',
+              onPressed: player.hasNext ? player.playNext : null,
+            ),
+          ],
+        ),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: IconButton(
+              onPressed: () {
+                if (isExpanded) {
+                  setState(() => _wideRightTab = _wideRightTab == 1 ? 0 : 1);
+                } else {
+                  _goCompactTab(_compactTab == 0 ? 1 : 0);
+                }
+              },
+              tooltip: '播放列表',
+              icon: Icon(
+                Icons.queue_music_rounded,
+                color: Colors.white.withValues(alpha: 0.85),
+                size: 22,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLyricsView(PlayerService player) {
+    final raw = player.lyrics;
+    if (raw == null || raw.trim().isEmpty) {
+      return prism.LiquidGlass(
+        key: const ValueKey('lyrics_empty'),
+        style: _glassPanelStyle(),
+        borderRadius: BorderRadius.circular(24),
+        child: Center(
+          child: Text(
+            '暂无歌词',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.58),
+              fontSize: 15,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final timedLyrics = _parseTimedLyrics(raw);
     if (timedLyrics.isEmpty) {
       return prism.LiquidGlass(
         key: const ValueKey('lyrics_plain'),
-        style: _dockGlassStyle(scheme),
+        style: _glassPanelStyle(),
         borderRadius: BorderRadius.circular(24),
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(22),
           child: SingleChildScrollView(
             child: Text(
-              player.lyrics!.trim(),
+              raw.trim(),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.86),
@@ -676,6 +741,7 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
 
+    final posMs = player.position.inMilliseconds;
     var activeIdx = 0;
     for (var i = 0; i < timedLyrics.length; i++) {
       if (timedLyrics[i].ms <= posMs) {
@@ -687,10 +753,10 @@ class _PlayerPageState extends State<PlayerPage>
 
     return prism.LiquidGlass(
       key: const ValueKey('lyrics_timed'),
-      style: _dockGlassStyle(scheme),
+      style: _glassPanelStyle(),
       borderRadius: BorderRadius.circular(24),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: ListView.builder(
           itemCount: timedLyrics.length,
           itemBuilder: (context, i) {
@@ -699,25 +765,122 @@ class _PlayerPageState extends State<PlayerPage>
               onTap: () =>
                   player.seek(Duration(milliseconds: timedLyrics[i].ms)),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 7),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: AnimatedDefaultTextStyle(
                   duration: const Duration(milliseconds: 220),
                   style: TextStyle(
                     color: isActive
                         ? Colors.white
-                        : Colors.white.withValues(alpha: 0.46),
-                    fontSize: isActive ? 17 : 14.5,
+                        : Colors.white.withValues(alpha: 0.44),
+                    fontSize: isActive ? 18 : 15,
                     fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
                     height: 1.45,
                   ),
                   child: Text(
                     timedLyrics[i].text,
-                    textAlign: TextAlign.center,
+                    textAlign: TextAlign.left,
                   ),
                 ),
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaylistView(PlayerService player) {
+    final queue = player.queue;
+    return prism.LiquidGlass(
+      key: const ValueKey('playlist_view'),
+      style: _glassPanelStyle(),
+      borderRadius: BorderRadius.circular(24),
+      child: Material(
+        color: Colors.transparent,
+        child: ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: queue.length,
+          itemBuilder: (context, i) {
+            final item = queue[i];
+            final active = i == player.queueIndex;
+            return ListTile(
+              onTap: () => player.playAt(i),
+              leading: CachedCoverImage(
+                url: item.coverUrl,
+                width: 42,
+                height: 42,
+                borderRadius: 10,
+              ),
+              title: Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? const Color(0xFF80F2D8) : Colors.white,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+              subtitle: Text(
+                item.artistDisplay,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.65),
+                  fontSize: 12,
+                ),
+              ),
+              trailing: active
+                  ? const Icon(
+                      Icons.equalizer_rounded,
+                      color: Color(0xFF80F2D8),
+                    )
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentTabButton extends StatelessWidget {
+  const _SegmentTabButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 14 : 16,
+          vertical: compact ? 5 : 7,
+        ),
+        decoration: BoxDecoration(
+          color: selected
+              ? Colors.white.withValues(alpha: 0.24)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected
+                ? Colors.white
+                : Colors.white.withValues(alpha: 0.68),
+            fontSize: compact ? 12 : 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+          ),
         ),
       ),
     );
@@ -730,20 +893,15 @@ class _PrismGlassIconButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     this.tooltip,
-    this.size = 40,
-    this.iconSize = 22,
   });
 
   final prism.LiquidGlassStyle style;
   final IconData icon;
   final VoidCallback? onPressed;
   final String? tooltip;
-  final double size;
-  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
-    final enabled = onPressed != null;
     final btn = prism.LiquidGlass(
       style: style,
       child: Material(
@@ -752,15 +910,9 @@ class _PrismGlassIconButton extends StatelessWidget {
           onTap: onPressed,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: size,
-            height: size,
-            child: Icon(
-              icon,
-              size: iconSize,
-              color: enabled
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.35),
-            ),
+            width: 40,
+            height: 40,
+            child: Icon(icon, size: 22, color: Colors.white),
           ),
         ),
       ),
@@ -769,13 +921,65 @@ class _PrismGlassIconButton extends StatelessWidget {
   }
 }
 
-class _LiquidGlassPlayButton extends StatelessWidget {
-  const _LiquidGlassPlayButton({
+class _TransportGlassButton extends StatelessWidget {
+  const _TransportGlassButton({
+    required this.style,
+    required this.size,
+    required this.radius,
+    required this.icon,
+    required this.iconSize,
+    required this.onPressed,
+    required this.tooltip,
+  });
+
+  final prism.LiquidGlassStyle style;
+  final double size;
+  final double radius;
+  final IconData icon;
+  final double iconSize;
+  final VoidCallback? onPressed;
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    return Tooltip(
+      message: tooltip,
+      child: prism.LiquidGlass(
+        style: style,
+        borderRadius: BorderRadius.circular(radius),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: BorderRadius.circular(radius),
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Icon(
+                icon,
+                size: iconSize,
+                color: enabled
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.32),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TransportPlayButton extends StatelessWidget {
+  const _TransportPlayButton({
+    required this.size,
     required this.isLoading,
     required this.isPlaying,
     required this.onPressed,
   });
 
+  final double size;
   final bool isLoading;
   final bool isPlaying;
   final VoidCallback onPressed;
@@ -787,16 +991,16 @@ class _LiquidGlassPlayButton extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
-        width: 68,
-        height: 68,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(isPlaying ? 24 : 34),
+          borderRadius: BorderRadius.circular(isPlaying ? 20 : size / 2),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
               Colors.white.withValues(alpha: 0.94),
-              Colors.white.withValues(alpha: 0.78),
+              Colors.white.withValues(alpha: 0.80),
             ],
           ),
           boxShadow: [
@@ -810,8 +1014,8 @@ class _LiquidGlassPlayButton extends StatelessWidget {
         child: Center(
           child: isLoading
               ? const SizedBox(
-                  width: 26,
-                  height: 26,
+                  width: 24,
+                  height: 24,
                   child: CircularProgressIndicator(
                     strokeWidth: 2.5,
                     color: Color(0xFF111111),
@@ -819,7 +1023,7 @@ class _LiquidGlassPlayButton extends StatelessWidget {
                 )
               : Icon(
                   isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  size: 36,
+                  size: size * 0.52,
                   color: const Color(0xFF111111),
                 ),
         ),
@@ -861,7 +1065,6 @@ class _FlowingShaderPainter extends CustomPainter {
     final p3 = Color.lerp(primary, tertiary, 0.5) ?? primary;
     const base = Color(0xFF0B0F17);
 
-    // Pack the exact 45 floats expected by md3Music shaders/flowing_background.frag
     var i = 0;
     void f(double v) => shader.setFloat(i++, v);
     void c(Color col) {
@@ -871,12 +1074,11 @@ class _FlowingShaderPainter extends CustomPainter {
     }
 
     f(size.width);
-    f(size.height); // uSize
-    f(1.0); // uMotion
-    f(0.0); // uDim
+    f(size.height);
+    f(1.0);
+    f(0.0);
     f(t);
-    f(t * 0.85); // uPhases
-    // uCentre0..3
+    f(t * 0.85);
     f(0.26 + 0.18 * math.cos(t));
     f(0.24 + 0.14 * math.sin(t));
     f(0.74 + 0.16 * math.sin(t + 1.4));
@@ -885,13 +1087,11 @@ class _FlowingShaderPainter extends CustomPainter {
     f(0.76 + 0.14 * math.cos(t + 2.1));
     f(0.72 + 0.16 * math.cos(t + 4.0));
     f(0.74 + 0.14 * math.sin(t + 3.5));
-    // uPigment0..3 + uBase
     c(p0);
     c(p1);
     c(p2);
     c(p3);
     c(base);
-    // uShape0..3 (inverse-radius 2x2 matrices)
     for (var k = 0; k < 4; k++) {
       final a = t * 0.3 + k * 0.8;
       final ca = math.cos(a);
