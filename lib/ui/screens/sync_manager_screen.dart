@@ -113,13 +113,42 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<DeviceTranscodeFormat>(
                         initialValue: format,
-                        decoration: const InputDecoration(labelText: '输出格式 / 码率'),
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: '输出格式 / 音质'),
                         items: DeviceTranscodeFormat.values
-                            .map((f) => DropdownMenuItem(value: f, child: Text(f.label)))
+                            .map(
+                              (f) => DropdownMenuItem(
+                                value: f,
+                                child: Text(
+                                  f.label,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
                             .toList(),
                         onChanged: (v) {
                           if (v != null) setModalState(() => format = v);
                         },
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(ctx).colorScheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          format.description,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.4,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 8),
                       SwitchListTile(
