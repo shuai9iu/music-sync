@@ -23,6 +23,7 @@ class DiscoverScreen extends StatefulWidget {
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
   int _section = 0; // 0: 搜索, 1: 我的歌单, 2: 链接/ID解析
+  int _sectionDirection = 1;
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _linkCtrl = TextEditingController();
   final ScrollController _platformScrollCtrl = ScrollController();
@@ -248,8 +249,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         // Inline Account Status Pill
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: Container(
+              key: ValueKey('${platform.id}_${account?.userId ?? 'guest'}'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(14),
@@ -305,6 +311,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ),
               ],
             ),
+            ),
           ),
         ),
 
@@ -317,6 +324,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             selected: _section,
             onChanged: (next) {
               setState(() {
+                _sectionDirection = next >= _section ? 1 : -1;
                 _section = next;
                 _error = null;
               });
@@ -392,11 +400,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
 
         Expanded(
-          child: switch (_section) {
-            0 => _buildSearchView(scheme),
-            1 => _buildMyPlaylistsView(scheme),
-            _ => _buildLinkResolverView(scheme),
-          },
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) {
+              final dx = 0.05 * _sectionDirection;
+              return FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: Offset(dx, 0),
+                    end: Offset.zero,
+                  ).animate(anim),
+                  child: child,
+                ),
+              );
+            },
+            child: KeyedSubtree(
+              key: ValueKey('${platform.id}_$_section'),
+              child: switch (_section) {
+                0 => _buildSearchView(scheme),
+                1 => _buildMyPlaylistsView(scheme),
+                _ => _buildLinkResolverView(scheme),
+              },
+            ),
+          ),
         ),
       ],
     );
