@@ -567,63 +567,135 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                     ],
                                   ),
                                 ),
-                                if (platformErrors[a.id] != null)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 4),
-                                    child: Text(
-                                      platformErrors[a.id]!,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Theme.of(ctx).colorScheme.error,
+                                AnimatedSize(
+                                  duration: const Duration(milliseconds: 280),
+                                  curve: Curves.easeOutCubic,
+                                  alignment: Alignment.topCenter,
+                                  child: AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 240),
+                                    switchInCurve: Curves.easeOutCubic,
+                                    switchOutCurve: Curves.easeInCubic,
+                                    transitionBuilder: (child, anim) =>
+                                        SizeTransition(
+                                      sizeFactor: anim,
+                                      axisAlignment: -1.0,
+                                      child: FadeTransition(
+                                        opacity: anim,
+                                        child: child,
                                       ),
                                     ),
-                                  )
-                                else if (!loadingPlatforms.contains(a.id) &&
-                                    (_playlistCache[a.id] ?? const []).isEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 6),
-                                    child: Text(
-                                      '暂无歌单',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        color: Theme.of(ctx)
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                      ),
-                                    ),
-                                  )
-                                else
-                                  for (final pl
-                                      in _playlistCache[a.id] ?? const <PlaylistSummary>[])
-                                    CheckboxListTile(
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(horizontal: 4),
-                                      secondary: CachedCoverImage(
-                                        url: pl.coverUrl,
-                                        width: 44,
-                                        height: 44,
-                                        borderRadius: 8,
-                                        fallbackIcon: Icons.queue_music_rounded,
-                                      ),
-                                      value: selectedKeys.contains(pl.uniqueKey),
-                                      title: Text(
-                                        pl.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      subtitle: Text('${pl.trackCount} 首歌曲'),
-                                      onChanged: (v) {
-                                        setModalState(() {
-                                          if (v == true) {
-                                            selectedKeys.add(pl.uniqueKey);
-                                          } else {
-                                            selectedKeys.remove(pl.uniqueKey);
-                                          }
-                                        });
-                                      },
-                                    ),
+                                    child: platformErrors[a.id] != null
+                                        ? Padding(
+                                            key: ValueKey('err_${a.id}'),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8, vertical: 4),
+                                            child: Text(
+                                              platformErrors[a.id]!,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: Theme.of(ctx)
+                                                    .colorScheme
+                                                    .error,
+                                              ),
+                                            ),
+                                          )
+                                        : loadingPlatforms.contains(a.id) &&
+                                                (_playlistCache[a.id] ??
+                                                        const [])
+                                                    .isEmpty
+                                            ? Padding(
+                                                key: ValueKey('loading_${a.id}'),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 8),
+                                                child: Row(
+                                                  children: [
+                                                    Text(
+                                                      '正在加载 ${a.shortName} 歌单…',
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: Theme.of(ctx)
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              )
+                                            : (_playlistCache[a.id] ?? const [])
+                                                    .isEmpty
+                                                ? Padding(
+                                                    key: ValueKey(
+                                                        'empty_${a.id}'),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 6),
+                                                    child: Text(
+                                                      '暂无歌单',
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: Theme.of(ctx)
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  )
+                                                : Column(
+                                                    key:
+                                                        ValueKey('list_${a.id}'),
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      for (final pl
+                                                          in _playlistCache[
+                                                                  a.id] ??
+                                                              const <PlaylistSummary>[])
+                                                        CheckboxListTile(
+                                                          contentPadding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                                  horizontal:
+                                                                      4),
+                                                          secondary:
+                                                              CachedCoverImage(
+                                                            url: pl.coverUrl,
+                                                            width: 44,
+                                                            height: 44,
+                                                            borderRadius: 8,
+                                                            fallbackIcon: Icons
+                                                                .queue_music_rounded,
+                                                          ),
+                                                          value: selectedKeys
+                                                              .contains(
+                                                                  pl.uniqueKey),
+                                                          title: Text(
+                                                            pl.title,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                          ),
+                                                          subtitle: Text(
+                                                              '${pl.trackCount} 首歌曲'),
+                                                          onChanged: (v) {
+                                                            setModalState(() {
+                                                              if (v == true) {
+                                                                selectedKeys.add(
+                                                                    pl.uniqueKey);
+                                                              } else {
+                                                                selectedKeys
+                                                                    .remove(pl
+                                                                        .uniqueKey);
+                                                              }
+                                                            });
+                                                          },
+                                                        ),
+                                                    ],
+                                                  ),
+                                  ),
+                                ),
                                 const Divider(height: 12),
                               ],
                             ],
