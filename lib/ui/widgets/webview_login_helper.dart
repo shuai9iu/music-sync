@@ -58,7 +58,7 @@ class WebViewLoginHelper {
         );
       case 'soda':
         return WebViewLoginConfig(
-          loginUrl: 'https://music.douyin.com/',
+          loginUrl: 'https://www.qishui.com/',
           hasRequiredCookies: (c) =>
               (c['sessionid'] ?? c['sessionid_ss'] ?? c['sid_tt'] ?? '')
                   .isNotEmpty,
@@ -147,6 +147,25 @@ class WebViewLoginHelper {
             map[c.name] = c.value;
           }
         }
+        try {
+          final jsRaw = await webview.evaluateJavaScript('document.cookie');
+          if (jsRaw != null) {
+            var jsCookie = jsRaw.toString();
+            if (jsCookie.startsWith('"') && jsCookie.endsWith('"')) {
+              jsCookie = jsCookie.substring(1, jsCookie.length - 1);
+            }
+            for (final part in jsCookie.split(';')) {
+              final idx = part.indexOf('=');
+              if (idx > 0) {
+                final k = part.substring(0, idx).trim();
+                final v = part.substring(idx + 1).trim();
+                if (k.isNotEmpty && v.isNotEmpty) {
+                  map.putIfAbsent(k, () => v);
+                }
+              }
+            }
+          }
+        } catch (_) {}
         if (config.hasRequiredCookies(map)) {
           final cookieStr =
               map.entries.map((e) => '${e.key}=${e.value}').join('; ');
@@ -154,8 +173,8 @@ class WebViewLoginHelper {
             await appState.loginWithCookie(adapter, cookieStr);
             await finish(true);
             return;
-          } catch (_) {
-            // Cookie may still be settling; keep polling until confirmed.
+          } catch (e) {
+            debugPrint('[WebViewLogin] ${adapter.id} loginWithCookie failed: $e');
           }
         }
       } catch (_) {

@@ -232,6 +232,17 @@ class KugouPlatform extends MusicPlatformAdapter {
 
   @override
   Future<PlatformAccount?> refreshAccount() async {
+    if ((_cookies['token'] ?? '').isEmpty && (_cookies['t'] ?? '').isNotEmpty) {
+      _cookies['token'] = _cookies['t']!;
+    }
+    if ((_cookies['userid'] ?? '').isEmpty &&
+        (_cookies['KugouID'] ?? '').isNotEmpty) {
+      _cookies['userid'] = _cookies['KugouID']!;
+    }
+    if ((_cookies['nickname'] ?? '').isEmpty &&
+        (_cookies['NickName'] ?? '').isNotEmpty) {
+      _cookies['nickname'] = _cookies['NickName']!;
+    }
     if ((_cookies['token'] ?? '').isEmpty) {
       _account = null;
       return null;
@@ -249,7 +260,7 @@ class KugouPlatform extends MusicPlatformAdapter {
         platformId: id,
         userId: _cookies['userid'] ?? 'kugou',
         nickname: _cookies['nickname']?.isNotEmpty == true
-            ? _cookies['nickname']!
+            ? Uri.decodeFull(_cookies['nickname']!)
             : '酷狗用户 ${_cookies['userid'] ?? ''}',
         isVip: isVip,
         vipLabel: isVip ? '酷狗 VIP' : '普通账号',
@@ -257,6 +268,20 @@ class KugouPlatform extends MusicPlatformAdapter {
       );
       return _account;
     } catch (_) {
+      final uid = _cookies['userid'] ?? '';
+      if (uid.isNotEmpty) {
+        final isVip = (_cookies['vip_type'] ?? '0') != '0';
+        _account = PlatformAccount(
+          platformId: id,
+          userId: uid,
+          nickname: _cookies['nickname']?.isNotEmpty == true
+              ? Uri.decodeFull(_cookies['nickname']!)
+              : '酷狗用户 $uid',
+          isVip: isVip,
+          vipLabel: isVip ? '酷狗 VIP' : '网页登录',
+          loggedInAt: DateTime.now(),
+        );
+      }
       return _account;
     }
   }
