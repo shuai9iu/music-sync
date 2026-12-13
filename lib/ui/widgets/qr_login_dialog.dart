@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/app_state.dart';
 import '../../core/platform/music_platform.dart';
+import 'webview_login_helper.dart';
 
 class QrLoginDialog extends StatefulWidget {
   const QrLoginDialog({
@@ -130,6 +131,26 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
     }
   }
 
+  Future<void> _loginWithWebView() async {
+    _pollTimer?.cancel();
+    setState(() => _error = null);
+    try {
+      final ok = await WebViewLoginHelper.login(
+        context,
+        appState: widget.appState,
+        adapter: widget.adapter,
+      );
+      if (ok && mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '网页登录失败：$e';
+      });
+    }
+  }
+
   Future<void> _loginWithCookie() async {
     final raw = _cookieCtrl.text.trim();
     if (raw.isEmpty) return;
@@ -200,6 +221,12 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           ),
         ),
         actions: [
+          if (WebViewLoginHelper.isSupported(widget.adapter.id))
+            FilledButton.tonalIcon(
+              onPressed: _loginWithWebView,
+              icon: const Icon(Icons.public_rounded, size: 18),
+              label: const Text('网页自动登录'),
+            ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
             child: const Text('取消'),

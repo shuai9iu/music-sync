@@ -1,0 +1,257 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import '../../app/app_state.dart';
+import '../../core/platform/music_platform.dart';
+
+class WebViewLoginConfig {
+  const WebViewLoginConfig({
+    required this.loginUrl,
+    required this.hasRequiredCookies,
+  });
+
+  final String loginUrl;
+  final bool Function(Map<String, String> cookies) hasRequiredCookies;
+}
+
+class WebViewLoginHelper {
+  static WebViewLoginConfig? configFor(String platformId) {
+    switch (platformId) {
+      case 'netease':
+        return WebViewLoginConfig(
+          loginUrl: 'https://music.163.com/#/login',
+          hasRequiredCookies: (c) => (c['MUSIC_U'] ?? '').isNotEmpty,
+        );
+      case 'qq':
+        return WebViewLoginConfig(
+          loginUrl: 'https://y.qq.com/',
+          hasRequiredCookies: (c) {
+            final hasUin = (c['uin'] ?? c['o_uin'] ?? c['wxuin'] ?? '').isNotEmpty;
+            final hasKey =
+                (c['qqmusic_key'] ?? c['qm_keyst'] ?? c['musickey'] ?? '')
+                    .isNotEmpty;
+            return hasUin && hasKey;
+          },
+        );
+      case 'kugou':
+        return WebViewLoginConfig(
+          loginUrl: 'https://www.kugou.com/',
+          hasRequiredCookies: (c) {
+            final hasT = (c['t'] ?? '').isNotEmpty;
+            final hasId = (c['KugouID'] ?? c['userid'] ?? '').isNotEmpty;
+            return hasT && hasId;
+          },
+        );
+      case 'kuwo':
+        return WebViewLoginConfig(
+          loginUrl: 'https://www.kuwo.cn/',
+          hasRequiredCookies: (c) =>
+              RegExp(r'^\d+$').hasMatch((c['userid'] ?? '').trim()),
+        );
+      case 'soda':
+        return WebViewLoginConfig(
+          loginUrl: 'https://music.douyin.com/',
+          hasRequiredCookies: (c) => (c['sessionid'] ?? '').isNotEmpty,
+        );
+      default:
+        return null;
+    }
+  }
+
+  static bool isSupported(String platformId) {
+    if (kIsWeb) return false;
+    if (configFor(platformId) == null) return false;
+    return Platform.isLinux ||
+        Platform.isWindows ||
+        Platform.isMacOS ||
+        Platform.isAndroid;
+  }
+
+  static Future<bool> login(
+    BuildContext context, {
+    required AppState appState,
+    required MusicPlatformAdapter adapter,
+  }) async {
+    final cfg = configFor(adapter.id);
+    if (cfg == null) return false;
+
+    if (Platform.isAndroid) {
+      final result = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => _AndroidWebViewLoginPage(
+            appState: appState,
+            adapter: adapter,
+            config: cfg,
+          ),
+        ),
+      );
+      return result == true;
+    }
+
+    return _loginDesktop(appState: appState, adapter: adapter, config: cfg);
+  }
+
+  static Future<bool> _loginDesktop({
+    required AppState appState,
+    required MusicPlatformAdapter adapter,
+    required WebViewLoginConfig config,
+  }) async {
+    final webview = await WebviewWindow.create(
+      configuration: CreateConfiguration(
+        windowWidth: 980,
+        windowHeight: 740,
+        title: '网页登录 ${adapter.displayName}（登录成功后将自动捕获凭证）',
+      ),
+    );
+    webview.launch(config.loginUrl);
+
+    final completer = Completer<bool>();
+    var checking = false;
+    Timer? timer;
+
+    Future<void> finish(bool ok) async {
+      timer?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(ok);
+      }
+      try {
+        webview.close();
+      } catch (_) {}
+    }
+
+    webview.onClose.whenComplete(() {
+      timer?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    });
+
+    timer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
+      if (checking || completer.isCompleted) return;
+      checking = true;
+      try {
+        final cookies = await webview.getAllCookies();
+        final map = <String, String>{};
+        for (final c in cookies) {
+          if (c.name.isNotEmpty && c.value.isNotEmpty) {
+            map[c.name] = c.value;
+          }
+        }
+        if (config.hasRequiredCookies(map)) {
+          final cookieStr =
+              map.entries.map((e) => '${e.key}=${e.value}').join('; ');
+          try {
+            await appState.loginWithCookie(adapter, cookieStr);
+            await finish(true);
+            return;
+          } catch (_) {
+            // Cookie may still be settling; keep polling until confirmed.
+          }
+        }
+      } catch (_) {
+        // Window may have closed.
+      } finally {
+        checking = false;
+      }
+    });
+
+    return completer.future;
+  }
+}
+
+class _AndroidWebViewLoginPage extends StatefulWidget {
+  const _AndroidWebViewLoginPage({
+    required this.appState,
+    required this.adapter,
+    required this.config,
+  });
+
+  final AppState appState;
+  final MusicPlatformAdapter adapter;
+  final WebViewLoginConfig config;
+
+  @override
+  State<_AndroidWebViewLoginPage> createState() =>
+      _AndroidWebViewLoginPageState();
+}
+
+class _AndroidWebViewLoginPageState extends State<_AndroidWebViewLoginPage> {
+  late final WebViewController _controller;
+  Timer? _timer;
+  bool _checking = false;
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..loadRequest(Uri.parse(widget.config.loginUrl));
+    _timer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => _tryCapture(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _tryCapture({bool manual = false}) async {
+    if (_checking || _done || !mounted) return;
+    _checking = true;
+    try {
+      final raw = await _controller.runJavaScriptReturningResult('document.cookie');
+      var cookieStr = raw.toString();
+      if (cookieStr.startsWith('"') && cookieStr.endsWith('"')) {
+        cookieStr = cookieStr.substring(1, cookieStr.length - 1);
+      }
+      final map = <String, String>{};
+      for (final part in cookieStr.split(';')) {
+        final idx = part.indexOf('=');
+        if (idx > 0) {
+          final k = part.substring(0, idx).trim();
+          final v = part.substring(idx + 1).trim();
+          if (k.isNotEmpty && v.isNotEmpty) map[k] = v;
+        }
+      }
+      if (manual || widget.config.hasRequiredCookies(map)) {
+        await widget.appState.loginWithCookie(widget.adapter, cookieStr);
+        _done = true;
+        _timer?.cancel();
+        if (mounted) Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('暂未检测到有效登录态：$e')),
+        );
+      }
+    } finally {
+      _checking = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('网页登录 ${widget.adapter.displayName}'),
+        actions: [
+          TextButton(
+            onPressed: () => _tryCapture(manual: true),
+            child: const Text('我已登录'),
+          ),
+        ],
+      ),
+      body: WebViewWidget(controller: _controller),
+    );
+  }
+}
