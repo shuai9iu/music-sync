@@ -85,15 +85,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.inventory_2_rounded),
-                title: const Text('随身听母版仓库目录'),
-                subtitle: Text(s.repositoryDirectory),
-                trailing: TextButton(
-                  onPressed: () => _pickDir(isRepo: true),
-                  child: const Text('更改'),
+              SwitchListTile(
+                secondary: const Icon(Icons.sd_storage_rounded),
+                title: const Text('随身听同步时在电脑保留歌曲缓存'),
+                subtitle: Text(
+                  s.keepSyncLocalCache
+                      ? '已开启（本地缓存模式）：原曲会保留在电脑缓存目录，多设备同步免重复下载'
+                      : '已关闭（省空间模式 · 推荐）：写入随身听后立即清理临时文件，不占电脑空间',
+                ),
+                value: s.keepSyncLocalCache,
+                onChanged: (v) => widget.appState.updateSettings(
+                  s.copyWith(keepSyncLocalCache: v),
                 ),
               ),
+              if (s.keepSyncLocalCache) ...[
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.inventory_2_rounded),
+                  title: const Text('本地歌曲缓存目录'),
+                  subtitle: Text(s.repositoryDirectory),
+                  trailing: TextButton(
+                    onPressed: () => _pickDir(isRepo: true),
+                    child: const Text('更改'),
+                  ),
+                ),
+              ],
               const Divider(height: 1),
               SwitchListTile(
                 title: const Text('按歌单自动创建子文件夹'),

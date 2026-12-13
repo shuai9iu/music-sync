@@ -24,7 +24,6 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     final pathCtrl = TextEditingController(text: existing?.targetPath ?? '');
     var format = existing?.format ?? DeviceTranscodeFormat.mp3_192;
     var deleteOrphaned = existing?.deleteOrphanedOnDevice ?? false;
-    var keepLocalCache = existing?.keepLocalCache ?? false;
     final bound = List<PlaylistSummary>.from(existing?.boundPlaylists ?? const []);
 
     final saved = await showDialog<SyncTarget>(
@@ -95,17 +94,12 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       const SizedBox(height: 8),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('清理歌单中已移出的歌曲'),
-                        subtitle: const Text('仅清理本同步清单记录的文件'),
+                        title: const Text('自动删除歌单里已移除的歌'),
+                        subtitle: const Text(
+                          '从云端歌单删掉的歌，同步时也会从这个文件夹里删掉（不会动你手动放进去的歌）',
+                        ),
                         value: deleteOrphaned,
                         onChanged: (v) => setModalState(() => deleteOrphaned = v),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('在本地仓库保留母版缓存'),
-                        subtitle: const Text('关闭则下载并写入目标目录后立即删除本地临时文件'),
-                        value: keepLocalCache,
-                        onChanged: (v) => setModalState(() => keepLocalCache = v),
                       ),
                       const Divider(),
                       Row(
@@ -182,7 +176,6 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       format: format,
                       boundPlaylists: bound,
                       deleteOrphanedOnDevice: deleteOrphaned,
-                      keepLocalCache: keepLocalCache,
                       lastSyncedAt: existing?.lastSyncedAt,
                     ));
                   },
@@ -303,6 +296,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
           repoRoot: repoRoot,
           plan: plan,
           masterQuality: widget.appState.settings.preferredQuality,
+          keepLocalCache: widget.appState.settings.keepSyncLocalCache,
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
           },
@@ -361,11 +355,11 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               Text('需下载并同步：${plan.needTransferCount} 首'),
               Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),
               if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty)
-                Text('歌单已移出待清理：${plan.orphanedTracks.length} 首'),
+                Text('歌单已移出待删除：${plan.orphanedTracks.length} 首'),
               Text(
-                target.keepLocalCache
-                    ? '本地缓存：保留在母版仓库'
-                    : '本地缓存：直写后立即删除临时文件',
+                widget.appState.settings.keepSyncLocalCache
+                    ? '同步模式：保留电脑本地缓存'
+                    : '同步模式：省空间直写（写完自动清理临时文件）',
               ),
             ],
           ),
@@ -390,6 +384,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         repoRoot: repoRoot,
         plan: plan,
         masterQuality: widget.appState.settings.preferredQuality,
+        keepLocalCache: widget.appState.settings.keepSyncLocalCache,
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },
@@ -447,7 +442,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           Text(
-                            '每个文件夹对应绑定云端歌单，通过目录内清单增量对比，默认不占本地空间',
+                            '每个文件夹对应绑定歌单，按目录内清单比对增量更新（当前：${widget.appState.settings.keepSyncLocalCache ? '本地缓存复用模式' : '省空间直写模式'}，可在设置中切换）',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -577,7 +572,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 ),
                               ),
                               Text(
-                                '格式：${target.format.label} · ${target.keepLocalCache ? '保留本地缓存' : '无本地缓存'} · 歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
+                                '格式：${target.format.label} · 歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(

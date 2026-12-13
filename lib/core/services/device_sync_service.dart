@@ -232,6 +232,7 @@ class DeviceSyncService {
     required String repoRoot,
     required SyncPlan plan,
     required AudioQuality masterQuality,
+    bool keepLocalCache = false,
     void Function(SyncProgress progress)? onProgress,
   }) async {
     final target = plan.target;
@@ -274,7 +275,7 @@ class DeviceSyncService {
         Directory? tempStageDir;
         try {
           final String downloadDir;
-          if (target.keepLocalCache) {
+          if (keepLocalCache) {
             await mastersDir(repoRoot).create(recursive: true);
             downloadDir = mastersDir(repoRoot).path;
           } else {
@@ -287,7 +288,7 @@ class DeviceSyncService {
           final toDownload = <Track>[];
           final existingMasters = <String, File>{};
           for (final track in chunk) {
-            if (target.keepLocalCache) {
+            if (keepLocalCache) {
               final m = await findMasterFile(repoRoot, track);
               if (m != null) {
                 existingMasters[track.uniqueKey] = m;
@@ -313,7 +314,7 @@ class DeviceSyncService {
               tracks: toDownload,
               targetDirectory: downloadDir,
               quality: masterQuality,
-              filenameTemplate: target.keepLocalCache
+              filenameTemplate: keepLocalCache
                   ? '{artist} - {title} [{platform}_{id}]'
                   : '{platform}_{id}',
             );
@@ -362,7 +363,7 @@ class DeviceSyncService {
             }
 
             try {
-              final transcodeOutDir = target.keepLocalCache &&
+              final transcodeOutDir = keepLocalCache &&
                       target.format.bitrate != null
                   ? Directory(p.join(
                       convertedDir(repoRoot).path,
