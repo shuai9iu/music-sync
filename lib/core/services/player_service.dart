@@ -6,6 +6,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' as services;
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
@@ -114,13 +115,31 @@ class PlayerService extends ChangeNotifier {
       if (_queue.isEmpty) return;
       if (_loopMode == PlayLoopMode.single) {
         final t = _currentTrack;
-        if (t != null) playTrack(t);
+        if (t != null) {
+          unawaited(playTrack(t));
+        }
       } else {
-        playNext();
+        unawaited(playNext());
       }
     });
     _player = player;
     return player;
+  }
+
+  Future<void> _resetPlayer() async {
+    await _posSub?.cancel();
+    await _durSub?.cancel();
+    await _stateSub?.cancel();
+    await _completeSub?.cancel();
+    _posSub = null;
+    _durSub = null;
+    _stateSub = null;
+    _completeSub = null;
+    final old = _player;
+    _player = null;
+    try {
+      await old?.dispose();
+    } catch (_) {}
   }
 
   Future<String> _registerStreamProxy(
@@ -273,10 +292,17 @@ class PlayerService extends ChangeNotifier {
             notifyListeners();
           }
         }).catchError((_) {});
-        await player.play(DeviceFileSource(cachedPath));
-        _isLoading = false;
-        notifyListeners();
-        return;
+        try {
+          await player.play(DeviceFileSource(cachedPath));
+          _isLoading = false;
+          notifyListeners();
+          return;
+        } catch (_) {
+          // Evict broken cached file and re-resolve/re-download cleanly.
+          _decryptedPreviewCache.remove(track.uniqueKey);
+          await _resetPlayer();
+          if (mySeq != _playSeq) return;
+        }
       }
 
       final stream = await adapter.resolveTrackStream(track, AudioQuality.standard);
@@ -322,11 +348,12 @@ class PlayerService extends ChangeNotifier {
           stream,
         );
         if (mySeq != _playSeq) return;
+        final activePlayer = _ensurePlayer();
+        await activePlayer.play(DeviceFileSource(finalPath));
         if (_decryptedPreviewCache.length >= 24) {
           _decryptedPreviewCache.remove(_decryptedPreviewCache.keys.first);
         }
         _decryptedPreviewCache[track.uniqueKey] = finalPath;
-        await player.play(DeviceFileSource(finalPath));
       } else {
         final localUrl = await _registerStreamProxy(
           stream.url,
@@ -334,7 +361,8 @@ class PlayerService extends ChangeNotifier {
           stream.extension,
         );
         if (mySeq != _playSeq) return;
-        await player.play(UrlSource(localUrl));
+        final activePlayer = _ensurePlayer();
+        await activePlayer.play(UrlSource(localUrl));
       }
       _isLoading = false;
       notifyListeners();
@@ -342,13 +370,22 @@ class PlayerService extends ChangeNotifier {
       if (mySeq != _playSeq) return;
       if (e is DioException && CancelToken.isCancel(e)) return;
       _isLoading = false;
+      _isPlaying = false;
       if (e is PlatformException) {
         _error = e.message;
+      } else if (e is services.PlatformException) {
+        await _resetPlayer();
+        _error = e.code == 'LinuxAudioError'
+            ? '音频流加载失败（已重置播放器），请重试或切换下一首'
+            : (e.message ?? e.code);
       } else {
         final msg = e.toString();
-        _error = msg.contains('LinuxAudioError')
-            ? '播放流加载失败，请检查网络连接或稍后重试'
-            : msg;
+        if (msg.contains('LinuxAudioError')) {
+          await _resetPlayer();
+          _error = '播放流加载失败，请检查网络连接或稍后重试';
+        } else {
+          _error = msg;
+        }
       }
       notifyListeners();
     }
@@ -357,15 +394,24 @@ class PlayerService extends ChangeNotifier {
   Future<void> togglePlayPause() async {
     final player = _player;
     if (player == null) return;
-    if (_isPlaying) {
-      await player.pause();
-    } else {
-      await player.resume();
+    try {
+      if (_isPlaying) {
+        await player.pause();
+      } else {
+        await player.resume();
+      }
+    } catch (_) {
+      await _resetPlayer();
+      _isPlaying = false;
+      _error = '播放器状态异常，请重新点击播放';
+      notifyListeners();
     }
   }
 
   Future<void> seek(Duration position) async {
-    await _player?.seek(position);
+    try {
+      await _player?.seek(position);
+    } catch (_) {}
   }
 
   @override

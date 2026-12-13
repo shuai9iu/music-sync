@@ -131,6 +131,99 @@ class SodaDecryptor {
     return _Mp4Box(targetType, 0, 0, Uint8List(0));
   }
 
+  static List<int> _parseStco(Uint8List data) {
+    if (data.length < 8) return const [];
+    final count = _readUInt32BE(data, 4);
+    final out = <int>[];
+    for (var i = 0; i < count && 8 + i * 4 + 4 <= data.length; i++) {
+      out.add(_readUInt32BE(data, 8 + i * 4));
+    }
+    return out;
+  }
+
+  static List<int> _parseCo64(Uint8List data) {
+    if (data.length < 8) return const [];
+    final count = _readUInt32BE(data, 4);
+    final out = <int>[];
+    for (var i = 0; i < count && 8 + i * 8 + 8 <= data.length; i++) {
+      final hi = _readUInt32BE(data, 8 + i * 8);
+      final lo = _readUInt32BE(data, 8 + i * 8 + 4);
+      out.add((hi << 32) | lo);
+    }
+    return out;
+  }
+
+  static List<({int firstChunk, int samplesPerChunk})> _parseStsc(
+    Uint8List data,
+  ) {
+    if (data.length < 8) return const [];
+    final count = _readUInt32BE(data, 4);
+    final out = <({int firstChunk, int samplesPerChunk})>[];
+    for (var i = 0; i < count && 8 + i * 12 + 8 <= data.length; i++) {
+      final firstChunk = _readUInt32BE(data, 8 + i * 12);
+      final samplesPerChunk = _readUInt32BE(data, 8 + i * 12 + 4);
+      out.add((firstChunk: firstChunk, samplesPerChunk: samplesPerChunk));
+    }
+    return out;
+  }
+
+  static List<int> _computeSampleOffsets(
+    _Mp4Box stbl,
+    List<int> sampleSizes,
+    int fallbackStart,
+  ) {
+    final stcoBox = _findBox(stbl.data, 'stco');
+    final co64Box = _findBox(stbl.data, 'co64');
+    final stscBox = _findBox(stbl.data, 'stsc');
+
+    final chunkOffsets = !stcoBox.isEmpty
+        ? _parseStco(stcoBox.data)
+        : (!co64Box.isEmpty ? _parseCo64(co64Box.data) : const <int>[]);
+    final stscEntries = !stscBox.isEmpty
+        ? _parseStsc(stscBox.data)
+        : const <({int firstChunk, int samplesPerChunk})>[];
+
+    if (chunkOffsets.isEmpty || stscEntries.isEmpty) {
+      final offsets = <int>[];
+      var pos = fallbackStart;
+      for (final size in sampleSizes) {
+        offsets.add(pos);
+        pos += size;
+      }
+      return offsets;
+    }
+
+    final offsets = <int>[];
+    var sampleIdx = 0;
+    var stscIdx = 0;
+    for (var chunkNum = 1;
+        chunkNum <= chunkOffsets.length && sampleIdx < sampleSizes.length;
+        chunkNum++) {
+      while (stscIdx + 1 < stscEntries.length &&
+          stscEntries[stscIdx + 1].firstChunk <= chunkNum) {
+        stscIdx++;
+      }
+      final samplesInChunk = stscEntries[stscIdx].samplesPerChunk;
+      var pos = chunkOffsets[chunkNum - 1];
+      for (var s = 0;
+          s < samplesInChunk && sampleIdx < sampleSizes.length;
+          s++) {
+        offsets.add(pos);
+        pos += sampleSizes[sampleIdx];
+        sampleIdx++;
+      }
+    }
+
+    while (sampleIdx < sampleSizes.length) {
+      final prev = offsets.isEmpty
+          ? fallbackStart
+          : offsets.last + sampleSizes[sampleIdx - 1];
+      offsets.add(prev);
+      sampleIdx++;
+    }
+    return offsets;
+  }
+
   static List<int> _parseStsz(Uint8List data) {
     final sampleSize = _readUInt32BE(data, 4);
     final count = _readUInt32BE(data, 8);
@@ -209,19 +302,39 @@ class SodaDecryptor {
 
     final moov = _findBox(encryptedBuffer, 'moov');
     if (moov.isEmpty) throw StateError("MP4 解密失败: 找不到 'moov'");
-    final trak = _findBox(encryptedBuffer, 'trak', moov.offset + 8, moov.offset + moov.size);
-    final mdia = _findBox(encryptedBuffer, 'mdia', trak.offset + 8, trak.offset + trak.size);
-    final minf = _findBox(encryptedBuffer, 'minf', mdia.offset + 8, mdia.offset + mdia.size);
-    final stbl = _findBox(encryptedBuffer, 'stbl', minf.offset + 8, minf.offset + minf.size);
-    final stsd = _findBox(encryptedBuffer, 'stsd', stbl.offset + 8, stbl.offset + stbl.size);
-    final stsz = _findBox(encryptedBuffer, 'stsz', stbl.offset + 8, stbl.offset + stbl.size);
-    var senc = _findBox(encryptedBuffer, 'senc', moov.offset + 8, moov.offset + moov.size);
-    if (senc.isEmpty) {
-      senc = _findBox(encryptedBuffer, 'senc', stbl.offset + 8, stbl.offset + stbl.size);
-    }
-    if (senc.isEmpty) throw StateError("MP4 解密失败: 找不到 'senc'");
     final mdat = _findBox(encryptedBuffer, 'mdat');
     if (mdat.isEmpty) throw StateError("MP4 解密失败: 找不到 'mdat'");
+
+    // Find the audio trak that contains 'senc' (or fall back to the first trak).
+    _Mp4Box trak = _Mp4Box('trak', 0, 0, Uint8List(0));
+    _Mp4Box stbl = _Mp4Box('stbl', 0, 0, Uint8List(0));
+    _Mp4Box stsd = _Mp4Box('stsd', 0, 0, Uint8List(0));
+    _Mp4Box stsz = _Mp4Box('stsz', 0, 0, Uint8List(0));
+    _Mp4Box senc = _findBox(encryptedBuffer, 'senc', moov.offset + 8, moov.offset + moov.size);
+
+    var trakPos = moov.offset + 8;
+    final moovEnd = moov.offset + moov.size;
+    while (trakPos + 8 <= moovEnd) {
+      final candidate = _findBox(encryptedBuffer, 'trak', trakPos, moovEnd);
+      if (candidate.isEmpty) break;
+      final mdia = _findBox(encryptedBuffer, 'mdia', candidate.offset + 8, candidate.offset + candidate.size);
+      final minf = _findBox(encryptedBuffer, 'minf', mdia.offset + 8, mdia.offset + mdia.size);
+      final candStbl = _findBox(encryptedBuffer, 'stbl', minf.offset + 8, minf.offset + minf.size);
+      final candSenc = _findBox(encryptedBuffer, 'senc', candStbl.offset + 8, candStbl.offset + candStbl.size);
+      if (trak.isEmpty || !candSenc.isEmpty) {
+        trak = candidate;
+        stbl = candStbl;
+        stsd = _findBox(encryptedBuffer, 'stsd', stbl.offset + 8, stbl.offset + stbl.size);
+        stsz = _findBox(encryptedBuffer, 'stsz', stbl.offset + 8, stbl.offset + stbl.size);
+        if (!candSenc.isEmpty) {
+          senc = candSenc;
+          break;
+        }
+      }
+      trakPos = candidate.offset + candidate.size;
+    }
+
+    if (senc.isEmpty) throw StateError("MP4 解密失败: 找不到 'senc'");
 
     final flacMeta = _scanForFlacMetadata(stsd.data);
     final isFlac = flacMeta.isNotEmpty;
@@ -231,14 +344,14 @@ class SodaDecryptor {
       throw StateError('MP4 解密失败: sample 数量与 IV 数量不匹配');
     }
 
+    final sampleOffsets = _computeSampleOffsets(stbl, sampleSizes, mdat.offset + 8);
     final decryptedSamples = <Uint8List>[];
-    var sampleOffset = mdat.offset + 8;
     for (var i = 0; i < sampleSizes.length; i++) {
       final size = sampleSizes[i];
+      final off = sampleOffsets[i];
       final encryptedSample =
-          Uint8List.sublistView(encryptedBuffer, sampleOffset, sampleOffset + size);
+          Uint8List.sublistView(encryptedBuffer, off, off + size);
       decryptedSamples.add(_aes128CtrDecrypt(key, ivs[i], encryptedSample));
-      sampleOffset += size;
     }
 
     if (isFlac) {
@@ -255,10 +368,10 @@ class SodaDecryptor {
       return SodaDecryptResult(bytes: builder.takeBytes(), extension: '.flac');
     } else {
       final out = Uint8List.fromList(encryptedBuffer);
-      var writePtr = mdat.offset + 8;
-      for (final s in decryptedSamples) {
-        out.setRange(writePtr, writePtr + s.length, s);
-        writePtr += s.length;
+      for (var i = 0; i < decryptedSamples.length; i++) {
+        final s = decryptedSamples[i];
+        final off = sampleOffsets[i];
+        out.setRange(off, off + s.length, s);
       }
       // Replace 'enca' with 'mp4a' inside stsd
       for (var i = stsd.offset; i + 4 <= stsd.offset + stsd.size; i++) {
