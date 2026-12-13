@@ -191,6 +191,50 @@ class NeteasePlatform extends MusicPlatformAdapter {
     return _eapiSend(path, params);
   }
 
+  Future<Map<String, dynamic>> _weapi(
+    String path,
+    Map<String, dynamic> params,
+  ) async {
+    await _ensureGuestFirst(path);
+    final csrf = _cookies['__csrf'] ?? '';
+    final payload = <String, dynamic>{
+      ...params,
+      if (csrf.isNotEmpty) 'csrf_token': csrf,
+    };
+    final enc = NeteaseCrypto.weapiParams(jsonEncode(payload));
+    final cookieMap = <String, String>{
+      'os': 'pc',
+      'appver': '3.1.17.204416',
+      'deviceId': _ensureDeviceId(),
+      ..._cookies,
+    };
+    final cookieHeader =
+        cookieMap.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+    final response = await _dio.post<dynamic>(
+      'https://music.163.com/weapi$path',
+      queryParameters: csrf.isNotEmpty ? {'csrf_token': csrf} : null,
+      data: {
+        'params': enc.params,
+        'encSecKey': enc.encSecKey,
+      },
+      options: Options(
+        contentType: Headers.formUrlEncodedContentType,
+        headers: {
+          'User-Agent': _userAgent,
+          'Referer': 'https://music.163.com',
+          'Cookie': cookieHeader,
+        },
+        responseType: ResponseType.plain,
+      ),
+    );
+    _absorbSetCookies(response.headers);
+    final raw = response.data?.toString() ?? '';
+    final decoded = jsonDecode(raw);
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw PlatformException('网易云返回格式异常');
+  }
+
   Future<Map<String, dynamic>> _eapiSend(
     String path,
     Map<String, dynamic> params,
@@ -372,9 +416,10 @@ class NeteasePlatform extends MusicPlatformAdapter {
     if (!RegExp(r'^1\d{10}$').hasMatch(mobile)) {
       throw PlatformException('请输入正确的 11 位手机号码');
     }
-    final res = await _eapiRaw('/sms/captcha/sent', {
-      'cellphone': mobile,
+    final res = await _weapi('/sms/captcha/sent', {
       'ctcode': '86',
+      'secrete': 'music_middleuser_pclogin',
+      'cellphone': mobile,
     });
     final code = (res['code'] as num?)?.toInt() ?? -1;
     if (code != 200) {
@@ -398,11 +443,14 @@ class NeteasePlatform extends MusicPlatformAdapter {
     if (mobile.isEmpty || captcha.isEmpty) {
       throw PlatformException('手机号和验证码不能为空');
     }
-    final res = await _eapiRaw('/login/cellphone', {
+    final res = await _weapi('/w/login/cellphone', {
+      'type': '1',
+      'https': 'true',
       'phone': mobile,
       'countrycode': '86',
+      'remember': 'true',
+      'secureCaptcha': '',
       'captcha': captcha,
-      'rememberLogin': 'true',
     });
     return _finishDirectLogin(res, actionLabel: '网易云验证码登录');
   }
@@ -419,17 +467,22 @@ class NeteasePlatform extends MusicPlatformAdapter {
     final pwdMd5 = NeteaseCrypto.md5Hex(password);
     final Map<String, dynamic> res;
     if (user.contains('@')) {
-      res = await _eapiRaw('/login', {
-        'email': user,
+      res = await _eapiRaw('/w/login', {
+        'type': '0',
+        'https': 'true',
+        'username': user,
         'password': pwdMd5,
         'rememberLogin': 'true',
       });
     } else {
-      res = await _eapiRaw('/login/cellphone', {
+      res = await _weapi('/w/login/cellphone', {
+        'type': '1',
+        'https': 'true',
         'phone': user,
         'countrycode': '86',
+        'remember': 'true',
+        'secureCaptcha': '',
         'password': pwdMd5,
-        'rememberLogin': 'true',
       });
     }
     return _finishDirectLogin(res, actionLabel: '网易云密码登录');
