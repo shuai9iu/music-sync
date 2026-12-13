@@ -716,8 +716,14 @@ class NeteasePlatform extends MusicPlatformAdapter {
         'ytv': -1,
         'yrv': -1,
       });
-      final lrc = (res['lrc'] as Map<String, dynamic>?)?['lyric']?.toString();
-      return (lrc != null && lrc.trim().isNotEmpty) ? lrc : null;
+      final lrc =
+          ((res['lrc'] as Map<String, dynamic>?)?['lyric']?.toString() ?? '')
+              .trim();
+      if (lrc.isEmpty) return null;
+      final tlyric =
+          ((res['tlyric'] as Map<String, dynamic>?)?['lyric']?.toString() ?? '')
+              .trim();
+      return tlyric.isNotEmpty ? '$lrc\n$tlyric' : lrc;
     } catch (_) {
       return null;
     }

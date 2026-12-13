@@ -628,15 +628,35 @@ class BodianPlatform extends MusicPlatformAdapter {
             resp.data is String ? jsonDecode(resp.data as String) : resp.data;
         final list = data?['data']?['lrclist'] as List<dynamic>? ?? const [];
         if (list.isEmpty) continue;
-        final buf = StringBuffer();
+        final rawItems = <({int ms, String text})>[];
         for (final item in list.whereType<Map<String, dynamic>>()) {
           final timeSec = double.tryParse(item['time']?.toString() ?? '') ?? 0;
           final line = item['lineLyric']?.toString().trim() ?? '';
-          final totalMs = (timeSec * 1000).round();
-          final mm = (totalMs ~/ 60000).toString().padLeft(2, '0');
-          final ss = ((totalMs % 60000) ~/ 1000).toString().padLeft(2, '0');
-          final cc = ((totalMs % 1000) ~/ 10).toString().padLeft(2, '0');
-          buf.writeln('[$mm:$ss.$cc]$line');
+          if (line.isEmpty) continue;
+          rawItems.add((ms: (timeSec * 1000).round(), text: line));
+        }
+        if (rawItems.isEmpty) continue;
+        final hasCjk = RegExp(r'[\u4e00-\u9fff]');
+        final fixed = <({int ms, String text})>[];
+        for (var i = 0; i < rawItems.length; i++) {
+          final cur = rawItems[i];
+          if (i + 1 < rawItems.length &&
+              rawItems[i + 1].ms == cur.ms &&
+              hasCjk.hasMatch(cur.text) &&
+              !hasCjk.hasMatch(rawItems[i + 1].text) &&
+              fixed.isNotEmpty &&
+              !hasCjk.hasMatch(fixed.last.text)) {
+            fixed.add((ms: fixed.last.ms, text: cur.text));
+          } else {
+            fixed.add(cur);
+          }
+        }
+        final buf = StringBuffer();
+        for (final item in fixed) {
+          final mm = (item.ms ~/ 60000).toString().padLeft(2, '0');
+          final ss = ((item.ms % 60000) ~/ 1000).toString().padLeft(2, '0');
+          final cc = ((item.ms % 1000) ~/ 10).toString().padLeft(2, '0');
+          buf.writeln('[$mm:$ss.$cc]${item.text}');
         }
         final lrc = buf.toString().trim();
         if (lrc.isNotEmpty) return lrc;

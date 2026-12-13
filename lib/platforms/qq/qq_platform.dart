@@ -782,7 +782,16 @@ class QqPlatform extends MusicPlatformAdapter {
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       final b64 = data?['lyric']?.toString().trim() ?? '';
       if (b64.isEmpty) return null;
-      return utf8.decode(base64Decode(b64), allowMalformed: true);
+      final orig = utf8.decode(base64Decode(b64), allowMalformed: true).trim();
+      final transB64 = data?['trans']?.toString().trim() ?? '';
+      if (transB64.isNotEmpty) {
+        try {
+          final trans =
+              utf8.decode(base64Decode(transB64), allowMalformed: true).trim();
+          if (trans.isNotEmpty) return '$orig\n$trans';
+        } catch (_) {}
+      }
+      return orig.isEmpty ? null : orig;
     } catch (_) {
       return null;
     }

@@ -1515,9 +1515,21 @@ class SodaPlatform extends MusicPlatformAdapter {
             ? jsonDecode(seoResp.data as String) as Map<String, dynamic>
             : seoResp.data as Map<String, dynamic>?;
       }
-      final rawLyric = (payload?['lyric'] as Map?)?['content']?.toString() ?? '';
+      final lyricMap = payload?['lyric'] as Map?;
+      final rawLyric = lyricMap?['content']?.toString() ?? '';
       if (rawLyric.trim().isEmpty) return null;
-      final parsed = _parseSodaLyric(rawLyric);
+      var parsed = _parseSodaLyric(rawLyric);
+      final translations = lyricMap?['translations'];
+      if (translations is Map && translations.isNotEmpty) {
+        final transRaw = (translations['zh'] ??
+                translations['zh-Hans'] ??
+                translations['cn'] ??
+                translations.values.first)
+            ?.toString();
+        if (transRaw != null && transRaw.trim().isNotEmpty) {
+          parsed = '$parsed\n${_parseSodaLyric(transRaw)}';
+        }
+      }
       if (_lyricCache.length >= 200) {
         _lyricCache.remove(_lyricCache.keys.first);
       }
