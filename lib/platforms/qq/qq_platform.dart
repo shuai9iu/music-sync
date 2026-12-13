@@ -329,23 +329,123 @@ class QqPlatform extends MusicPlatformAdapter {
       return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期，请刷新');
     } else if (code == '0') {
       final jumpUrl = args.length > 2 ? args[2] : '';
-      if (jumpUrl.isNotEmpty) {
-        final jResp = await _dio.get<dynamic>(
-          jumpUrl,
-          options: Options(followRedirects: false, validateStatus: (_) => true),
+      if (jumpUrl.isEmpty) {
+        return const QrPollResult(
+          status: QrLoginStatus.failed,
+          message: 'QQ 登录跳转地址为空，请刷新重试',
         );
-        for (final line in jResp.headers.map['set-cookie'] ?? const <String>[]) {
-          final first = line.split(';').first;
-          final idx = first.indexOf('=');
-          if (idx > 0) {
-            _qrCookies[first.substring(0, idx).trim()] =
-                first.substring(idx + 1).trim();
-          }
+      }
+
+      // 1. Follow check_sig (no redirects) to collect p_skey / skey / uin
+      final jResp = await _dio.get<dynamic>(
+        jumpUrl,
+        options: Options(
+          followRedirects: false,
+          validateStatus: (_) => true,
+          headers: {'Referer': 'https://xui.ptlogin2.qq.com/'},
+        ),
+      );
+      for (final line in jResp.headers.map['set-cookie'] ?? const <String>[]) {
+        final first = line.split(';').first;
+        final idx = first.indexOf('=');
+        if (idx > 0) {
+          final k = first.substring(0, idx).trim();
+          final v = first.substring(idx + 1).trim();
+          if (v.isNotEmpty) _qrCookies[k] = v;
         }
       }
-      final combined =
+      final pSkey = _qrCookies['p_skey'] ?? '';
+      if (pSkey.isEmpty) {
+        return const QrPollResult(
+          status: QrLoginStatus.failed,
+          message: '未获取到 QQ 授权凭证 (p_skey)，请重试或改用 Cookie 登录',
+        );
+      }
+
+      // 2. OAuth2 authorize -> capture redirect code
+      final authCookie =
           _qrCookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-      _syncCookieFields(combined);
+      final uiBytes = List<int>.generate(16, (_) => _random.nextInt(256));
+      uiBytes[6] = (uiBytes[6] & 0x0f) | 0x40;
+      uiBytes[8] = (uiBytes[8] & 0x3f) | 0x80;
+      final uiHex = uiBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      final uiUuid = '${uiHex.substring(0, 8)}-${uiHex.substring(8, 12)}-'
+          '${uiHex.substring(12, 16)}-${uiHex.substring(16, 20)}-${uiHex.substring(20, 32)}';
+
+      final authResp = await _dio.post<dynamic>(
+        'https://graph.qq.com/oauth2.0/authorize',
+        data: {
+          'response_type': 'code',
+          'client_id': '100497308',
+          'redirect_uri':
+              'https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/',
+          'scope': 'get_user_info,get_app_friends',
+          'state': 'state',
+          'switch': '',
+          'from_ptlogin': '1',
+          'src': '1',
+          'update_auth': '1',
+          'openapi': '1010_1030',
+          'g_tk': _hash33(pSkey, 5381).toString(),
+          'auth_time': DateTime.now().millisecondsSinceEpoch.toString(),
+          'ui': uiUuid,
+        },
+        options: Options(
+          contentType: Headers.formUrlEncodedContentType,
+          followRedirects: false,
+          validateStatus: (_) => true,
+          headers: {
+            'Cookie': authCookie,
+            'Referer': 'https://graph.qq.com/',
+          },
+        ),
+      );
+      final location = authResp.headers.value('location') ?? '';
+      final codeMatch = RegExp(r'code=([^&]+)').firstMatch(location);
+      final authCode = codeMatch?.group(1) ?? '';
+      if (authCode.isEmpty) {
+        return const QrPollResult(
+          status: QrLoginStatus.failed,
+          message: 'QQ 授权码获取失败，请重试或改用 Cookie 登录',
+        );
+      }
+
+      // 3. Exchange OAuth code for QQ Music credential (musicid + musickey)
+      final loginResp = await _dio.post<dynamic>(
+        _musicuUrl,
+        data: jsonEncode({
+          'comm': {
+            ..._commParams(),
+            'tmeLoginType': 2,
+          },
+          'QQConnectLogin.LoginServer.QQLogin': {
+            'module': 'QQConnectLogin.LoginServer',
+            'method': 'QQLogin',
+            'param': {'code': authCode},
+          },
+        }),
+        options: Options(contentType: 'application/json; charset=utf-8'),
+      );
+      final loginJson = loginResp.data is String
+          ? jsonDecode(loginResp.data as String)
+          : loginResp.data;
+      final loginData =
+          loginJson?['QQConnectLogin.LoginServer.QQLogin']?['data']
+              as Map<String, dynamic>?;
+      final musicId =
+          (loginData?['str_musicid'] ?? loginData?['musicid'] ?? '').toString().trim();
+      final musicKey = (loginData?['musickey'] ?? '').toString().trim();
+      if (musicId.isEmpty || musicKey.isEmpty) {
+        return const QrPollResult(
+          status: QrLoginStatus.failed,
+          message: 'QQ 音乐凭证交换失败，请重试或改用 Cookie 登录',
+        );
+      }
+
+      _uin = musicId;
+      _musicKey = musicKey;
+      _cookie =
+          'uin=$musicId; musicid=$musicId; qqmusic_key=$musicKey; qm_keyst=$musicKey; musickey=$musicKey;';
       await refreshAccount();
       return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
     }

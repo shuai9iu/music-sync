@@ -37,6 +37,10 @@ class KuwoPlatform extends MusicPlatformAdapter {
 
   final Dio _dio;
   final Random _random = Random();
+  String _uid = '';
+  String _sid = '';
+  String _cookie = '';
+  PlatformAccount? _account;
 
   @override
   String get id => 'kuwo';
@@ -54,14 +58,15 @@ class KuwoPlatform extends MusicPlatformAdapter {
   Color get accentColor => const Color(0xFFFFB300);
 
   @override
-  String get loginHint => '酷我音乐支持免登录直接搜索、解析歌单与下载。';
+  String get loginHint =>
+      '在浏览器登录 kuwo.cn 后复制 Cookie（需包含 userid），或直接粘贴酷我用户数字 ID（userid）即可同步歌单。';
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
         supportsQrLogin: false,
-        supportsCookieLogin: false,
+        supportsCookieLogin: true,
         supportsSearch: true,
-        supportsUserPlaylists: false,
+        supportsUserPlaylists: true,
         supportsPlaylistLink: true,
         supportedQualities: [
           AudioQuality.lossless,
@@ -71,34 +76,134 @@ class KuwoPlatform extends MusicPlatformAdapter {
       );
 
   @override
-  PlatformAccount? get currentAccount => null;
+  PlatformAccount? get currentAccount => _account;
 
   @override
-  Future<void> restoreSession(Map<String, dynamic>? saved) async {}
+  Future<void> restoreSession(Map<String, dynamic>? saved) async {
+    _uid = '';
+    _sid = '';
+    _cookie = '';
+    _account = null;
+    if (saved == null) return;
+    _uid = (saved['uid'] as String?) ?? '';
+    _sid = (saved['sid'] as String?) ?? '';
+    _cookie = (saved['cookie'] as String?) ?? '';
+    if (saved['account'] is Map<String, dynamic>) {
+      _account = PlatformAccount.fromJson(saved['account'] as Map<String, dynamic>);
+    }
+  }
 
   @override
-  Map<String, dynamic>? exportSession() => null;
+  Map<String, dynamic>? exportSession() {
+    if (_uid.isEmpty && _account == null) return null;
+    return {
+      'uid': _uid,
+      'sid': _sid,
+      'cookie': _cookie,
+      'account': _account?.toJson(),
+    };
+  }
 
   @override
-  Future<PlatformAccount?> refreshAccount() async => null;
+  Future<PlatformAccount?> refreshAccount() async {
+    if (_uid.isEmpty) {
+      _account = null;
+      return null;
+    }
+    try {
+      final resp = await _dio.get<dynamic>(
+        'http://nplserver.kuwo.cn/pl.svc',
+        queryParameters: {
+          'op': 'getlistinfo',
+          'pn': '0',
+          'rn': '20',
+          'encode': 'utf8',
+          'keyset': 'pl2012',
+          'identity': 'kuwo',
+          'pcmp4': '1',
+          'vipver': 'MUSIC_9.1.1.2_BCS2',
+          'newver': '1',
+          'uid': _uid,
+          if (_sid.isNotEmpty) 'sid': _sid,
+        },
+        options: Options(headers: {
+          if (_cookie.isNotEmpty) 'Cookie': _cookie,
+        }),
+      );
+      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+      if (data is Map<String, dynamic>) {
+        final uname = _extractCookieVal(_cookie, ['uname3']) ?? '酷我用户 $_uid';
+        _account = PlatformAccount(
+          platformId: id,
+          userId: _uid,
+          nickname: Uri.decodeComponent(uname),
+          vipLabel: _sid.isNotEmpty ? '已登录' : 'UID 同步',
+          loggedInAt: DateTime.now(),
+        );
+        return _account;
+      }
+    } catch (_) {}
+    _account = PlatformAccount(
+      platformId: id,
+      userId: _uid,
+      nickname: '酷我用户 $_uid',
+      vipLabel: '已配置',
+      loggedInAt: DateTime.now(),
+    );
+    return _account;
+  }
+
+  String? _extractCookieVal(String raw, List<String> keys) {
+    for (final key in keys) {
+      final m = RegExp('(?:^|;\\s*)$key=([^;\\s]+)').firstMatch(raw);
+      if (m != null && (m.group(1)?.isNotEmpty ?? false)) {
+        return m.group(1)!;
+      }
+    }
+    return null;
+  }
 
   @override
   Future<QrLoginSession> startQrLogin() async {
-    throw PlatformException('酷我音乐无需登录，可直接搜索或解析歌单');
+    throw PlatformException('酷我音乐请使用 Cookie / 用户 ID 登录');
   }
 
   @override
   Future<QrPollResult> pollQrLogin(QrLoginSession session) async {
-    throw PlatformException('酷我音乐无需登录');
+    throw PlatformException('酷我音乐请使用 Cookie / 用户 ID 登录');
   }
 
   @override
   Future<PlatformAccount> loginWithCookie(String cookieInput) async {
-    throw PlatformException('酷我音乐无需登录，可直接搜索或解析歌单');
+    final raw = cookieInput.trim();
+    if (raw.isEmpty) throw PlatformException('请输入酷我 Cookie 或用户数字 ID');
+    if (RegExp(r'^\d+$').hasMatch(raw)) {
+      _uid = raw;
+      _sid = '';
+      _cookie = 'userid=$raw;';
+    } else {
+      final uid = _extractCookieVal(raw, ['userid', 'uid', 't3kwid']);
+      if (uid == null || uid.isEmpty) {
+        throw PlatformException('Cookie 中缺少 userid 字段，请复制完整的 kuwo.cn Cookie 或直接输入用户数字 ID');
+      }
+      _uid = uid;
+      _sid = _extractCookieVal(raw, ['websid', 'sid']) ?? '';
+      _cookie = raw;
+    }
+    final acc = await refreshAccount();
+    if (acc == null) {
+      throw PlatformException('酷我账号校验失败，请检查 userid 是否有效');
+    }
+    return acc;
   }
 
   @override
-  Future<void> logout() async {}
+  Future<void> logout() async {
+    _uid = '';
+    _sid = '';
+    _cookie = '';
+    _account = null;
+  }
 
   Track _parseTrack(Map<String, dynamic> raw) {
     final ridRaw = (raw['MUSICRID'] ?? raw['musicrid'] ?? raw['rid'] ?? raw['id'] ?? '')
@@ -178,7 +283,52 @@ class KuwoPlatform extends MusicPlatformAdapter {
   }
 
   @override
-  Future<List<PlaylistSummary>> getUserPlaylists() async => const [];
+  Future<List<PlaylistSummary>> getUserPlaylists() async {
+    if (_uid.isEmpty) throw PlatformException('请先登录酷我音乐账号（或填入用户 ID）');
+    final results = <PlaylistSummary>[];
+    final seen = <String>{};
+    try {
+      final resp = await _dio.get<dynamic>(
+        'http://nplserver.kuwo.cn/pl.svc',
+        queryParameters: {
+          'op': 'getlistinfo',
+          'pn': '0',
+          'rn': '100',
+          'encode': 'utf8',
+          'keyset': 'pl2012',
+          'identity': 'kuwo',
+          'pcmp4': '1',
+          'vipver': 'MUSIC_9.1.1.2_BCS2',
+          'newver': '1',
+          'uid': _uid,
+          if (_sid.isNotEmpty) 'sid': _sid,
+        },
+        options: Options(headers: {
+          if (_cookie.isNotEmpty) 'Cookie': _cookie,
+        }),
+      );
+      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+      final list = (data?['playlist'] ?? data?['list'] ?? data?['data']) as List<dynamic>? ??
+          const [];
+      for (final pl in list.whereType<Map<String, dynamic>>()) {
+        final pid = (pl['id'] ?? pl['pid'] ?? '').toString().trim();
+        if (pid.isEmpty || !seen.add(pid)) continue;
+        final pic = (pl['pic'] ?? pl['img'] ?? '').toString().trim();
+        results.add(PlaylistSummary(
+          platformId: id,
+          playlistId: pid,
+          title: (pl['name'] ?? pl['title'] ?? '未命名歌单').toString().trim(),
+          coverUrl: pic.isNotEmpty ? pic : null,
+          trackCount: int.tryParse((pl['total'] ?? pl['songnum'] ?? '0').toString()) ?? 0,
+          creatorName: _account?.nickname ?? '',
+        ));
+      }
+    } catch (_) {}
+    if (results.isEmpty) {
+      throw PlatformException('未能拉取酷我个人歌单（若网页端受限，可直接复制歌单链接或 ID 到「发现下载」解析）');
+    }
+    return results;
+  }
 
   @override
   Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
