@@ -42,9 +42,12 @@ class WebViewLoginHelper {
         return WebViewLoginConfig(
           loginUrl: 'https://www.kugou.com/',
           hasRequiredCookies: (c) {
-            final hasT = (c['t'] ?? '').isNotEmpty;
+            final hasT = (c['t'] ?? c['token'] ?? '').isNotEmpty;
             final hasId = (c['KugouID'] ?? c['userid'] ?? '').isNotEmpty;
-            return hasT && hasId;
+            final kuGoo = c['KuGoo'] ?? '';
+            final hasCompound = kuGoo.contains('KugouID=') &&
+                (kuGoo.contains('t=') || kuGoo.contains('token='));
+            return (hasT && hasId) || hasCompound;
           },
         );
       case 'kuwo':
@@ -56,7 +59,9 @@ class WebViewLoginHelper {
       case 'soda':
         return WebViewLoginConfig(
           loginUrl: 'https://music.douyin.com/',
-          hasRequiredCookies: (c) => (c['sessionid'] ?? '').isNotEmpty,
+          hasRequiredCookies: (c) =>
+              (c['sessionid'] ?? c['sessionid_ss'] ?? c['sid_tt'] ?? '')
+                  .isNotEmpty,
         );
       default:
         return null;

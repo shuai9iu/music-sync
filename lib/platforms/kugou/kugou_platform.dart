@@ -333,6 +333,30 @@ class KugouPlatform extends MusicPlatformAdapter {
           if (v.isNotEmpty) _cookies[k] = v;
         }
       }
+      // 酷狗网页版常把核心凭据打包在 KuGoo=KugooID=...&t=...&NickName=... 中
+      final kugooCompound = _cookies['KuGoo'];
+      if (kugooCompound != null && kugooCompound.contains('=')) {
+        final decoded = Uri.decodeFull(kugooCompound);
+        for (final kv in decoded.split('&')) {
+          final idx = kv.indexOf('=');
+          if (idx > 0) {
+            final k = kv.substring(0, idx).trim();
+            final v = kv.substring(idx + 1).trim();
+            if (v.isNotEmpty) _cookies.putIfAbsent(k, () => v);
+          }
+        }
+      }
+      if ((_cookies['token'] ?? '').isEmpty && (_cookies['t'] ?? '').isNotEmpty) {
+        _cookies['token'] = _cookies['t']!;
+      }
+      if ((_cookies['userid'] ?? '').isEmpty &&
+          (_cookies['KugouID'] ?? '').isNotEmpty) {
+        _cookies['userid'] = _cookies['KugouID']!;
+      }
+      if ((_cookies['nickname'] ?? '').isEmpty &&
+          (_cookies['NickName'] ?? '').isNotEmpty) {
+        _cookies['nickname'] = _cookies['NickName']!;
+      }
     }
     final acc = await refreshAccount();
     if (acc == null) {

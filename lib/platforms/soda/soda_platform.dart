@@ -621,7 +621,8 @@ class SodaPlatform extends MusicPlatformAdapter {
   Future<PlatformAccount> loginWithCookie(String cookieInput) async {
     final raw = cookieInput.trim();
     if (raw.isEmpty) throw PlatformException('sessionid / Cookie 不能为空');
-    final match = RegExp(r'sessionid=([^;\s]+)').firstMatch(raw);
+    final match = RegExp(r'(?:sessionid|sessionid_ss|sid_tt)=([^;\s]+)')
+        .firstMatch(raw);
     _sessionId = match != null ? match.group(1)! : raw;
     final acc = await refreshAccount();
     if (acc == null) {
