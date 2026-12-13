@@ -263,7 +263,7 @@ class KugouPlatform extends MusicPlatformAdapter {
         baseUrl: 'https://kugouvip.kugou.com',
         path: '/v1/get_union_vip',
         params: {'busi_type': 'concept'},
-      );
+      ).timeout(const Duration(seconds: 4));
       final data = res['data'] as Map<String, dynamic>? ?? const {};
       final isVip = (data['is_vip'] as num?)?.toInt() == 1 ||
           (_cookies['vip_type'] ?? '0') != '0';

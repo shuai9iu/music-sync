@@ -57,7 +57,7 @@ class WebViewLoginHelper {
         return WebViewLoginConfig(
           loginUrl: 'https://www.kuwo.cn/',
           hasRequiredCookies: (c) =>
-              RegExp(r'^\d+$').hasMatch((c['userid'] ?? '').trim()),
+              RegExp(r'^\d+$').hasMatch((c['userid'] ?? c['qlogin_uid'] ?? '').trim()),
         );
       default:
         return null;
@@ -169,10 +169,12 @@ class WebViewLoginHelper {
           debugPrint('[WebViewLogin] ${adapter.id} cookie keys: $keysSig');
         }
         if (config.hasRequiredCookies(map)) {
+          debugPrint('[WebViewLogin] ${adapter.id} matched required cookies, logging in...');
           final cookieStr =
               map.entries.map((e) => '${e.key}=${e.value}').join('; ');
           try {
             await appState.loginWithCookie(adapter, cookieStr);
+            debugPrint('[WebViewLogin] ${adapter.id} loginWithCookie succeeded, closing webview');
             await finish(true);
             return;
           } catch (e) {

@@ -182,7 +182,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
       _sid = '';
       _cookie = 'userid=$raw;';
     } else {
-      final uid = _extractCookieVal(raw, ['userid', 'uid', 't3kwid']);
+      final uid = _extractCookieVal(raw, ['userid', 'uid', 't3kwid', 'qlogin_uid']);
       if (uid == null || uid.isEmpty) {
         throw PlatformException('Cookie 中缺少 userid 字段，请复制完整的 kuwo.cn Cookie 或直接输入用户数字 ID');
       }
