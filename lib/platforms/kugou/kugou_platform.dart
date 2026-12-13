@@ -530,21 +530,63 @@ class KugouPlatform extends MusicPlatformAdapter {
     if (uid == 0 || token.isEmpty) {
       throw PlatformException('请先登录酷狗音乐账号');
     }
-    final res = await _request(
-      path: '/v7/get_all_list',
-      method: 'POST',
-      extraHeaders: {'x-router': 'cloudlist.service.kugou.com'},
-      params: {'plat': 1, 'userid': uid, 'token': token},
-      data: {
-        'userid': uid,
-        'token': token,
-        'total_ver': 979,
-        'type': 2,
-        'page': 1,
-        'pagesize': 50,
-      },
-    );
-    final info = (res['data']?['info'] ?? res['data'] ?? const []) as List<dynamic>;
+
+    Future<Map<String, dynamic>> fetchList({required bool web}) {
+      final webAppId = int.tryParse(_cookies['a_id'] ?? '') ?? 1014;
+      return _request(
+        path: '/v7/get_all_list',
+        method: 'POST',
+        useWebSign: web,
+        extraHeaders: {'x-router': 'cloudlist.service.kugou.com'},
+        params: {
+          'plat': web ? 0 : 1,
+          if (web) 'appid': webAppId,
+          'userid': uid,
+          'token': token,
+        },
+        data: {
+          'userid': uid,
+          'token': token,
+          'total_ver': 979,
+          'type': 2,
+          'page': 1,
+          'pagesize': 50,
+        },
+      );
+    }
+
+    List<dynamic> extractInfo(Map<String, dynamic> res) {
+      final d = res['data'];
+      if (d is Map<String, dynamic>) {
+        final info = d['info'];
+        if (info is List<dynamic>) return info;
+      } else if (d is List<dynamic>) {
+        return d;
+      }
+      return const [];
+    }
+
+    var res = await fetchList(web: false);
+    var info = extractInfo(res);
+    if (info.isEmpty) {
+      final webRes = await fetchList(web: true);
+      final webInfo = extractInfo(webRes);
+      if (webInfo.isNotEmpty) {
+        res = webRes;
+        info = webInfo;
+      }
+    }
+
+    if (info.isEmpty) {
+      final errCode = (res['error_code'] as num?)?.toInt() ?? 0;
+      final status = (res['status'] as num?)?.toInt() ?? 1;
+      if (errCode != 0 || status == 0) {
+        throw PlatformException(
+          '酷狗个人歌单拉取失败（网页版 Token 权限受限，错误码 $errCode），建议退出后改用「扫码登录」',
+        );
+      }
+    }
+
     return info.whereType<Map<String, dynamic>>().map((pl) {
       return PlaylistSummary(
         platformId: id,
