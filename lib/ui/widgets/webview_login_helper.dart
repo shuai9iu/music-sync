@@ -44,7 +44,10 @@ class WebViewLoginHelper {
           hasRequiredCookies: (c) {
             final hasT = (c['t'] ?? c['token'] ?? '').isNotEmpty;
             final hasId = (c['KugouID'] ?? c['userid'] ?? '').isNotEmpty;
-            final kuGoo = c['KuGoo'] ?? '';
+            var kuGoo = c['KuGoo'] ?? '';
+            try {
+              kuGoo = Uri.decodeFull(kuGoo);
+            } catch (_) {}
             final hasCompound = kuGoo.contains('KugouID=') &&
                 (kuGoo.contains('t=') || kuGoo.contains('token='));
             return (hasT && hasId) || hasCompound;
@@ -55,13 +58,6 @@ class WebViewLoginHelper {
           loginUrl: 'https://www.kuwo.cn/',
           hasRequiredCookies: (c) =>
               RegExp(r'^\d+$').hasMatch((c['userid'] ?? '').trim()),
-        );
-      case 'soda':
-        return WebViewLoginConfig(
-          loginUrl: 'https://www.qishui.com/',
-          hasRequiredCookies: (c) =>
-              (c['sessionid'] ?? c['sessionid_ss'] ?? c['sid_tt'] ?? '')
-                  .isNotEmpty,
         );
       default:
         return null;
@@ -117,6 +113,7 @@ class WebViewLoginHelper {
 
     final completer = Completer<bool>();
     var checking = false;
+    var lastCookieKeys = '';
     Timer? timer;
 
     Future<void> finish(bool ok) async {
@@ -166,6 +163,11 @@ class WebViewLoginHelper {
             }
           }
         } catch (_) {}
+        final keysSig = (map.keys.toList()..sort()).join(',');
+        if (keysSig != lastCookieKeys) {
+          lastCookieKeys = keysSig;
+          debugPrint('[WebViewLogin] ${adapter.id} cookie keys: $keysSig');
+        }
         if (config.hasRequiredCookies(map)) {
           final cookieStr =
               map.entries.map((e) => '${e.key}=${e.value}').join('; ');
