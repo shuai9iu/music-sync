@@ -26,6 +26,35 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   SyncProgress? _progress;
   final Map<String, List<PlaylistSummary>> _playlistCache = {};
 
+  Future<T?> _showAnimatedDialog<T>({
+    required BuildContext context,
+    required WidgetBuilder builder,
+    bool barrierDismissible = true,
+  }) {
+    return showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: barrierDismissible,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (ctx, _, __) => builder(ctx),
+      transitionBuilder: (ctx, anim, secondaryAnim, child) {
+        final curved = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _openTargetEditor([SyncTarget? existing]) async {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final pathCtrl = TextEditingController(text: existing?.targetPath ?? '');
@@ -33,20 +62,31 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     var deleteOrphaned = existing?.deleteOrphanedOnDevice ?? false;
     final bound = List<PlaylistSummary>.from(existing?.boundPlaylists ?? const []);
 
-    final saved = await showDialog<SyncTarget>(
+    final saved = await _showAnimatedDialog<SyncTarget>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
+            final size = MediaQuery.sizeOf(ctx);
+            final isWide = size.width >= 760;
+            final dialogW =
+                isWide ? 600.0 : (size.width * 0.92).clamp(300.0, 480.0);
             return AlertDialog(
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
               title: Text(existing == null ? '添加同步文件夹' : '编辑同步文件夹'),
-              content: SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+              content: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: dialogW,
+                  maxHeight: size.height * 0.82,
+                ),
+                child: SizedBox(
+                  width: dialogW,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                       TextField(
                         controller: nameCtrl,
                         decoration: const InputDecoration(
@@ -131,22 +171,27 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         },
                       ),
                       const SizedBox(height: 6),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Theme.of(ctx).colorScheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          format.description,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.4,
-                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        switchInCurve: Curves.easeOutCubic,
+                        child: Container(
+                          key: ValueKey(format.id),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Theme.of(ctx).colorScheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            format.description,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.4,
+                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ),
@@ -207,6 +252,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         ),
                     ],
                   ),
+                ),
                 ),
               ),
               actions: [
@@ -281,7 +327,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             : 'all');
     var started = false;
 
-    return showDialog<List<PlaylistSummary>>(
+    return _showAnimatedDialog<List<PlaylistSummary>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
@@ -322,7 +368,17 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
           final showFilterBar =
               loggedAdapters.length + (bookmarked.isNotEmpty ? 1 : 0) > 1;
 
+          final size = MediaQuery.sizeOf(ctx);
+          final isWide = size.width >= 760;
+          final pickerW =
+              isWide ? 640.0 : (size.width * 0.9).clamp(300.0, 480.0);
+          final pickerH = isWide
+              ? (size.height * 0.68).clamp(440.0, 620.0)
+              : (size.height * 0.62).clamp(340.0, 480.0);
+
           return AlertDialog(
+            insetPadding:
+                const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
             title: Row(
               children: [
                 const Expanded(child: Text('选择要同步的歌单')),
@@ -341,8 +397,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               ],
             ),
             content: SizedBox(
-              width: 440,
-              height: 400,
+              width: pickerW,
+              height: pickerH,
               child: loggedAdapters.isEmpty && bookmarked.isEmpty
                   ? const Center(
                       child: Text('请先在“设置 → 平台账号”登录平台，或在“发现下载 → 链接解析”中收藏歌单'),
@@ -408,8 +464,12 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                           const SizedBox(height: 8),
                         ],
                         Expanded(
-                          child: ListView(
-                            children: [
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            switchInCurve: Curves.easeOutCubic,
+                            child: ListView(
+                              key: ValueKey(activeFilter),
+                              children: [
                               if (showBookmarked) ...[
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
@@ -568,6 +628,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                               ],
                             ],
                           ),
+                          ),
                         ),
                       ],
                     ),
@@ -658,7 +719,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
 
   Future<void> _showGuideDialog() async {
     final scheme = Theme.of(context).colorScheme;
-    await showDialog<void>(
+    await _showAnimatedDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Row(
@@ -739,7 +800,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         target: target,
       );
       if (!mounted) return;
-      final confirmed = await showDialog<bool>(
+      final confirmed = await _showAnimatedDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text('同步确认 · ${target.name}'),
@@ -867,40 +928,84 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               ),
             ),
           ),
-          if (_syncingTargetId != null && _progress != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _progress!.stage,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 6),
-                      LinearProgressIndicator(
-                        value: _progress!.total > 0
-                            ? _progress!.completed / _progress!.total
-                            : null,
-                      ),
-                      if (_progress!.currentItem.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          '${_progress!.currentItem} (${_progress!.completed}/${_progress!.total})',
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 12,
-                          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            child: (_syncingTargetId != null && _progress != null)
+                ? Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _progress!.stage,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (_progress!.total > 0)
+                                  Text(
+                                    '${_progress!.completed}/${_progress!.total}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            TweenAnimationBuilder<double>(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              tween: Tween<double>(
+                                end: _progress!.total > 0
+                                    ? (_progress!.completed / _progress!.total)
+                                        .clamp(0.0, 1.0)
+                                    : 0.0,
+                              ),
+                              builder: (context, value, _) {
+                                return LinearProgressIndicator(
+                                  value: _progress!.total > 0 ? value : null,
+                                  borderRadius: BorderRadius.circular(4),
+                                );
+                              },
+                            ),
+                            if (_progress!.currentItem.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                _progress!.currentItem,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
           Expanded(
             child: targets.isEmpty
                 ? SingleChildScrollView(
@@ -967,78 +1072,118 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       ),
                     ),
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: targets.length,
-                    itemBuilder: (context, index) {
-                      final target = targets[index];
-                      final isSyncing = _syncingTargetId == target.id;
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(Icons.folder_rounded, color: scheme.primary),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      target.name,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleMedium
-                                          ?.copyWith(fontWeight: FontWeight.bold),
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isWide = constraints.maxWidth >= 860;
+                      const pad = 16.0;
+                      const gap = 12.0;
+                      final contentW =
+                          (constraints.maxWidth - pad * 2).clamp(240.0, 2000.0);
+                      final cardW = isWide ? (contentW - gap) / 2 : contentW;
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(pad, 12, pad, 88),
+                        child: Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          children: [
+                            for (final target in targets)
+                              SizedBox(
+                                width: cardW,
+                                child: Card(
+                                  margin: EdgeInsets.zero,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(16),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(Icons.folder_rounded,
+                                                color: scheme.primary),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                target.name,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .titleMedium
+                                                    ?.copyWith(
+                                                        fontWeight:
+                                                            FontWeight.bold),
+                                              ),
+                                            ),
+                                            IconButton(
+                                              onPressed:
+                                                  _syncingTargetId == target.id
+                                                      ? null
+                                                      : () => _openTargetEditor(
+                                                          target),
+                                              icon: const Icon(
+                                                  Icons.edit_outlined),
+                                              tooltip: '编辑',
+                                            ),
+                                            IconButton(
+                                              onPressed:
+                                                  _syncingTargetId == target.id
+                                                      ? null
+                                                      : () => widget.appState
+                                                          .removeTarget(
+                                                              target.id),
+                                              icon: const Icon(
+                                                  Icons.delete_outline),
+                                              tooltip: '删除',
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          '目录：${target.targetPath}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: scheme.onSurfaceVariant,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '格式：${target.format.label}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: scheme.onSurfaceVariant,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: scheme.onSurfaceVariant,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: FilledButton.icon(
+                                            onPressed: _syncingTargetId != null
+                                                ? null
+                                                : () => _startSync(target),
+                                            icon:
+                                                const Icon(Icons.sync_rounded),
+                                            label: const Text('检查差异并同步'),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  IconButton(
-                                    onPressed: isSyncing
-                                        ? null
-                                        : () => _openTargetEditor(target),
-                                    icon: const Icon(Icons.edit_outlined),
-                                    tooltip: '编辑',
-                                  ),
-                                  IconButton(
-                                    onPressed: isSyncing
-                                        ? null
-                                        : () => widget.appState.removeTarget(target.id),
-                                    icon: const Icon(Icons.delete_outline),
-                                    tooltip: '删除',
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '目录：${target.targetPath}',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12.5,
                                 ),
                               ),
-                              Text(
-                                '格式：${target.format.label} · 歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: FilledButton.icon(
-                                  onPressed: _syncingTargetId != null
-                                      ? null
-                                      : () => _startSync(target),
-                                  icon: const Icon(Icons.sync_rounded),
-                                  label: const Text('检查差异并同步'),
-                                ),
-                              ),
-                            ],
-                          ),
+                          ],
                         ),
                       );
                     },
