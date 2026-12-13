@@ -764,6 +764,56 @@ class QqPlatform extends MusicPlatformAdapter {
 
   @override
   Future<String?> fetchLyrics(Track track) async {
+    String? mergeOrigAndTrans(String origB64, String transB64) {
+      if (origB64.isEmpty) return null;
+      final orig = utf8.decode(base64Decode(origB64), allowMalformed: true).trim();
+      if (orig.isEmpty) return null;
+      if (transB64.isEmpty) return orig;
+      try {
+        final rawTrans =
+            utf8.decode(base64Decode(transB64), allowMalformed: true).trim();
+        if (rawTrans.isEmpty) return orig;
+        final lrcLineReg = RegExp(r'^(\[\d{2}:\d{2}[.:]\d{2,3}\])(.*)$');
+        final cleanedLines = <String>[];
+        for (final line in rawTrans.split('\n')) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) continue;
+          final m = lrcLineReg.firstMatch(trimmed);
+          if (m != null) {
+            final text = m.group(2)!.trim();
+            if (text.isEmpty || text == '//') continue;
+          }
+          cleanedLines.add(trimmed);
+        }
+        final trans = cleanedLines.join('\n').trim();
+        if (trans.isNotEmpty) return '$orig\n$trans';
+      } catch (_) {}
+      return orig;
+    }
+
+    try {
+      final musicuData = await _postMusicu(
+        'music.musichallSong.PlayLyricInfo',
+        'GetPlayLyricInfo',
+        {
+          'songMID': track.songId,
+          'trans': 1,
+          'roma': 1,
+          'qrc': 0,
+          'crypt': 0,
+          'lrc_t': 0,
+          'cv': 2111,
+          'ct': 19,
+        },
+      );
+      final info = musicuData['music.musichallSong.PlayLyricInfo.GetPlayLyricInfo']
+          ?['data'] as Map<String, dynamic>?;
+      final b64 = info?['lyric']?.toString().trim() ?? '';
+      final transB64 = info?['trans']?.toString().trim() ?? '';
+      final merged = mergeOrigAndTrans(b64, transB64);
+      if (merged != null && merged.isNotEmpty) return merged;
+    } catch (_) {}
+
     try {
       final resp = await _dio.get<dynamic>(
         'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
@@ -781,17 +831,8 @@ class QqPlatform extends MusicPlatformAdapter {
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
       final b64 = data?['lyric']?.toString().trim() ?? '';
-      if (b64.isEmpty) return null;
-      final orig = utf8.decode(base64Decode(b64), allowMalformed: true).trim();
       final transB64 = data?['trans']?.toString().trim() ?? '';
-      if (transB64.isNotEmpty) {
-        try {
-          final trans =
-              utf8.decode(base64Decode(transB64), allowMalformed: true).trim();
-          if (trans.isNotEmpty) return '$orig\n$trans';
-        } catch (_) {}
-      }
-      return orig.isEmpty ? null : orig;
+      return mergeOrigAndTrans(b64, transB64);
     } catch (_) {
       return null;
     }
