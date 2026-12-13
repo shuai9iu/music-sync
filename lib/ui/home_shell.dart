@@ -242,17 +242,34 @@ class _MiniPlayerBar extends StatelessWidget {
                       height: 24,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  else if (player.error != null)
-                    Icon(Icons.error_outline_rounded, color: scheme.error)
-                  else
+                  else ...[
+                    if (player.error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Icon(Icons.error_outline_rounded, color: scheme.error),
+                      ),
+                    if (player.hasPrevious)
+                      IconButton(
+                        onPressed: player.playPrevious,
+                        tooltip: '上一首',
+                        icon: const Icon(Icons.skip_previous_rounded),
+                      ),
                     IconButton(
                       onPressed: player.togglePlayPause,
+                      tooltip: player.isPlaying ? '暂停' : '播放',
                       icon: Icon(
                         player.isPlaying
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
                       ),
                     ),
+                    if (player.hasNext)
+                      IconButton(
+                        onPressed: player.playNext,
+                        tooltip: '下一首',
+                        icon: const Icon(Icons.skip_next_rounded),
+                      ),
+                  ],
                 ],
               ),
             ),

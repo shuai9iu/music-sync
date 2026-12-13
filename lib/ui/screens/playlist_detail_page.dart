@@ -97,7 +97,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _playTrack(Track track) {
-    widget.appState.playerService.playTrack(track);
+    widget.appState.playerService.playTrack(track, queue: _tracks);
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(appState: widget.appState),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
@@ -11,6 +12,15 @@ import '../models/audio_quality.dart';
 import '../models/track.dart';
 import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
+
+enum PlayLoopMode {
+  sequence('顺序播放'),
+  single('单曲循环'),
+  shuffle('随机播放');
+
+  const PlayLoopMode(this.label);
+  final String label;
+}
 
 class _StreamTarget {
   const _StreamTarget(this.url, this.headers);
@@ -52,7 +62,12 @@ class PlayerService extends ChangeNotifier {
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<PlayerState>? _stateSub;
+  StreamSubscription<void>? _completeSub;
+  final Random _random = Random();
 
+  final List<Track> _queue = [];
+  int _queueIndex = -1;
+  PlayLoopMode _loopMode = PlayLoopMode.sequence;
   Track? _currentTrack;
   bool _isPlaying = false;
   bool _isLoading = false;
@@ -61,6 +76,11 @@ class PlayerService extends ChangeNotifier {
   String? _lyrics;
   String? _error;
 
+  List<Track> get queue => List.unmodifiable(_queue);
+  int get queueIndex => _queueIndex;
+  PlayLoopMode get loopMode => _loopMode;
+  bool get hasPrevious => _queue.length > 1;
+  bool get hasNext => _queue.length > 1;
   Track? get currentTrack => _currentTrack;
   bool get isPlaying => _isPlaying;
   bool get isLoading => _isLoading;
@@ -68,6 +88,12 @@ class PlayerService extends ChangeNotifier {
   Duration get duration => _duration;
   String? get lyrics => _lyrics;
   String? get error => _error;
+
+  void cycleLoopMode() {
+    final values = PlayLoopMode.values;
+    _loopMode = values[(_loopMode.index + 1) % values.length];
+    notifyListeners();
+  }
 
   AudioPlayer _ensurePlayer() {
     if (_player != null) return _player!;
@@ -83,6 +109,15 @@ class PlayerService extends ChangeNotifier {
     _stateSub = player.onPlayerStateChanged.listen((s) {
       _isPlaying = s == PlayerState.playing;
       notifyListeners();
+    });
+    _completeSub = player.onPlayerComplete.listen((_) {
+      if (_queue.isEmpty) return;
+      if (_loopMode == PlayLoopMode.single) {
+        final t = _currentTrack;
+        if (t != null) playTrack(t);
+      } else {
+        playNext();
+      }
     });
     _player = player;
     return player;
@@ -160,9 +195,58 @@ class PlayerService extends ChangeNotifier {
     }
   }
 
-  Future<void> playTrack(Track track) async {
+  Future<void> playNext() async {
+    if (_queue.isEmpty) return;
+    int nextIdx;
+    if (_loopMode == PlayLoopMode.shuffle && _queue.length > 1) {
+      nextIdx = _random.nextInt(_queue.length);
+      if (nextIdx == _queueIndex) {
+        nextIdx = (nextIdx + 1) % _queue.length;
+      }
+    } else {
+      nextIdx = (_queueIndex + 1) % _queue.length;
+    }
+    _queueIndex = nextIdx;
+    await playTrack(_queue[nextIdx]);
+  }
+
+  Future<void> playPrevious() async {
+    if (_queue.isEmpty) return;
+    final prevIdx = _queueIndex <= 0 ? _queue.length - 1 : _queueIndex - 1;
+    _queueIndex = prevIdx;
+    await playTrack(_queue[prevIdx]);
+  }
+
+  Future<void> playAt(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    _queueIndex = index;
+    await playTrack(_queue[index]);
+  }
+
+  Future<void> playTrack(Track track, {List<Track>? queue}) async {
     final adapter = _registry.byId(track.platformId);
     if (adapter == null) return;
+
+    if (queue != null && queue.isNotEmpty) {
+      _queue
+        ..clear()
+        ..addAll(queue);
+      _queueIndex = _queue.indexWhere((t) => t.uniqueKey == track.uniqueKey);
+      if (_queueIndex < 0) {
+        _queue.insert(0, track);
+        _queueIndex = 0;
+      }
+    } else {
+      final existing = _queue.indexWhere((t) => t.uniqueKey == track.uniqueKey);
+      if (existing >= 0) {
+        _queueIndex = existing;
+      } else {
+        _queue
+          ..clear()
+          ..add(track);
+        _queueIndex = 0;
+      }
+    }
 
     final mySeq = ++_playSeq;
     _playCancelToken?.cancel('switched_track');
@@ -289,6 +373,7 @@ class PlayerService extends ChangeNotifier {
     _posSub?.cancel();
     _durSub?.cancel();
     _stateSub?.cancel();
+    _completeSub?.cancel();
     _player?.dispose();
     _proxyServer?.close(force: true);
     _directHttp?.close(force: true);

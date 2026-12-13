@@ -285,7 +285,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       return TrackTile(
                         track: track,
                         onPlay: () {
-                          widget.appState.playerService.playTrack(track);
+                          widget.appState.playerService
+                              .playTrack(track, queue: _searchResults);
                           Navigator.of(context, rootNavigator: true).push(
                             MaterialPageRoute<void>(
                               builder: (_) => PlayerPage(appState: widget.appState),
