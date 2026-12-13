@@ -5,6 +5,7 @@ import '../../core/models/track.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/md3_pill_switcher.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({super.key, required this.appState});
@@ -326,39 +327,34 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildWideRightTabBar(PlayerService player) {
-    return SegmentedButton<int>(
-      showSelectedIcon: false,
+    return Md3PillSwitcher<int>(
+      selected: _wideRightTab,
+      onChanged: (v) => setState(() => _wideRightTab = v),
       segments: [
-        const ButtonSegment<int>(
+        const Md3PillSegment<int>(
           value: 0,
-          icon: Icon(Icons.lyrics_rounded),
-          label: Text('歌词'),
+          icon: Icons.lyrics_rounded,
+          label: '歌词',
         ),
-        ButtonSegment<int>(
+        Md3PillSegment<int>(
           value: 1,
-          icon: const Icon(Icons.queue_music_rounded),
-          label: Text('播放列表 (${player.queue.length})'),
+          icon: Icons.queue_music_rounded,
+          label: '播放列表 (${player.queue.length})',
         ),
       ],
-      selected: {_wideRightTab},
-      onSelectionChanged: (s) => setState(() => _wideRightTab = s.first),
     );
   }
 
   Widget _buildCompactTabStrip() {
-    return SegmentedButton<int>(
-      showSelectedIcon: false,
-      style: const ButtonStyle(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
+    return Md3PillSwitcher<int>(
+      compact: true,
+      selected: _compactTab,
+      onChanged: _goCompactTab,
       segments: const [
-        ButtonSegment<int>(value: 0, label: Text('列表')),
-        ButtonSegment<int>(value: 1, label: Text('封面')),
-        ButtonSegment<int>(value: 2, label: Text('歌词')),
+        Md3PillSegment<int>(value: 0, label: '列表'),
+        Md3PillSegment<int>(value: 1, label: '封面'),
+        Md3PillSegment<int>(value: 2, label: '歌词'),
       ],
-      selected: {_compactTab},
-      onSelectionChanged: (s) => _goCompactTab(s.first),
     );
   }
 

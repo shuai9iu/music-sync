@@ -5,6 +5,7 @@ import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/md3_pill_switcher.dart';
 import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/qr_login_dialog.dart';
 import '../widgets/track_tile.dart';
@@ -307,44 +308,38 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
 
-        // Mode A Sub-navigation (full-width responsive SegmentedButton)
+        // Mode A Sub-navigation (borderless MD3E tonal pill switcher)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-          child: SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<int>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity.compact,
+          child: Md3PillSwitcher<int>(
+            expanded: true,
+            compact: true,
+            selected: _section,
+            onChanged: (next) {
+              setState(() {
+                _section = next;
+                _error = null;
+              });
+              if (next == 1) _loadMyPlaylists();
+            },
+            segments: [
+              Md3PillSegment<int>(
+                value: 0,
+                enabled: platform.capabilities.supportsSearch,
+                icon: Icons.search_rounded,
+                label: '搜索',
               ),
-              segments: [
-                ButtonSegment(
-                  value: 0,
-                  enabled: platform.capabilities.supportsSearch,
-                  icon: const Icon(Icons.search_rounded, size: 18),
-                  label: const Text('搜索'),
-                ),
-                const ButtonSegment(
-                  value: 1,
-                  icon: Icon(Icons.library_music_rounded, size: 18),
-                  label: Text('我的歌单'),
-                ),
-                const ButtonSegment(
-                  value: 2,
-                  icon: Icon(Icons.link_rounded, size: 18),
-                  label: Text('链接解析'),
-                ),
-              ],
-              selected: {_section},
-              onSelectionChanged: (sel) {
-                final next = sel.first;
-                setState(() {
-                  _section = next;
-                  _error = null;
-                });
-                if (next == 1) _loadMyPlaylists();
-              },
-            ),
+              const Md3PillSegment<int>(
+                value: 1,
+                icon: Icons.library_music_rounded,
+                label: '我的歌单',
+              ),
+              const Md3PillSegment<int>(
+                value: 2,
+                icon: Icons.link_rounded,
+                label: '链接解析',
+              ),
+            ],
           ),
         ),
 
