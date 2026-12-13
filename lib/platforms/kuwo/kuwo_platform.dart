@@ -114,7 +114,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
       final resp = await _dio.get<dynamic>(
         'http://nplserver.kuwo.cn/pl.svc',
         queryParameters: {
-          'op': 'getlistinfo',
+          'op': 'getuserlist',
           'pn': '0',
           'rn': '20',
           'encode': 'utf8',
@@ -291,7 +291,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
       final resp = await _dio.get<dynamic>(
         'http://nplserver.kuwo.cn/pl.svc',
         queryParameters: {
-          'op': 'getlistinfo',
+          'op': 'getuserlist',
           'pn': '0',
           'rn': '100',
           'encode': 'utf8',
@@ -308,7 +308,8 @@ class KuwoPlatform extends MusicPlatformAdapter {
         }),
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
-      final list = (data?['playlist'] ?? data?['list'] ?? data?['data']) as List<dynamic>? ??
+      final list = (data?['plist'] ?? data?['playlist'] ?? data?['list'] ?? data?['data'])
+              as List<dynamic>? ??
           const [];
       for (final pl in list.whereType<Map<String, dynamic>>()) {
         final pid = (pl['id'] ?? pl['pid'] ?? '').toString().trim();
@@ -317,9 +318,12 @@ class KuwoPlatform extends MusicPlatformAdapter {
         results.add(PlaylistSummary(
           platformId: id,
           playlistId: pid,
-          title: (pl['name'] ?? pl['title'] ?? '未命名歌单').toString().trim(),
+          title: (pl['title'] ?? pl['name'] ?? '未命名歌单').toString().trim(),
           coverUrl: pic.isNotEmpty ? pic : null,
-          trackCount: int.tryParse((pl['total'] ?? pl['songnum'] ?? '0').toString()) ?? 0,
+          trackCount: int.tryParse(
+                (pl['musicnum'] ?? pl['total'] ?? pl['songnum'] ?? '0').toString(),
+              ) ??
+              0,
           creatorName: _account?.nickname ?? '',
         ));
       }

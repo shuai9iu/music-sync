@@ -69,6 +69,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       return;
     }
     setState(() {
+      if (_loadedPlaylistsFor != platform.id) {
+        _myPlaylists = [];
+      }
       _loading = true;
       _error = null;
     });
