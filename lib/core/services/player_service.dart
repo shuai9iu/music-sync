@@ -30,15 +30,22 @@ class _StreamTarget {
 }
 
 class PlayerService extends ChangeNotifier {
-  PlayerService({required PlatformRegistry registry}) : _registry = registry;
+  PlayerService({
+    required PlatformRegistry registry,
+    Future<void> Function(Map<String, dynamic> state)? onPersistState,
+  })  : _registry = registry,
+        _onPersistState = onPersistState;
 
   final PlatformRegistry _registry;
+  final Future<void> Function(Map<String, dynamic> state)? _onPersistState;
   AudioPlayer? _player;
   HttpServer? _proxyServer;
   HttpClient? _directHttp;
   Dio? _directDio;
   CancelToken? _playCancelToken;
   int _playSeq = 0;
+  bool _hasLoadedSource = false;
+  DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
   final Map<String, String> _decryptedPreviewCache = {};
   final Map<String, _StreamTarget> _targets = {};
   int _seq = 0;
@@ -94,6 +101,76 @@ class PlayerService extends ChangeNotifier {
     final values = PlayLoopMode.values;
     _loopMode = values[(_loopMode.index + 1) % values.length];
     notifyListeners();
+    _persistStateNow();
+  }
+
+  Map<String, dynamic> exportState() {
+    return {
+      'queue': _queue.take(500).map((t) => t.toJson()).toList(),
+      'queueIndex': _queueIndex,
+      'loopMode': _loopMode.name,
+      'positionMs': _position.inMilliseconds,
+      'durationMs': _duration.inMilliseconds,
+    };
+  }
+
+  void restoreState(Map<String, dynamic> state) {
+    final rawQueue = state['queue'];
+    if (rawQueue is! List || rawQueue.isEmpty) return;
+    final restoredQueue = rawQueue
+        .whereType<Map<String, dynamic>>()
+        .map(Track.fromJson)
+        .where((t) => t.songId.isNotEmpty)
+        .toList();
+    if (restoredQueue.isEmpty) return;
+
+    final idx = ((state['queueIndex'] as num?)?.toInt() ?? 0)
+        .clamp(0, restoredQueue.length - 1);
+    final loopName = state['loopMode']?.toString();
+    final loop = PlayLoopMode.values.firstWhere(
+      (m) => m.name == loopName,
+      orElse: () => PlayLoopMode.sequence,
+    );
+    final track = restoredQueue[idx];
+    final durMs = (state['durationMs'] as num?)?.toInt() ?? track.durationMs;
+    final posMs = ((state['positionMs'] as num?)?.toInt() ?? 0)
+        .clamp(0, durMs > 0 ? durMs : 1 << 30);
+
+    _queue
+      ..clear()
+      ..addAll(restoredQueue);
+    _queueIndex = idx;
+    _loopMode = loop;
+    _currentTrack = track;
+    _position = Duration(milliseconds: posMs);
+    _duration = Duration(milliseconds: durMs > 0 ? durMs : track.durationMs);
+    _isPlaying = false;
+    _isLoading = false;
+    _hasLoadedSource = false;
+    _error = null;
+    notifyListeners();
+
+    final adapter = _registry.byId(track.platformId);
+    adapter?.fetchLyrics(track).then((lrc) {
+      if (_currentTrack?.uniqueKey == track.uniqueKey) {
+        _lyrics = lrc;
+        notifyListeners();
+      }
+    }).catchError((_) {});
+  }
+
+  void _persistStateNow() {
+    if (_onPersistState == null || _currentTrack == null) return;
+    _lastPersistAt = DateTime.now();
+    unawaited(_onPersistState(exportState()).catchError((_) {}));
+  }
+
+  void _persistStateThrottled() {
+    if (_onPersistState == null || _currentTrack == null) return;
+    final now = DateTime.now();
+    if (now.difference(_lastPersistAt).inSeconds >= 3) {
+      _persistStateNow();
+    }
   }
 
   AudioPlayer _ensurePlayer() {
@@ -102,6 +179,7 @@ class PlayerService extends ChangeNotifier {
     _posSub = player.onPositionChanged.listen((d) {
       _position = d;
       notifyListeners();
+      _persistStateThrottled();
     });
     _durSub = player.onDurationChanged.listen((d) {
       _duration = d;
@@ -110,6 +188,9 @@ class PlayerService extends ChangeNotifier {
     _stateSub = player.onPlayerStateChanged.listen((s) {
       _isPlaying = s == PlayerState.playing;
       notifyListeners();
+      if (s == PlayerState.paused || s == PlayerState.stopped) {
+        _persistStateNow();
+      }
     });
     _completeSub = player.onPlayerComplete.listen((_) {
       if (_queue.isEmpty) return;
@@ -136,6 +217,7 @@ class PlayerService extends ChangeNotifier {
     _stateSub = null;
     _completeSub = null;
     final old = _player;
+    _hasLoadedSource = false;
     _player = null;
     try {
       await old?.dispose();
@@ -242,7 +324,11 @@ class PlayerService extends ChangeNotifier {
     await playTrack(_queue[index]);
   }
 
-  Future<void> playTrack(Track track, {List<Track>? queue}) async {
+  Future<void> playTrack(
+    Track track, {
+    List<Track>? queue,
+    Duration startPosition = Duration.zero,
+  }) async {
     final adapter = _registry.byId(track.platformId);
     if (adapter == null) return;
 
@@ -274,11 +360,13 @@ class PlayerService extends ChangeNotifier {
 
     _currentTrack = track;
     _isLoading = true;
+    _hasLoadedSource = false;
     _error = null;
-    _position = Duration.zero;
+    _position = startPosition;
     _duration = Duration(milliseconds: track.durationMs);
     _lyrics = null;
     notifyListeners();
+    _persistStateNow();
 
     try {
       final player = _ensurePlayer();
@@ -294,6 +382,10 @@ class PlayerService extends ChangeNotifier {
         }).catchError((_) {});
         try {
           await player.play(DeviceFileSource(cachedPath));
+          if (startPosition > Duration.zero) {
+            await player.seek(startPosition);
+          }
+          _hasLoadedSource = true;
           _isLoading = false;
           notifyListeners();
           return;
@@ -350,6 +442,10 @@ class PlayerService extends ChangeNotifier {
         if (mySeq != _playSeq) return;
         final activePlayer = _ensurePlayer();
         await activePlayer.play(DeviceFileSource(finalPath));
+        if (startPosition > Duration.zero) {
+          await activePlayer.seek(startPosition);
+        }
+        _hasLoadedSource = true;
         if (_decryptedPreviewCache.length >= 24) {
           _decryptedPreviewCache.remove(_decryptedPreviewCache.keys.first);
         }
@@ -363,6 +459,10 @@ class PlayerService extends ChangeNotifier {
         if (mySeq != _playSeq) return;
         final activePlayer = _ensurePlayer();
         await activePlayer.play(UrlSource(localUrl));
+        if (startPosition > Duration.zero) {
+          await activePlayer.seek(startPosition);
+        }
+        _hasLoadedSource = true;
       }
       _isLoading = false;
       notifyListeners();
@@ -392,6 +492,13 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> togglePlayPause() async {
+    if (!_hasLoadedSource) {
+      final track = _currentTrack;
+      if (track != null) {
+        await playTrack(track, startPosition: _position);
+      }
+      return;
+    }
     final player = _player;
     if (player == null) return;
     try {
@@ -409,13 +516,21 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> seek(Duration position) async {
+    if (!_hasLoadedSource) {
+      _position = position;
+      notifyListeners();
+      _persistStateNow();
+      return;
+    }
     try {
       await _player?.seek(position);
+      _persistStateNow();
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    _persistStateNow();
     _posSub?.cancel();
     _durSub?.cancel();
     _stateSub?.cancel();

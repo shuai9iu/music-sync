@@ -38,7 +38,10 @@ class AppState extends ChangeNotifier {
         ]);
     _downloadManager = DownloadManager(registry: _registry);
     _downloadManager.addListener(notifyListeners);
-    _playerService = PlayerService(registry: _registry);
+    _playerService = PlayerService(
+      registry: _registry,
+      onPersistState: (state) => _configStore.savePlaybackState(state),
+    );
     _syncService = DeviceSyncService(
       registry: _registry,
       downloadManager: _downloadManager,
@@ -92,6 +95,10 @@ class AppState extends ChangeNotifier {
 
     _targets = await _configStore.loadSyncTargets();
     _bookmarkedPlaylists = await _configStore.loadBookmarkedPlaylists();
+    final savedPlayback = await _configStore.loadPlaybackState();
+    if (savedPlayback != null) {
+      _playerService.restoreState(savedPlayback);
+    }
     _initialized = true;
     notifyListeners();
 

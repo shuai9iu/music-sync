@@ -147,4 +147,13 @@ class ConfigStore {
       playlists.map((pl) => pl.toJson()).toList(),
     );
   }
+
+  Future<Map<String, dynamic>?> loadPlaybackState() async {
+    final map = await _readJsonMap('playback_state.json');
+    return map.isEmpty ? null : map;
+  }
+
+  Future<void> savePlaybackState(Map<String, dynamic> state) async {
+    await _writeJson('playback_state.json', state);
+  }
 }
