@@ -189,10 +189,37 @@ class DeviceSyncService {
     required Directory outputDir,
   }) async {
     final ext = p.extension(sourceFile.path).toLowerCase();
-    if (format == DeviceTranscodeFormat.original ||
-        format.bitrate == null ||
-        !ffmpegReady ||
-        (ext == '.mp3' && format.bitrate == 320)) {
+    if (format == DeviceTranscodeFormat.original || !ffmpegReady) {
+      return sourceFile;
+    }
+
+    if (format == DeviceTranscodeFormat.flac) {
+      if (ext == '.flac') return sourceFile;
+      await outputDir.create(recursive: true);
+      final outName = track.formatFilename('{artist} - {title}', '.flac');
+      final outFile = File(p.join(outputDir.path, outName));
+      if (await outFile.exists()) return outFile;
+      final tmpFile = File('${outFile.path}.tmp.flac');
+      final result = await Process.run('ffmpeg', [
+        '-y',
+        '-i',
+        sourceFile.path,
+        '-vn',
+        '-codec:a',
+        'flac',
+        '-map_metadata',
+        '0',
+        tmpFile.path,
+      ]);
+      if (result.exitCode != 0 || !await tmpFile.exists()) {
+        if (await tmpFile.exists()) await tmpFile.delete();
+        return sourceFile;
+      }
+      await tmpFile.rename(outFile.path);
+      return outFile;
+    }
+
+    if (format.bitrate == null || (ext == '.mp3' && format.bitrate == 320)) {
       return sourceFile;
     }
 
@@ -406,11 +433,10 @@ class DeviceSyncService {
             }
 
             try {
-              final transcodeOutDir = keepLocalCache &&
-                      target.format.bitrate != null
+              final transcodeOutDir = keepLocalCache
                   ? Directory(p.join(
                       convertedDir(repoRoot).path,
-                      'mp3-${target.format.bitrate}k',
+                      target.format.id,
                     ))
                   : Directory(p.join(
                       (tempStageDir ?? await Directory.systemTemp.createTemp('music_sync_tc_')).path,

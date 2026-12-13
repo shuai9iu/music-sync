@@ -9,6 +9,7 @@ import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
 import '../../core/services/platform_storage_service.dart';
+import '../widgets/cached_cover_image.dart';
 
 class SyncManagerScreen extends StatefulWidget {
   const SyncManagerScreen({super.key, required this.appState});
@@ -22,6 +23,7 @@ class SyncManagerScreen extends StatefulWidget {
 class _SyncManagerScreenState extends State<SyncManagerScreen> {
   String? _syncingTargetId;
   SyncProgress? _progress;
+  final Map<String, List<PlaylistSummary>> _playlistCache = {};
 
   Future<void> _openTargetEditor([SyncTarget? existing]) async {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
@@ -224,57 +226,233 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     BuildContext context,
     List<PlaylistSummary> current,
   ) async {
-    final loaded = <PlaylistSummary>[];
-    for (final adapter in widget.appState.registry.all) {
-      if (adapter.isLoggedIn && adapter.capabilities.supportsUserPlaylists) {
-        try {
-          loaded.addAll(await adapter.getUserPlaylists());
-        } catch (_) {}
-      }
-    }
-    if (!context.mounted) return null;
+    final loggedAdapters = widget.appState.registry.all
+        .where((a) => a.isLoggedIn && a.capabilities.supportsUserPlaylists)
+        .toList();
 
     final selectedKeys = current.map((e) => e.uniqueKey).toSet();
     final mapByKey = <String, PlaylistSummary>{
       for (final p in current) p.uniqueKey: p,
-      for (final p in loaded) p.uniqueKey: p,
+      for (final list in _playlistCache.values)
+        for (final p in list) p.uniqueKey: p,
     };
+
+    final loadingPlatforms = <String>{
+      for (final a in loggedAdapters)
+        if (!_playlistCache.containsKey(a.id)) a.id,
+    };
+    final platformErrors = <String, String>{};
+    var activeFilter = loggedAdapters.length == 1
+        ? loggedAdapters.first.id
+        : 'all';
+    var started = false;
 
     return showDialog<List<PlaylistSummary>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
-          final items = mapByKey.values.toList();
+          void loadPlatform(String pid, {bool force = false}) {
+            final adapter = widget.appState.registry.byId(pid);
+            if (adapter == null) return;
+            if (!force && _playlistCache.containsKey(pid)) return;
+            loadingPlatforms.add(pid);
+            platformErrors.remove(pid);
+            adapter.getUserPlaylists().then((list) {
+              _playlistCache[pid] = list;
+              for (final p in list) {
+                mapByKey[p.uniqueKey] = p;
+              }
+              loadingPlatforms.remove(pid);
+              if (ctx.mounted) setModalState(() {});
+            }).catchError((Object e) {
+              loadingPlatforms.remove(pid);
+              platformErrors[pid] = e.toString();
+              if (ctx.mounted) setModalState(() {});
+            });
+          }
+
+          if (!started) {
+            started = true;
+            for (final a in loggedAdapters) {
+              loadPlatform(a.id);
+            }
+          }
+
+          final visibleAdapters = activeFilter == 'all'
+              ? loggedAdapters
+              : loggedAdapters.where((a) => a.id == activeFilter).toList();
+
           return AlertDialog(
-            title: const Text('选择要同步的歌单'),
+            title: Row(
+              children: [
+                const Expanded(child: Text('选择要同步的歌单')),
+                if (loggedAdapters.isNotEmpty)
+                  IconButton(
+                    tooltip: '刷新歌单',
+                    onPressed: () {
+                      setModalState(() {
+                        for (final a in loggedAdapters) {
+                          loadPlatform(a.id, force: true);
+                        }
+                      });
+                    },
+                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                  ),
+              ],
+            ),
             content: SizedBox(
-              width: 400,
-              height: 340,
-              child: items.isEmpty
-                  ? const Center(child: Text('请先在“设置 → 平台账号”或“发现下载”中登录至少一个音乐平台'))
-                  : ListView.builder(
-                      itemCount: items.length,
-                      itemBuilder: (_, idx) {
-                        final pl = items[idx];
-                        final checked = selectedKeys.contains(pl.uniqueKey);
-                        final adapter = widget.appState.registry.byId(pl.platformId);
-                        return CheckboxListTile(
-                          value: checked,
-                          title: Text(pl.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                            '${adapter?.shortName ?? pl.platformId} · ${pl.trackCount} 首',
+              width: 440,
+              height: 400,
+              child: loggedAdapters.isEmpty
+                  ? const Center(
+                      child: Text('请先在“设置 → 平台账号”或“发现下载”中登录至少一个音乐平台'),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (loggedAdapters.length > 1) ...[
+                          SizedBox(
+                            height: 40,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              children: [
+                                ChoiceChip(
+                                  showCheckmark: false,
+                                  label: const Text('全部平台'),
+                                  selected: activeFilter == 'all',
+                                  onSelected: (_) =>
+                                      setModalState(() => activeFilter = 'all'),
+                                ),
+                                const SizedBox(width: 8),
+                                for (final a in loggedAdapters) ...[
+                                  ChoiceChip(
+                                    showCheckmark: false,
+                                    avatar: loadingPlatforms.contains(a.id)
+                                        ? const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : Icon(
+                                            a.icon,
+                                            size: 16,
+                                            color: a.accentColor,
+                                          ),
+                                    label: Text(a.shortName),
+                                    selected: activeFilter == a.id,
+                                    onSelected: (_) =>
+                                        setModalState(() => activeFilter = a.id),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
+                              ],
+                            ),
                           ),
-                          onChanged: (v) {
-                            setModalState(() {
-                              if (v == true) {
-                                selectedKeys.add(pl.uniqueKey);
-                              } else {
-                                selectedKeys.remove(pl.uniqueKey);
-                              }
-                            });
-                          },
-                        );
-                      },
+                          const SizedBox(height: 8),
+                        ],
+                        Expanded(
+                          child: ListView(
+                            children: [
+                              for (final a in visibleAdapters) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+                                  child: Row(
+                                    children: [
+                                      Icon(a.icon, size: 18, color: a.accentColor),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        a.displayName,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      if (loadingPlatforms.contains(a.id))
+                                        const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      else
+                                        Text(
+                                          '${(_playlistCache[a.id] ?? const []).length} 个',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Theme.of(ctx)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (platformErrors[a.id] != null)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 4),
+                                    child: Text(
+                                      platformErrors[a.id]!,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Theme.of(ctx).colorScheme.error,
+                                      ),
+                                    ),
+                                  )
+                                else if (!loadingPlatforms.contains(a.id) &&
+                                    (_playlistCache[a.id] ?? const []).isEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 6),
+                                    child: Text(
+                                      '暂无歌单',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: Theme.of(ctx)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  for (final pl
+                                      in _playlistCache[a.id] ?? const <PlaylistSummary>[])
+                                    CheckboxListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(horizontal: 4),
+                                      secondary: CachedCoverImage(
+                                        url: pl.coverUrl,
+                                        width: 44,
+                                        height: 44,
+                                        borderRadius: 8,
+                                        fallbackIcon: Icons.queue_music_rounded,
+                                      ),
+                                      value: selectedKeys.contains(pl.uniqueKey),
+                                      title: Text(
+                                        pl.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      subtitle: Text('${pl.trackCount} 首歌曲'),
+                                      onChanged: (v) {
+                                        setModalState(() {
+                                          if (v == true) {
+                                            selectedKeys.add(pl.uniqueKey);
+                                          } else {
+                                            selectedKeys.remove(pl.uniqueKey);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                const Divider(height: 12),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
             ),
             actions: [
@@ -285,7 +463,10 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               FilledButton(
                 onPressed: () {
                   Navigator.of(ctx).pop(
-                    selectedKeys.map((k) => mapByKey[k]).whereType<PlaylistSummary>().toList(),
+                    selectedKeys
+                        .map((k) => mapByKey[k])
+                        .whereType<PlaylistSummary>()
+                        .toList(),
                   );
                 },
                 child: const Text('确定'),

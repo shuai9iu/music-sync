@@ -72,6 +72,7 @@ enum AudioQuality {
 
 enum DeviceTranscodeFormat {
   original(id: 'original', label: '原始最高音质（不转码）', bitrate: null),
+  flac(id: 'flac', label: 'FLAC 无损格式', bitrate: null),
   mp3_320(id: 'mp3_320', label: 'MP3 320 kbps（高音质）', bitrate: 320),
   mp3_192(id: 'mp3_192', label: 'MP3 192 kbps（均衡推荐）', bitrate: 192),
   mp3_128(id: 'mp3_128', label: 'MP3 128 kbps（省空间）', bitrate: 128),
