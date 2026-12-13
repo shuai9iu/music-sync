@@ -1,7 +1,8 @@
 import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../app/app_state.dart';
 import '../../core/services/player_service.dart';
@@ -19,6 +20,9 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage>
     with SingleTickerProviderStateMixin {
+  static ui.FragmentProgram? _flowingProgram;
+  static bool _shaderLoadTried = false;
+
   late final AnimationController _flowCtrl;
   bool _showLyrics = false;
 
@@ -27,14 +31,75 @@ class _PlayerPageState extends State<PlayerPage>
     super.initState();
     _flowCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 18),
+      duration: const Duration(seconds: 42),
     )..repeat();
+    _ensureFlowingShader();
+  }
+
+  Future<void> _ensureFlowingShader() async {
+    if (_flowingProgram != null || _shaderLoadTried) return;
+    _shaderLoadTried = true;
+    try {
+      final prog = await ui.FragmentProgram.fromAsset(
+        'shaders/flowing_background.frag',
+      );
+      _flowingProgram = prog;
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Headless test environment fallback.
+    }
   }
 
   @override
   void dispose() {
     _flowCtrl.dispose();
     super.dispose();
+  }
+
+  prism.LiquidGlassStyle _dockGlassStyle(ColorScheme scheme) {
+    return prism.LiquidGlassStyle(
+      tint: Colors.black.withValues(alpha: 0.36),
+      contrast: -0.35,
+      blur: 1.5,
+      haze: 0.72,
+      hazeBlur: 16.0,
+      refraction: 58,
+      bevel: 22,
+      saturation: 2.1,
+      brightness: 1.06,
+      rim: 0.42,
+      rimWidth: 1.35,
+      rimTail: 0.22,
+      rimFocus: 0.9,
+      rimAdded: 0.36,
+      dispersion: 4.5,
+      hairline: 0.2,
+      hairlineSide: 0.75,
+    );
+  }
+
+  prism.LiquidGlassStyle _pillGlassStyle({bool active = false, Color? tint}) {
+    return prism.LiquidGlassStyle(
+      tint: tint ??
+          (active ? Colors.white : Colors.black)
+              .withValues(alpha: active ? 0.24 : 0.30),
+      contrast: -0.25,
+      blur: 1.0,
+      haze: 0.58,
+      hazeBlur: 12.0,
+      refraction: 52,
+      bevel: 18,
+      saturation: 2.0,
+      brightness: 1.08,
+      rim: 0.48,
+      rimWidth: 1.3,
+      rimTail: 0.2,
+      rimFocus: 0.95,
+      rimAdded: 0.4,
+      dispersion: 5.0,
+      hairline: 0.22,
+      hairlineSide: 0.75,
+    );
   }
 
   List<({int ms, String text})> _parseTimedLyrics(String raw) {
@@ -57,7 +122,7 @@ class _PlayerPageState extends State<PlayerPage>
     return lines;
   }
 
-  void _openQueueSheet(BuildContext context, PlayerService player) {
+  void _openQueueSheet(BuildContext context, PlayerService player, ColorScheme scheme) {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
@@ -73,107 +138,116 @@ class _PlayerPageState extends State<PlayerPage>
               maxChildSize: 0.85,
               expand: false,
               builder: (ctx, scrollCtrl) {
-                return _LiquidGlassSurface(
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(28),
-                  ),
-                  blur: 30,
-                  tintOpacity: 0.18,
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 10),
-                      Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.35),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+                return prism.LiquidGlassScope(
+                  enabled: true,
+                  quality: prism.LiquidGlassQuality.ultra,
+                  child: prism.LiquidGlassHost(
+                    enabled: true,
+                    child: prism.LiquidGlass(
+                      style: _dockGlassStyle(scheme),
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(28),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 14, 16, 8),
-                        child: Row(
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Column(
                           children: [
-                            const Icon(
-                              Icons.queue_music_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '播放列表 (${queue.length})',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
+                            const SizedBox(height: 10),
+                            Container(
+                              width: 38,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.38),
+                                borderRadius: BorderRadius.circular(2),
                               ),
                             ),
-                            const Spacer(),
-                            Text(
-                              player.loopMode.label,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.72),
-                                fontSize: 12,
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 14, 16, 8),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.queue_music_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '播放列表 (${queue.length})',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    player.loopMode.label,
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.72),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                            Expanded(
+                              child: ListView.builder(
+                                controller: scrollCtrl,
+                                itemCount: queue.length,
+                                itemBuilder: (ctx, i) {
+                                  final item = queue[i];
+                                  final active = i == player.queueIndex;
+                                  return ListTile(
+                                    onTap: () {
+                                      player.playAt(i);
+                                      Navigator.of(ctx).pop();
+                                    },
+                                    leading: CachedCoverImage(
+                                      url: item.coverUrl,
+                                      width: 42,
+                                      height: 42,
+                                      borderRadius: 10,
+                                    ),
+                                    title: Text(
+                                      item.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: active
+                                            ? const Color(0xFF80F2D8)
+                                            : Colors.white,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      item.artistDisplay,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(alpha: 0.65),
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    trailing: active
+                                        ? const Icon(
+                                            Icons.equalizer_rounded,
+                                            color: Color(0xFF80F2D8),
+                                          )
+                                        : null,
+                                  );
+                                },
                               ),
                             ),
                           ],
                         ),
                       ),
-                      Divider(
-                        height: 1,
-                        color: Colors.white.withValues(alpha: 0.12),
-                      ),
-                      Expanded(
-                        child: ListView.builder(
-                          controller: scrollCtrl,
-                          itemCount: queue.length,
-                          itemBuilder: (ctx, i) {
-                            final item = queue[i];
-                            final active = i == player.queueIndex;
-                            return ListTile(
-                              onTap: () {
-                                player.playAt(i);
-                                Navigator.of(ctx).pop();
-                              },
-                              leading: CachedCoverImage(
-                                url: item.coverUrl,
-                                width: 42,
-                                height: 42,
-                                borderRadius: 10,
-                              ),
-                              title: Text(
-                                item.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: active
-                                      ? const Color(0xFF80F2D8)
-                                      : Colors.white,
-                                  fontWeight: active
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              subtitle: Text(
-                                item.artistDisplay,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.65),
-                                  fontSize: 12,
-                                ),
-                              ),
-                              trailing: active
-                                  ? const Icon(
-                                      Icons.equalizer_rounded,
-                                      color: Color(0xFF80F2D8),
-                                    )
-                                  : null,
-                            );
-                          },
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 );
               },
@@ -221,302 +295,323 @@ class _PlayerPageState extends State<PlayerPage>
             : const <({int ms, String text})>[];
 
         return Scaffold(
-          backgroundColor: const Color(0xFF0D1117),
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              // Flowing cover-tinted liquid background
-              if (track.coverUrl != null && track.coverUrl!.isNotEmpty)
-                Opacity(
-                  opacity: 0.55,
-                  child: CachedCoverImage(
-                    url: track.coverUrl,
-                    width: double.infinity,
-                    height: double.infinity,
-                    borderRadius: 0,
+          backgroundColor: const Color(0xFF0B0F17),
+          body: prism.LiquidGlassScope(
+            enabled: true,
+            quality: prism.LiquidGlassQuality.ultra,
+            child: prism.LiquidGlassHost(
+              enabled: true,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Real md3Music flowing_background.frag GPU shader
+                  AnimatedBuilder(
+                    animation: _flowCtrl,
+                    builder: (context, _) {
+                      return CustomPaint(
+                        painter: _FlowingShaderPainter(
+                          program: _flowingProgram,
+                          phase: _flowCtrl.value,
+                          primary: scheme.primary,
+                          secondary: scheme.secondary,
+                          tertiary: scheme.tertiary,
+                        ),
+                      );
+                    },
                   ),
-                ),
-              AnimatedBuilder(
-                animation: _flowCtrl,
-                builder: (context, _) {
-                  return CustomPaint(
-                    painter: _FlowingMeshPainter(
-                      phase: _flowCtrl.value,
-                      primary: scheme.primary,
-                      tertiary: scheme.tertiary,
-                      secondary: scheme.secondary,
+                  if (track.coverUrl != null && track.coverUrl!.isNotEmpty)
+                    Opacity(
+                      opacity: 0.24,
+                      child: ImageFiltered(
+                        imageFilter: ui.ImageFilter.blur(sigmaX: 44, sigmaY: 44),
+                        child: CachedCoverImage(
+                          url: track.coverUrl,
+                          width: double.infinity,
+                          height: double.infinity,
+                          borderRadius: 0,
+                        ),
+                      ),
                     ),
-                  );
-                },
-              ),
-              BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 52, sigmaY: 52),
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.30),
-                        Colors.black.withValues(alpha: 0.56),
-                      ],
+                  IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.20),
+                            Colors.black.withValues(alpha: 0.42),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
 
-              SafeArea(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 520),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
-                      child: Column(
-                        children: [
-                          // Top Liquid Glass Bar
-                          Row(
+                  SafeArea(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+                          child: Column(
                             children: [
-                              _LiquidGlassIconButton(
-                                icon: Icons.keyboard_arrow_down_rounded,
-                                tooltip: '收起播放器',
-                                onPressed: () => Navigator.of(context).pop(),
+                              // Top prism_ui LiquidGlass Bar
+                              Row(
+                                children: [
+                                  _PrismGlassIconButton(
+                                    style: _pillGlassStyle(),
+                                    icon: Icons.keyboard_arrow_down_rounded,
+                                    tooltip: '收起播放器',
+                                    onPressed: () => Navigator.of(context).pop(),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Center(
+                                      child: prism.LiquidGlass(
+                                        style: _pillGlassStyle(),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 7,
+                                          ),
+                                          child: Text(
+                                            player.queue.length > 1
+                                                ? '正在播放 · ${player.queueIndex + 1}/${player.queue.length}'
+                                                : '正在播放',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  if (hasLyrics) ...[
+                                    _PrismGlassIconButton(
+                                      style: _pillGlassStyle(active: _showLyrics),
+                                      icon: _showLyrics
+                                          ? Icons.album_rounded
+                                          : Icons.lyrics_rounded,
+                                      tooltip: _showLyrics ? '显示封面' : '显示歌词',
+                                      onPressed: () => setState(
+                                        () => _showLyrics = !_showLyrics,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  _PrismGlassIconButton(
+                                    style: _pillGlassStyle(),
+                                    icon: Icons.download_rounded,
+                                    tooltip: '下载该歌曲',
+                                    onPressed: () {
+                                      widget.appState.downloadTrack(track);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('已加入下载队列：${track.title}'),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 10),
+                              const SizedBox(height: 18),
+
+                              // Center Artwork or prism_ui LiquidGlass Lyrics Card
                               Expanded(
-                                child: Center(
-                                  child: _LiquidGlassSurface(
-                                    borderRadius: BorderRadius.circular(999),
-                                    blur: 18,
-                                    tintOpacity: 0.14,
+                                child: AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 280),
+                                  child: _showLyrics && hasLyrics
+                                      ? _buildLyricsGlassCard(
+                                          player,
+                                          timedLyrics,
+                                          posMs,
+                                          scheme,
+                                        )
+                                      : _buildArtworkStage(player, track),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+
+                              Text(
+                                track.title,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                track.album.isNotEmpty
+                                    ? '${track.artistDisplay} · ${track.album}'
+                                    : track.artistDisplay,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.74),
+                                  fontSize: 13.5,
+                                ),
+                              ),
+
+                              if (player.error != null) ...[
+                                const SizedBox(height: 10),
+                                prism.LiquidGlass(
+                                  style: _pillGlassStyle(
+                                    tint: const Color(0x66FF5252),
+                                  ),
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Padding(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 14,
-                                      vertical: 7,
+                                      vertical: 8,
                                     ),
                                     child: Text(
-                                      player.queue.length > 1
-                                          ? '正在播放 · ${player.queueIndex + 1}/${player.queue.length}'
-                                          : '正在播放',
+                                      player.error!,
+                                      textAlign: TextAlign.center,
                                       style: const TextStyle(
                                         color: Colors.white,
                                         fontSize: 12.5,
-                                        fontWeight: FontWeight.w500,
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
-                              if (hasLyrics) ...[
-                                _LiquidGlassIconButton(
-                                  icon: _showLyrics
-                                      ? Icons.album_rounded
-                                      : Icons.lyrics_rounded,
-                                  tooltip: _showLyrics ? '显示封面' : '显示歌词',
-                                  isActive: _showLyrics,
-                                  onPressed: () =>
-                                      setState(() => _showLyrics = !_showLyrics),
-                                ),
-                                const SizedBox(width: 8),
                               ],
-                              _LiquidGlassIconButton(
-                                icon: Icons.download_rounded,
-                                tooltip: '下载该歌曲',
-                                onPressed: () {
-                                  widget.appState.downloadTrack(track);
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('已加入下载队列：${track.title}'),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 18),
+                              const SizedBox(height: 16),
 
-                          // Center Artwork or Liquid Glass Lyrics Card
-                          Expanded(
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 280),
-                              child: _showLyrics && hasLyrics
-                                  ? _buildLyricsGlassCard(
-                                      player,
-                                      timedLyrics,
-                                      posMs,
-                                    )
-                                  : _buildArtworkStage(player, track),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-
-                          // Track Title & Artist
-                          Text(
-                            track.title,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: -0.2,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            track.album.isNotEmpty
-                                ? '${track.artistDisplay} · ${track.album}'
-                                : track.artistDisplay,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.72),
-                              fontSize: 13.5,
-                            ),
-                          ),
-
-                          if (player.error != null) ...[
-                            const SizedBox(height: 10),
-                            _LiquidGlassSurface(
-                              borderRadius: BorderRadius.circular(14),
-                              blur: 16,
-                              tintColor: const Color(0xFFFF5252),
-                              tintOpacity: 0.22,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                player.error!,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-
-                          // Bottom Liquid Glass Control Dock
-                          _LiquidGlassSurface(
-                            borderRadius: BorderRadius.circular(28),
-                            blur: 28,
-                            tintOpacity: 0.16,
-                            padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 4,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
-                                    ),
-                                    activeTrackColor: Colors.white,
-                                    inactiveTrackColor:
-                                        Colors.white.withValues(alpha: 0.24),
-                                    thumbColor: Colors.white,
-                                    overlayColor:
-                                        Colors.white.withValues(alpha: 0.16),
-                                  ),
-                                  child: Slider(
-                                    value: posMs.toDouble(),
-                                    max: totalMs.toDouble(),
-                                    onChanged: (v) => player.seek(
-                                      Duration(milliseconds: v.round()),
-                                    ),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                              // Bottom prism_ui LiquidGlass Control Dock
+                              prism.LiquidGlass(
+                                style: _dockGlassStyle(scheme),
+                                borderRadius: BorderRadius.circular(28),
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        formatDuration(posMs),
-                                        style: TextStyle(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.72),
-                                          fontSize: 11.5,
+                                      SliderTheme(
+                                        data: SliderTheme.of(context).copyWith(
+                                          trackHeight: 4,
+                                          thumbShape: const RoundSliderThumbShape(
+                                            enabledThumbRadius: 6,
+                                          ),
+                                          activeTrackColor: Colors.white,
+                                          inactiveTrackColor:
+                                              Colors.white.withValues(alpha: 0.24),
+                                          thumbColor: Colors.white,
+                                          overlayColor:
+                                              Colors.white.withValues(alpha: 0.16),
+                                        ),
+                                        child: Slider(
+                                          value: posMs.toDouble(),
+                                          max: totalMs.toDouble(),
+                                          onChanged: (v) => player.seek(
+                                            Duration(milliseconds: v.round()),
+                                          ),
                                         ),
                                       ),
-                                      Text(
-                                        formatDuration(totalMs),
-                                        style: TextStyle(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.72),
-                                          fontSize: 11.5,
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
                                         ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              formatDuration(posMs),
+                                              style: TextStyle(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.74),
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
+                                            Text(
+                                              formatDuration(totalMs),
+                                              style: TextStyle(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.74),
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceEvenly,
+                                        children: [
+                                          IconButton(
+                                            onPressed: player.cycleLoopMode,
+                                            tooltip: player.loopMode.label,
+                                            icon: Icon(
+                                              _loopIcon(player.loopMode),
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.85),
+                                              size: 22,
+                                            ),
+                                          ),
+                                          _PrismGlassIconButton(
+                                            style: _pillGlassStyle(),
+                                            icon: Icons.skip_previous_rounded,
+                                            size: 48,
+                                            iconSize: 28,
+                                            tooltip: '上一首',
+                                            onPressed: player.hasPrevious
+                                                ? player.playPrevious
+                                                : null,
+                                          ),
+                                          _LiquidGlassPlayButton(
+                                            isLoading: player.isLoading,
+                                            isPlaying: player.isPlaying,
+                                            onPressed: player.togglePlayPause,
+                                          ),
+                                          _PrismGlassIconButton(
+                                            style: _pillGlassStyle(),
+                                            icon: Icons.skip_next_rounded,
+                                            size: 48,
+                                            iconSize: 28,
+                                            tooltip: '下一首',
+                                            onPressed: player.hasNext
+                                                ? player.playNext
+                                                : null,
+                                          ),
+                                          IconButton(
+                                            onPressed: () => _openQueueSheet(
+                                              context,
+                                              player,
+                                              scheme,
+                                            ),
+                                            tooltip: '播放列表',
+                                            icon: Icon(
+                                              Icons.queue_music_rounded,
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.85),
+                                              size: 22,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
                                 ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceEvenly,
-                                  children: [
-                                    IconButton(
-                                      onPressed: player.cycleLoopMode,
-                                      tooltip: player.loopMode.label,
-                                      icon: Icon(
-                                        _loopIcon(player.loopMode),
-                                        color: Colors.white
-                                            .withValues(alpha: 0.85),
-                                        size: 22,
-                                      ),
-                                    ),
-                                    _LiquidGlassIconButton(
-                                      icon: Icons.skip_previous_rounded,
-                                      size: 48,
-                                      iconSize: 28,
-                                      tooltip: '上一首',
-                                      onPressed: player.hasPrevious
-                                          ? player.playPrevious
-                                          : null,
-                                    ),
-                                    _LiquidGlassPlayButton(
-                                      isLoading: player.isLoading,
-                                      isPlaying: player.isPlaying,
-                                      onPressed: player.togglePlayPause,
-                                    ),
-                                    _LiquidGlassIconButton(
-                                      icon: Icons.skip_next_rounded,
-                                      size: 48,
-                                      iconSize: 28,
-                                      tooltip: '下一首',
-                                      onPressed: player.hasNext
-                                          ? player.playNext
-                                          : null,
-                                    ),
-                                    IconButton(
-                                      onPressed: () =>
-                                          _openQueueSheet(context, player),
-                                      tooltip: '播放列表',
-                                      icon: Icon(
-                                        Icons.queue_music_rounded,
-                                        color: Colors.white
-                                            .withValues(alpha: 0.85),
-                                        size: 22,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       },
@@ -557,22 +652,24 @@ class _PlayerPageState extends State<PlayerPage>
     PlayerService player,
     List<({int ms, String text})> timedLyrics,
     int posMs,
+    ColorScheme scheme,
   ) {
     if (timedLyrics.isEmpty) {
-      return _LiquidGlassSurface(
+      return prism.LiquidGlass(
         key: const ValueKey('lyrics_plain'),
+        style: _dockGlassStyle(scheme),
         borderRadius: BorderRadius.circular(24),
-        blur: 22,
-        tintOpacity: 0.14,
-        padding: const EdgeInsets.all(20),
-        child: SingleChildScrollView(
-          child: Text(
-            player.lyrics!.trim(),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.85),
-              fontSize: 15,
-              height: 1.8,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(
+            child: Text(
+              player.lyrics!.trim(),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.86),
+                fontSize: 15,
+                height: 1.8,
+              ),
             ),
           ),
         ),
@@ -588,127 +685,82 @@ class _PlayerPageState extends State<PlayerPage>
       }
     }
 
-    return _LiquidGlassSurface(
+    return prism.LiquidGlass(
       key: const ValueKey('lyrics_timed'),
+      style: _dockGlassStyle(scheme),
       borderRadius: BorderRadius.circular(24),
-      blur: 22,
-      tintOpacity: 0.14,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      child: ListView.builder(
-        itemCount: timedLyrics.length,
-        itemBuilder: (context, i) {
-          final isActive = i == activeIdx;
-          return GestureDetector(
-            onTap: () => player.seek(Duration(milliseconds: timedLyrics[i].ms)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 7),
-              child: AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 220),
-                style: TextStyle(
-                  color: isActive
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.45),
-                  fontSize: isActive ? 17 : 14.5,
-                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
-                  height: 1.45,
-                ),
-                child: Text(
-                  timedLyrics[i].text,
-                  textAlign: TextAlign.center,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        child: ListView.builder(
+          itemCount: timedLyrics.length,
+          itemBuilder: (context, i) {
+            final isActive = i == activeIdx;
+            return GestureDetector(
+              onTap: () =>
+                  player.seek(Duration(milliseconds: timedLyrics[i].ms)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 220),
+                  style: TextStyle(
+                    color: isActive
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.46),
+                    fontSize: isActive ? 17 : 14.5,
+                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
+                    height: 1.45,
+                  ),
+                  child: Text(
+                    timedLyrics[i].text,
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _LiquidGlassSurface extends StatelessWidget {
-  const _LiquidGlassSurface({
-    super.key,
-    required this.child,
-    required this.borderRadius,
-    this.blur = 22,
-    this.tintColor = Colors.white,
-    this.tintOpacity = 0.14,
-    this.padding,
-  });
-
-  final Widget child;
-  final BorderRadius borderRadius;
-  final double blur;
-  final Color tintColor;
-  final double tintOpacity;
-  final EdgeInsetsGeometry? padding;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: borderRadius,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                tintColor.withValues(alpha: tintOpacity + 0.08),
-                tintColor.withValues(alpha: tintOpacity * 0.65),
-              ],
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.28),
-              width: 1.0,
-            ),
-          ),
-          child: child,
+            );
+          },
         ),
       ),
     );
   }
 }
 
-class _LiquidGlassIconButton extends StatelessWidget {
-  const _LiquidGlassIconButton({
+class _PrismGlassIconButton extends StatelessWidget {
+  const _PrismGlassIconButton({
+    required this.style,
     required this.icon,
     required this.onPressed,
     this.tooltip,
     this.size = 40,
     this.iconSize = 22,
-    this.isActive = false,
   });
 
+  final prism.LiquidGlassStyle style;
   final IconData icon;
   final VoidCallback? onPressed;
   final String? tooltip;
   final double size;
   final double iconSize;
-  final bool isActive;
 
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final btn = _LiquidGlassSurface(
-      borderRadius: BorderRadius.circular(size / 2),
-      blur: 18,
-      tintOpacity: isActive ? 0.26 : 0.14,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(size / 2),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Icon(
-            icon,
-            size: iconSize,
-            color: enabled
-                ? Colors.white
-                : Colors.white.withValues(alpha: 0.35),
+    final btn = prism.LiquidGlass(
+      style: style,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Icon(
+              icon,
+              size: iconSize,
+              color: enabled
+                  ? Colors.white
+                  : Colors.white.withValues(alpha: 0.35),
+            ),
           ),
         ),
       ),
@@ -743,13 +795,13 @@ class _LiquidGlassPlayButton extends StatelessWidget {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Colors.white.withValues(alpha: 0.92),
+              Colors.white.withValues(alpha: 0.94),
               Colors.white.withValues(alpha: 0.78),
             ],
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.white.withValues(alpha: 0.22),
+              color: Colors.white.withValues(alpha: 0.24),
               blurRadius: 18,
               spreadRadius: 1,
             ),
@@ -776,63 +828,88 @@ class _LiquidGlassPlayButton extends StatelessWidget {
   }
 }
 
-class _FlowingMeshPainter extends CustomPainter {
-  const _FlowingMeshPainter({
+class _FlowingShaderPainter extends CustomPainter {
+  const _FlowingShaderPainter({
+    required this.program,
     required this.phase,
     required this.primary,
-    required this.tertiary,
     required this.secondary,
+    required this.tertiary,
   });
 
+  final ui.FragmentProgram? program;
   final double phase;
   final Color primary;
-  final Color tertiary;
   final Color secondary;
+  final Color tertiary;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final prog = program;
+    if (prog == null) {
+      canvas.drawRect(
+        Offset.zero & size,
+        Paint()..color = const Color(0xFF0E131D),
+      );
+      return;
+    }
+    final shader = prog.fragmentShader();
     final t = phase * 2 * math.pi;
-    void drawOrb(Offset center, double radius, Color color) {
-      final paint = Paint()
-        ..shader = RadialGradient(
-          colors: [
-            color.withValues(alpha: 0.42),
-            color.withValues(alpha: 0.0),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: radius));
-      canvas.drawCircle(center, radius, paint);
+    final p0 = primary;
+    final p1 = secondary;
+    final p2 = tertiary;
+    final p3 = Color.lerp(primary, tertiary, 0.5) ?? primary;
+    const base = Color(0xFF0B0F17);
+
+    // Pack the exact 45 floats expected by md3Music shaders/flowing_background.frag
+    var i = 0;
+    void f(double v) => shader.setFloat(i++, v);
+    void c(Color col) {
+      f(col.r);
+      f(col.g);
+      f(col.b);
     }
 
-    final r = size.shortestSide * 0.65;
-    drawOrb(
-      Offset(
-        size.width * (0.28 + 0.18 * math.cos(t)),
-        size.height * (0.25 + 0.14 * math.sin(t)),
-      ),
-      r,
-      primary,
-    );
-    drawOrb(
-      Offset(
-        size.width * (0.72 + 0.16 * math.sin(t + 1.4)),
-        size.height * (0.52 + 0.16 * math.cos(t + 0.8)),
-      ),
-      r * 1.1,
-      tertiary,
-    );
-    drawOrb(
-      Offset(
-        size.width * (0.45 + 0.20 * math.cos(t + 3.0)),
-        size.height * (0.82 + 0.10 * math.sin(t + 2.2)),
-      ),
-      r * 0.9,
-      secondary,
-    );
+    f(size.width);
+    f(size.height); // uSize
+    f(1.0); // uMotion
+    f(0.0); // uDim
+    f(t);
+    f(t * 0.85); // uPhases
+    // uCentre0..3
+    f(0.26 + 0.18 * math.cos(t));
+    f(0.24 + 0.14 * math.sin(t));
+    f(0.74 + 0.16 * math.sin(t + 1.4));
+    f(0.32 + 0.16 * math.cos(t + 0.8));
+    f(0.30 + 0.18 * math.sin(t + 2.8));
+    f(0.76 + 0.14 * math.cos(t + 2.1));
+    f(0.72 + 0.16 * math.cos(t + 4.0));
+    f(0.74 + 0.14 * math.sin(t + 3.5));
+    // uPigment0..3 + uBase
+    c(p0);
+    c(p1);
+    c(p2);
+    c(p3);
+    c(base);
+    // uShape0..3 (inverse-radius 2x2 matrices)
+    for (var k = 0; k < 4; k++) {
+      final a = t * 0.3 + k * 0.8;
+      final ca = math.cos(a);
+      final sa = math.sin(a);
+      f(ca * 1.45);
+      f(-sa * 1.45);
+      f(sa * 1.15);
+      f(ca * 1.15);
+    }
+
+    canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+    shader.dispose();
   }
 
   @override
-  bool shouldRepaint(covariant _FlowingMeshPainter oldDelegate) =>
+  bool shouldRepaint(covariant _FlowingShaderPainter oldDelegate) =>
       oldDelegate.phase != phase ||
+      oldDelegate.program != program ||
       oldDelegate.primary != primary ||
       oldDelegate.tertiary != tertiary;
 }

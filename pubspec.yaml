@@ -45,6 +45,8 @@ dependencies:
   audioplayers: ^6.8.1
   desktop_webview_window: ^0.4.3
   webview_flutter: ^4.14.1
+  prism_ui:
+    path: third_party/prism_ui
 
 dev_dependencies:
   flutter_test:
@@ -67,6 +69,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  shaders:
+    - shaders/flowing_background.frag
 
   # To add assets to your application, add an assets section, like this:
   # assets:
