@@ -494,8 +494,13 @@ class QqPlatform extends MusicPlatformAdapter {
     final albumMid =
         (albumObj?['mid'] ?? raw['albummid'] ?? '').toString().trim();
     final pay = raw['pay'] as Map<String, dynamic>?;
-    final isVip = (pay?['pay_play'] as num?)?.toInt() == 1 ||
-        (pay?['pay_down'] as num?)?.toInt() == 1;
+    int payInt(String k) => (pay?[k] as num?)?.toInt() ?? 0;
+    final isVip = payInt('pay_play') != 0 ||
+        payInt('payplay') != 0 ||
+        payInt('pay_down') != 0 ||
+        payInt('paydown') != 0 ||
+        payInt('pay_month') != 0 ||
+        payInt('paymonth') != 0;
     final intervalSec = (raw['interval'] as num?)?.toInt() ?? 0;
 
     return Track(
