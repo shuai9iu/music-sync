@@ -34,8 +34,8 @@ class _PlayerPageState extends State<PlayerPage> {
     super.dispose();
   }
 
-  List<({int ms, String text})> _parseTimedLyrics(String raw) {
-    final lines = <({int ms, String text})>[];
+  List<({int ms, String text, String? translation})> _parseTimedLyrics(String raw) {
+    final entries = <({int ms, String text})>[];
     final reg = RegExp(r'\[(\d{2}):(\d{2})[.:](\d{2,3})\](.*)');
     for (final line in raw.split('\n')) {
       final m = reg.firstMatch(line.trim());
@@ -47,11 +47,35 @@ class _PlayerPageState extends State<PlayerPage> {
         final msFrac = fracStr.length == 2 ? frac * 10 : frac;
         final text = m.group(4)!.trim();
         if (text.isNotEmpty) {
-          lines.add((ms: min * 60000 + sec * 1000 + msFrac, text: text));
+          entries.add((ms: min * 60000 + sec * 1000 + msFrac, text: text));
         }
       }
     }
-    return lines;
+    if (entries.isEmpty) return const [];
+
+    // Group lines sharing the exact same timestamp (original + translation).
+    final grouped = <({int ms, String text, String? translation})>[];
+    final indexByMs = <int, int>{};
+    for (final e in entries) {
+      final existingIdx = indexByMs[e.ms];
+      if (existingIdx == null) {
+        indexByMs[e.ms] = grouped.length;
+        grouped.add((ms: e.ms, text: e.text, translation: null));
+      } else {
+        final prev = grouped[existingIdx];
+        if (prev.text == e.text) continue;
+        final nextTrans = prev.translation == null
+            ? e.text
+            : '${prev.translation}\n${e.text}';
+        grouped[existingIdx] = (
+          ms: prev.ms,
+          text: prev.text,
+          translation: nextTrans,
+        );
+      }
+    }
+    grouped.sort((a, b) => a.ms.compareTo(b.ms));
+    return grouped;
   }
 
   IconData _loopIcon(PlayLoopMode mode) {
@@ -724,7 +748,7 @@ class _TimedLyricsList extends StatefulWidget {
     required this.onSeek,
   });
 
-  final List<({int ms, String text})> lines;
+  final List<({int ms, String text, String? translation})> lines;
   final int activeIdx;
   final ColorScheme scheme;
   final ValueChanged<int> onSeek;
@@ -820,23 +844,49 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                     horizontal: 8,
                     vertical: 9,
                   ),
-                  child: AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 220),
-                    style: TextStyle(
-                      color: i == widget.activeIdx
-                          ? widget.scheme.primary
-                          : widget.scheme.onSurfaceVariant
-                              .withValues(alpha: 0.72),
-                      fontSize: i == widget.activeIdx ? 18 : 15,
-                      fontWeight: i == widget.activeIdx
-                          ? FontWeight.w700
-                          : FontWeight.w400,
-                      height: 1.45,
-                    ),
-                    child: Text(
-                      widget.lines[i].text,
-                      textAlign: TextAlign.left,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 220),
+                        style: TextStyle(
+                          color: i == widget.activeIdx
+                              ? widget.scheme.primary
+                              : widget.scheme.onSurfaceVariant
+                                  .withValues(alpha: 0.78),
+                          fontSize: i == widget.activeIdx ? 18 : 15,
+                          fontWeight: i == widget.activeIdx
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                          height: 1.4,
+                        ),
+                        child: Text(
+                          widget.lines[i].text,
+                          textAlign: TextAlign.left,
+                        ),
+                      ),
+                      if (widget.lines[i].translation != null) ...[
+                        const SizedBox(height: 3),
+                        AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 220),
+                          style: TextStyle(
+                            color: i == widget.activeIdx
+                                ? widget.scheme.primary.withValues(alpha: 0.84)
+                                : widget.scheme.onSurfaceVariant
+                                    .withValues(alpha: 0.56),
+                            fontSize: i == widget.activeIdx ? 14 : 12.5,
+                            fontWeight: i == widget.activeIdx
+                                ? FontWeight.w500
+                                : FontWeight.w400,
+                            height: 1.35,
+                          ),
+                          child: Text(
+                            widget.lines[i].translation!,
+                            textAlign: TextAlign.left,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
