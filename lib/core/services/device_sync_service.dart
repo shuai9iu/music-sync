@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
-import '../models/playlist.dart';
 import '../models/sync_target.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
@@ -14,21 +13,19 @@ import 'download_manager.dart';
 class SyncPlan {
   const SyncPlan({
     required this.target,
-    required this.playlistTracks,
     required this.uniqueTracks,
-    required this.missingInRepoCount,
-    required this.needTransferCount,
+    required this.needTransferTracks,
     required this.alreadySyncedCount,
-    required this.obsoleteFolders,
+    required this.orphanedTracks,
   });
 
   final SyncTarget target;
-  final Map<String, List<Track>> playlistTracks;
   final List<Track> uniqueTracks;
-  final int missingInRepoCount;
-  final int needTransferCount;
+  final List<Track> needTransferTracks;
   final int alreadySyncedCount;
-  final List<String> obsoleteFolders;
+  final List<({String key, String filename})> orphanedTracks;
+
+  int get needTransferCount => needTransferTracks.length;
 }
 
 class DeviceSyncService {
@@ -41,11 +38,11 @@ class DeviceSyncService {
   final PlatformRegistry _registry;
   final DownloadManager _downloadManager;
 
+  static const String folderManifestName = '.music-sync.json';
+
   Directory mastersDir(String repoRoot) => Directory(p.join(repoRoot, 'masters'));
   Directory convertedDir(String repoRoot) =>
       Directory(p.join(repoRoot, 'converted'));
-  File manifestFile(String repoRoot) =>
-      File(p.join(repoRoot, '.music-sync', 'manifest.json'));
 
   Future<File?> findMasterFile(String repoRoot, Track track) async {
     final dir = mastersDir(repoRoot);
@@ -77,120 +74,113 @@ class DeviceSyncService {
     }
   }
 
+  Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async {
+    final file = File(p.join(folderPath, folderManifestName));
+    if (!await file.exists()) return {};
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return {};
+  }
+
+  Map<String, dynamic> _extractTracksState(Map<String, dynamic> manifest) {
+    final raw = manifest['tracks'];
+    if (raw is Map<String, dynamic>) {
+      return Map<String, dynamic>.from(raw);
+    }
+    return {};
+  }
+
   Future<SyncPlan> buildPlan({
     required String repoRoot,
     required SyncTarget target,
   }) async {
     final targetDir = Directory(target.targetPath);
-    if (!await targetDir.exists()) {
-      throw StateError('设备目录不存在或未挂载：${target.targetPath}');
+    if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+      throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
     }
     if (target.boundPlaylists.isEmpty) {
-      throw StateError('该设备尚未绑定任何歌单，请先在设备设置中添加歌单。');
+      throw StateError('该文件夹尚未绑定云端歌单，请先在规则中绑定歌单。');
     }
 
-    final playlistTracks = <String, List<Track>>{};
     final uniqueByKey = <String, Track>{};
-
     for (final pl in target.boundPlaylists) {
       final adapter = _registry.byId(pl.platformId);
       if (adapter == null) continue;
       final detail = await adapter.getPlaylistDetail(pl.playlistId);
-      playlistTracks[pl.uniqueKey] = detail.tracks;
       for (final track in detail.tracks) {
         uniqueByKey.putIfAbsent(track.uniqueKey, () => track);
       }
     }
 
-    var missingInRepo = 0;
-    for (final track in uniqueByKey.values) {
-      final m = await findMasterFile(repoRoot, track);
-      if (m == null) missingInRepo++;
-    }
+    final manifest = await _readFolderManifest(target.targetPath);
+    final tracksState = _extractTracksState(manifest);
 
-    final stateFile = File(p.join(target.targetPath, '.music-sync.json'));
-    Map<String, dynamic> deviceState = {};
-    if (await stateFile.exists()) {
-      try {
-        deviceState = jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
-      } catch (_) {}
-    }
-    final devicePlaylists =
-        (deviceState['playlists'] as Map<String, dynamic>?) ?? {};
-
-    var needTransfer = 0;
+    final needTransfer = <Track>[];
     var alreadySynced = 0;
-    for (final pl in target.boundPlaylists) {
-      final folder = safeFileName(pl.title);
-      final plDir = Directory(p.join(target.targetPath, folder));
-      final plState =
-          (devicePlaylists[pl.uniqueKey] as Map<String, dynamic>?) ?? {};
-      final tracksState = (plState['tracks'] as Map<String, dynamic>?) ?? {};
-      for (final track in playlistTracks[pl.uniqueKey] ?? const <Track>[]) {
-        final record = tracksState[track.uniqueKey] as Map<String, dynamic>?;
-        final expectedName = record?['filename'] as String?;
-        if (expectedName != null &&
-            record?['format'] == target.format.id &&
-            await File(p.join(plDir.path, expectedName)).exists()) {
-          alreadySynced++;
-        } else {
-          needTransfer++;
-        }
+
+    for (final track in uniqueByKey.values) {
+      final record = tracksState[track.uniqueKey] as Map<String, dynamic>?;
+      final expectedName = record?['filename'] as String?;
+      if (expectedName != null &&
+          expectedName.isNotEmpty &&
+          record?['format'] == target.format.id &&
+          await File(p.join(target.targetPath, expectedName)).exists()) {
+        alreadySynced++;
+      } else {
+        needTransfer.add(track);
       }
     }
 
-    final activeKeys = target.boundPlaylists.map((e) => e.uniqueKey).toSet();
-    final obsolete = <String>[];
-    for (final entry in devicePlaylists.entries) {
-      if (!activeKeys.contains(entry.key) && entry.value is Map<String, dynamic>) {
-        final folder = entry.value['folder']?.toString();
-        if (folder != null && folder.isNotEmpty) {
-          obsolete.add(folder);
+    final orphaned = <({String key, String filename})>[];
+    for (final entry in tracksState.entries) {
+      if (!uniqueByKey.containsKey(entry.key) &&
+          entry.value is Map<String, dynamic>) {
+        final fname = entry.value['filename']?.toString() ?? '';
+        if (fname.isNotEmpty) {
+          orphaned.add((key: entry.key, filename: fname));
         }
       }
     }
 
     return SyncPlan(
       target: target,
-      playlistTracks: playlistTracks,
       uniqueTracks: uniqueByKey.values.toList(),
-      missingInRepoCount: missingInRepo,
-      needTransferCount: needTransfer,
+      needTransferTracks: needTransfer,
       alreadySyncedCount: alreadySynced,
-      obsoleteFolders: obsolete,
+      orphanedTracks: orphaned,
     );
   }
 
-  Future<File> _prepareArtifact({
-    required String repoRoot,
-    required File masterFile,
+  Future<File> _transcodeIfNeeded({
+    required File sourceFile,
     required Track track,
     required DeviceTranscodeFormat format,
     required bool ffmpegReady,
+    required Directory outputDir,
   }) async {
-    final ext = p.extension(masterFile.path).toLowerCase();
+    final ext = p.extension(sourceFile.path).toLowerCase();
     if (format == DeviceTranscodeFormat.original ||
         format.bitrate == null ||
         !ffmpegReady ||
         (ext == '.mp3' && format.bitrate == 320)) {
-      return masterFile;
+      return sourceFile;
     }
 
     final bitrate = format.bitrate!;
-    final cacheDir = Directory(p.join(convertedDir(repoRoot).path, 'mp3-${bitrate}k'));
-    await cacheDir.create(recursive: true);
-    final cachedName =
-        track.formatFilename('{artist} - {title} [{platform}_{id}]', '.mp3');
-    final cachedFile = File(p.join(cacheDir.path, cachedName));
-    if (await cachedFile.exists()) {
-      return cachedFile;
+    await outputDir.create(recursive: true);
+    final outName = track.formatFilename('{artist} - {title}', '.mp3');
+    final outFile = File(p.join(outputDir.path, outName));
+    if (await outFile.exists()) {
+      return outFile;
     }
 
-    final tmpFile = File('${cachedFile.path}.tmp.mp3');
+    final tmpFile = File('${outFile.path}.tmp.mp3');
     final result = await Process.run('ffmpeg', [
       '-y',
       '-i',
-      masterFile.path,
+      sourceFile.path,
       '-vn',
       '-codec:a',
       'libmp3lame',
@@ -202,10 +192,40 @@ class DeviceSyncService {
     ]);
     if (result.exitCode != 0 || !await tmpFile.exists()) {
       if (await tmpFile.exists()) await tmpFile.delete();
-      return masterFile;
+      return sourceFile;
     }
-    await tmpFile.rename(cachedFile.path);
-    return cachedFile;
+    await tmpFile.rename(outFile.path);
+    return outFile;
+  }
+
+  String _pickCleanFilename({
+    required Track track,
+    required String ext,
+    required Map<String, dynamic> tracksState,
+  }) {
+    final existing = tracksState[track.uniqueKey] as Map<String, dynamic>?;
+    final existingName = existing?['filename']?.toString() ?? '';
+    if (existingName.isNotEmpty &&
+        p.extension(existingName).toLowerCase() == ext.toLowerCase()) {
+      return existingName;
+    }
+
+    final usedByOthers = <String>{};
+    for (final e in tracksState.entries) {
+      if (e.key != track.uniqueKey && e.value is Map) {
+        final fn = e.value['filename']?.toString() ?? '';
+        if (fn.isNotEmpty) usedByOthers.add(fn.toLowerCase());
+      }
+    }
+
+    final base = safeFileName('${track.artistDisplay} - ${track.title}');
+    var candidate = '$base$ext';
+    var n = 2;
+    while (usedByOthers.contains(candidate.toLowerCase())) {
+      candidate = '$base ($n)$ext';
+      n++;
+    }
+    return candidate;
   }
 
   Future<SyncProgress> executeSync({
@@ -216,159 +236,201 @@ class DeviceSyncService {
   }) async {
     final target = plan.target;
     final targetDir = Directory(target.targetPath);
-    if (!await targetDir.exists()) {
-      throw StateError('设备目录不存在或未挂载：${target.targetPath}');
+    if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+      throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
     }
+    await targetDir.create(recursive: true);
 
-    await mastersDir(repoRoot).create(recursive: true);
-    await manifestFile(repoRoot).parent.create(recursive: true);
+    final manifest = await _readFolderManifest(target.targetPath);
+    final tracksState = _extractTracksState(manifest);
 
-    // 1. Pull missing masters into repository
-    final missingTracks = <Track>[];
-    for (final track in plan.uniqueTracks) {
-      if (await findMasterFile(repoRoot, track) == null) {
-        missingTracks.add(track);
-      }
-    }
-
-    if (missingTracks.isNotEmpty) {
-      onProgress?.call(SyncProgress(
-        stage: '正在从云端拉取缺失母版 (${missingTracks.length} 首)',
-        completed: 0,
-        total: missingTracks.length,
-      ));
-      final tasks = _downloadManager.enqueueBatch(
-        tracks: missingTracks,
-        targetDirectory: mastersDir(repoRoot).path,
-        quality: masterQuality,
-        filenameTemplate: '{artist} - {title} [{platform}_{id}]',
-      );
-      while (tasks.any((t) => t.isActive)) {
-        final done = tasks.where((t) => !t.isActive).length;
-        onProgress?.call(SyncProgress(
-          stage: '正在拉取母版到仓库',
-          completed: done,
-          total: tasks.length,
-          currentItem: tasks.firstWhere((t) => t.isActive, orElse: () => tasks.last).track.title,
-        ));
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      }
-    }
-
-    // 2. Sync to device folders incrementally
-    final ffmpegReady = await hasFfmpeg();
-    final stateFile = File(p.join(target.targetPath, '.music-sync.json'));
-    Map<String, dynamic> deviceState = {};
-    if (await stateFile.exists()) {
-      try {
-        deviceState = jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
-      } catch (_) {}
-    }
-    final devicePlaylists =
-        (deviceState['playlists'] as Map<String, dynamic>?) ?? {};
-
-    if (target.deleteOrphanedOnDevice) {
-      for (final folder in plan.obsoleteFolders) {
-        final dir = Directory(p.join(target.targetPath, folder));
-        if (await dir.exists()) {
-          await dir.delete(recursive: true);
+    // 1. Delete orphaned files if enabled
+    if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
+      for (final orphan in plan.orphanedTracks) {
+        final f = File(p.join(target.targetPath, orphan.filename));
+        if (await f.exists()) {
+          await f.delete();
         }
+        tracksState.remove(orphan.key);
       }
-      final activeKeys = target.boundPlaylists.map((e) => e.uniqueKey).toSet();
-      devicePlaylists.removeWhere((k, _) => !activeKeys.contains(k));
     }
 
-    var totalOps = 0;
-    for (final pl in target.boundPlaylists) {
-      totalOps += (plan.playlistTracks[pl.uniqueKey] ?? const []).length;
-    }
-
+    final totalOps = plan.needTransferTracks.length;
     var completed = 0;
     var copied = 0;
-    var skipped = 0;
+    final skipped = plan.alreadySyncedCount;
     var failed = 0;
 
-    for (final pl in target.boundPlaylists) {
-      final folderName = safeFileName(pl.title);
-      final plDir = Directory(p.join(target.targetPath, folderName));
-      await plDir.create(recursive: true);
-      final plState =
-          (devicePlaylists[pl.uniqueKey] as Map<String, dynamic>?) ?? {};
-      final tracksState =
-          Map<String, dynamic>.from((plState['tracks'] as Map<String, dynamic>?) ?? {});
+    if (totalOps > 0) {
+      final ffmpegReady = await hasFfmpeg();
+      const chunkSize = 6;
 
-      for (final track in plan.playlistTracks[pl.uniqueKey] ?? const <Track>[]) {
-        completed++;
-        onProgress?.call(SyncProgress(
-          stage: '正在同步到随身听：${pl.title}',
-          completed: completed,
-          total: totalOps,
-          currentItem: track.title,
-          copiedCount: copied,
-          skippedCount: skipped,
-          failedCount: failed,
-        ));
+      for (var offset = 0; offset < totalOps; offset += chunkSize) {
+        final chunk = plan.needTransferTracks.sublist(
+          offset,
+          (offset + chunkSize).clamp(0, totalOps),
+        );
 
-        final master = await findMasterFile(repoRoot, track);
-        if (master == null) {
-          failed++;
-          continue;
-        }
-
+        Directory? tempStageDir;
         try {
-          final artifact = await _prepareArtifact(
-            repoRoot: repoRoot,
-            masterFile: master,
-            track: track,
-            format: target.format,
-            ffmpegReady: ffmpegReady,
-          );
-          final srcHash = await computeFileSha256(artifact);
-          final destName = p.basename(artifact.path);
-          final destFile = File(p.join(plDir.path, destName));
-          final prev = tracksState[track.uniqueKey] as Map<String, dynamic>?;
-
-          if (prev != null &&
-              prev['sha256'] == srcHash &&
-              prev['filename'] == destName &&
-              await destFile.exists()) {
-            skipped++;
-            continue;
+          final String downloadDir;
+          if (target.keepLocalCache) {
+            await mastersDir(repoRoot).create(recursive: true);
+            downloadDir = mastersDir(repoRoot).path;
+          } else {
+            tempStageDir =
+                await Directory.systemTemp.createTemp('music_sync_stage_');
+            downloadDir = tempStageDir.path;
           }
 
-          final tmpDest = File('${destFile.path}.sync.tmp');
-          await artifact.copy(tmpDest.path);
-          await tmpDest.rename(destFile.path);
-          tracksState[track.uniqueKey] = {
-            'filename': destName,
-            'sha256': srcHash,
-            'format': target.format.id,
-            'size': await destFile.length(),
-          };
-          copied++;
-        } catch (_) {
-          failed++;
+          // Determine which tracks in this chunk need downloading
+          final toDownload = <Track>[];
+          final existingMasters = <String, File>{};
+          for (final track in chunk) {
+            if (target.keepLocalCache) {
+              final m = await findMasterFile(repoRoot, track);
+              if (m != null) {
+                existingMasters[track.uniqueKey] = m;
+                continue;
+              }
+            }
+            toDownload.add(track);
+          }
+
+          final downloadedPaths = <String, File>{...existingMasters};
+          if (toDownload.isNotEmpty) {
+            onProgress?.call(SyncProgress(
+              stage: '正在下载并同步到「${target.name}」',
+              completed: completed,
+              total: totalOps,
+              currentItem: toDownload.first.title,
+              copiedCount: copied,
+              skippedCount: skipped,
+              failedCount: failed,
+            ));
+
+            final tasks = _downloadManager.enqueueBatch(
+              tracks: toDownload,
+              targetDirectory: downloadDir,
+              quality: masterQuality,
+              filenameTemplate: target.keepLocalCache
+                  ? '{artist} - {title} [{platform}_{id}]'
+                  : '{platform}_{id}',
+            );
+
+            while (tasks.any((t) => t.isActive)) {
+              final activeTask = tasks.firstWhere(
+                (t) => t.isActive,
+                orElse: () => tasks.last,
+              );
+              onProgress?.call(SyncProgress(
+                stage: '正在下载并同步到「${target.name}」',
+                completed: completed,
+                total: totalOps,
+                currentItem: activeTask.track.title,
+                copiedCount: copied,
+                skippedCount: skipped,
+                failedCount: failed,
+              ));
+              await Future<void>.delayed(const Duration(milliseconds: 300));
+            }
+
+            for (final t in tasks) {
+              if (t.outputPath != null && await File(t.outputPath!).exists()) {
+                downloadedPaths[t.track.uniqueKey] = File(t.outputPath!);
+              }
+            }
+          }
+
+          // Transcode (if needed) & copy into target folder with clean filename
+          for (final track in chunk) {
+            completed++;
+            onProgress?.call(SyncProgress(
+              stage: '正在写入「${target.name}」',
+              completed: completed,
+              total: totalOps,
+              currentItem: track.title,
+              copiedCount: copied,
+              skippedCount: skipped,
+              failedCount: failed,
+            ));
+
+            final sourceFile = downloadedPaths[track.uniqueKey];
+            if (sourceFile == null) {
+              failed++;
+              continue;
+            }
+
+            try {
+              final transcodeOutDir = target.keepLocalCache &&
+                      target.format.bitrate != null
+                  ? Directory(p.join(
+                      convertedDir(repoRoot).path,
+                      'mp3-${target.format.bitrate}k',
+                    ))
+                  : Directory(p.join(
+                      (tempStageDir ?? await Directory.systemTemp.createTemp('music_sync_tc_')).path,
+                      'out',
+                    ));
+
+              final artifact = await _transcodeIfNeeded(
+                sourceFile: sourceFile,
+                track: track,
+                format: target.format,
+                ffmpegReady: ffmpegReady,
+                outputDir: transcodeOutDir,
+              );
+
+              final ext = p.extension(artifact.path).toLowerCase();
+              final destName = _pickCleanFilename(
+                track: track,
+                ext: ext.isEmpty ? '.mp3' : ext,
+                tracksState: tracksState,
+              );
+              final destFile = File(p.join(target.targetPath, destName));
+
+              final tmpDest = File('${destFile.path}.sync.tmp');
+              await artifact.copy(tmpDest.path);
+              await tmpDest.rename(destFile.path);
+
+              tracksState[track.uniqueKey] = {
+                'filename': destName,
+                'title': track.title,
+                'artist': track.artistDisplay,
+                'format': target.format.id,
+                'size': await destFile.length(),
+                'synced_at': DateTime.now().toIso8601String(),
+              };
+              copied++;
+            } catch (_) {
+              failed++;
+            }
+          }
+        } finally {
+          if (tempStageDir != null && await tempStageDir.exists()) {
+            try {
+              await tempStageDir.delete(recursive: true);
+            } catch (_) {}
+          }
         }
       }
-
-      devicePlaylists[pl.uniqueKey] = {
-        'folder': folderName,
-        'title': pl.title,
-        'tracks': tracksState,
-      };
     }
 
-    deviceState['playlists'] = devicePlaylists;
-    deviceState['updated_at'] = DateTime.now().toIso8601String();
+    // Write per-folder manifest (.music-sync.json)
+    final stateFile = File(p.join(target.targetPath, folderManifestName));
+    final newManifest = <String, dynamic>{
+      'version': 2,
+      'updated_at': DateTime.now().toIso8601String(),
+      'format': target.format.id,
+      'playlists': target.boundPlaylists.map((p) => p.toJson()).toList(),
+      'tracks': tracksState,
+    };
     final tmpState = File('${stateFile.path}.tmp');
     await tmpState.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(deviceState),
+      const JsonEncoder.withIndent('  ').convert(newManifest),
       flush: true,
     );
     await tmpState.rename(stateFile.path);
-
-    // Also update repository manifest snapshot
-    await _writeManifest(repoRoot, plan.uniqueTracks, target.boundPlaylists);
 
     final finalProgress = SyncProgress(
       stage: '同步完成',
@@ -380,26 +442,5 @@ class DeviceSyncService {
     );
     onProgress?.call(finalProgress);
     return finalProgress;
-  }
-
-  Future<void> _writeManifest(
-    String repoRoot,
-    List<Track> tracks,
-    List<PlaylistSummary> playlists,
-  ) async {
-    final mf = manifestFile(repoRoot);
-    await mf.parent.create(recursive: true);
-    final data = {
-      'version': 4,
-      'updated_at': DateTime.now().toIso8601String(),
-      'playlists': playlists.map((p) => p.toJson()).toList(),
-      'tracks': {for (final t in tracks) t.uniqueKey: t.toJson()},
-    };
-    final tmp = File('${mf.path}.tmp');
-    await tmp.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(data),
-      flush: true,
-    );
-    await tmp.rename(mf.path);
   }
 }

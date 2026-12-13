@@ -9,6 +9,7 @@ class SyncTarget {
     required this.format,
     this.boundPlaylists = const [],
     this.deleteOrphanedOnDevice = false,
+    this.keepLocalCache = false,
     this.lastSyncedAt,
   });
 
@@ -18,6 +19,7 @@ class SyncTarget {
   final DeviceTranscodeFormat format;
   final List<PlaylistSummary> boundPlaylists;
   final bool deleteOrphanedOnDevice;
+  final bool keepLocalCache;
   final DateTime? lastSyncedAt;
 
   SyncTarget copyWith({
@@ -26,6 +28,7 @@ class SyncTarget {
     DeviceTranscodeFormat? format,
     List<PlaylistSummary>? boundPlaylists,
     bool? deleteOrphanedOnDevice,
+    bool? keepLocalCache,
     DateTime? lastSyncedAt,
   }) {
     return SyncTarget(
@@ -36,6 +39,7 @@ class SyncTarget {
       boundPlaylists: boundPlaylists ?? this.boundPlaylists,
       deleteOrphanedOnDevice:
           deleteOrphanedOnDevice ?? this.deleteOrphanedOnDevice,
+      keepLocalCache: keepLocalCache ?? this.keepLocalCache,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
   }
@@ -47,13 +51,14 @@ class SyncTarget {
         'format': format.id,
         'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
         'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
+        'keepLocalCache': keepLocalCache,
         'lastSyncedAt': lastSyncedAt?.toIso8601String(),
       };
 
   factory SyncTarget.fromJson(Map<String, dynamic> json) {
     return SyncTarget(
       id: json['id']?.toString() ?? '',
-      name: json['name'] as String? ?? '未命名设备',
+      name: json['name'] as String? ?? '未命名文件夹',
       targetPath: json['targetPath'] as String? ?? '',
       format: DeviceTranscodeFormat.fromId(json['format'] as String?),
       boundPlaylists: (json['boundPlaylists'] as List<dynamic>? ?? const [])
@@ -61,6 +66,7 @@ class SyncTarget {
           .map(PlaylistSummary.fromJson)
           .toList(),
       deleteOrphanedOnDevice: json['deleteOrphanedOnDevice'] as bool? ?? false,
+      keepLocalCache: json['keepLocalCache'] as bool? ?? false,
       lastSyncedAt: json['lastSyncedAt'] != null
           ? DateTime.tryParse(json['lastSyncedAt'].toString())
           : null,

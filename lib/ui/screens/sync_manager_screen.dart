@@ -24,6 +24,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     final pathCtrl = TextEditingController(text: existing?.targetPath ?? '');
     var format = existing?.format ?? DeviceTranscodeFormat.mp3_192;
     var deleteOrphaned = existing?.deleteOrphanedOnDevice ?? false;
+    var keepLocalCache = existing?.keepLocalCache ?? false;
     final bound = List<PlaylistSummary>.from(existing?.boundPlaylists ?? const []);
 
     final saved = await showDialog<SyncTarget>(
@@ -32,7 +33,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
             return AlertDialog(
-              title: Text(existing == null ? '添加随身听 / 目标文件夹' : '编辑设备配置'),
+              title: Text(existing == null ? '添加同步文件夹' : '编辑同步文件夹'),
               content: SizedBox(
                 width: 440,
                 child: SingleChildScrollView(
@@ -43,8 +44,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       TextField(
                         controller: nameCtrl,
                         decoration: const InputDecoration(
-                          labelText: '设备名称',
-                          hintText: '例如：索尼 Walkman / 车载 U 盘',
+                          labelText: '文件夹 / 规则名称',
+                          hintText: '例如：华语精选 / 运动歌单（留空则自动命名）',
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -55,7 +56,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                               controller: pathCtrl,
                               decoration: const InputDecoration(
                                 labelText: '目标文件夹路径',
-                                hintText: '/run/media/... 或手机音乐目录',
+                                hintText: '/run/media/mp3/华语精选',
                               ),
                             ),
                           ),
@@ -63,10 +64,16 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                           IconButton.filledTonal(
                             onPressed: () async {
                               final picked = await FilePicker.getDirectoryPath(
-                                dialogTitle: '选择随身听或目标音乐文件夹',
+                                dialogTitle: '选择目标音乐文件夹',
                               );
                               if (picked != null) {
-                                setModalState(() => pathCtrl.text = picked);
+                                setModalState(() {
+                                  pathCtrl.text = picked;
+                                  if (nameCtrl.text.trim().isEmpty) {
+                                    final parts = picked.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).toList();
+                                    if (parts.isNotEmpty) nameCtrl.text = parts.last;
+                                  }
+                                });
                               }
                             },
                             icon: const Icon(Icons.folder_open_rounded),
@@ -77,7 +84,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<DeviceTranscodeFormat>(
                         initialValue: format,
-                        decoration: const InputDecoration(labelText: '设备输出格式 / 码率'),
+                        decoration: const InputDecoration(labelText: '输出格式 / 码率'),
                         items: DeviceTranscodeFormat.values
                             .map((f) => DropdownMenuItem(value: f, child: Text(f.label)))
                             .toList(),
@@ -88,9 +95,17 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       const SizedBox(height: 8),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('同步时清理已取消绑定的歌单目录'),
+                        title: const Text('清理歌单中已移出的歌曲'),
+                        subtitle: const Text('仅清理本同步清单记录的文件'),
                         value: deleteOrphaned,
                         onChanged: (v) => setModalState(() => deleteOrphaned = v),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('在本地仓库保留母版缓存'),
+                        subtitle: const Text('关闭则下载并写入目标目录后立即删除本地临时文件'),
+                        value: keepLocalCache,
+                        onChanged: (v) => setModalState(() => keepLocalCache = v),
                       ),
                       const Divider(),
                       Row(
@@ -148,9 +163,17 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                 ),
                 FilledButton(
                   onPressed: () {
-                    final name = nameCtrl.text.trim();
                     final path = pathCtrl.text.trim();
-                    if (name.isEmpty || path.isEmpty) return;
+                    if (path.isEmpty) return;
+                    var name = nameCtrl.text.trim();
+                    if (name.isEmpty) {
+                      if (bound.isNotEmpty) {
+                        name = bound.first.title;
+                      } else {
+                        final parts = path.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).toList();
+                        name = parts.isNotEmpty ? parts.last : '同步文件夹';
+                      }
+                    }
                     Navigator.of(ctx).pop(SyncTarget(
                       id: existing?.id ??
                           DateTime.now().microsecondsSinceEpoch.toString(),
@@ -159,6 +182,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       format: format,
                       boundPlaylists: bound,
                       deleteOrphanedOnDevice: deleteOrphaned,
+                      keepLocalCache: keepLocalCache,
                       lastSyncedAt: existing?.lastSyncedAt,
                     ));
                   },
@@ -253,6 +277,66 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
+  Future<void> _syncAllTargets() async {
+    final targets = List<SyncTarget>.from(widget.appState.targets);
+    if (targets.isEmpty) return;
+    var totalCopied = 0;
+    var totalSkipped = 0;
+    var totalFailed = 0;
+    final repoRoot = widget.appState.settings.repositoryDirectory;
+    try {
+      for (final target in targets) {
+        if (!mounted) return;
+        setState(() {
+          _syncingTargetId = target.id;
+          _progress = SyncProgress(
+            stage: '正在检查「${target.name}」…',
+            completed: 0,
+            total: 1,
+          );
+        });
+        final plan = await widget.appState.syncService.buildPlan(
+          repoRoot: repoRoot,
+          target: target,
+        );
+        final res = await widget.appState.syncService.executeSync(
+          repoRoot: repoRoot,
+          plan: plan,
+          masterQuality: widget.appState.settings.preferredQuality,
+          onProgress: (p) {
+            if (mounted) setState(() => _progress = p);
+          },
+        );
+        totalCopied += res.copiedCount;
+        totalSkipped += res.skippedCount;
+        totalFailed += res.failedCount;
+        await widget.appState.addOrUpdateTarget(
+          target.copyWith(lastSyncedAt: DateTime.now()),
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('批量同步中断：$e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncingTargetId = null;
+          _progress = null;
+        });
+      }
+    }
+  }
+
   Future<void> _startSync(SyncTarget target) async {
     setState(() {
       _syncingTargetId = target.id;
@@ -274,11 +358,15 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('歌单去重曲目：${plan.uniqueTracks.length} 首'),
-              Text('仓库缺少待拉取：${plan.missingInRepoCount} 首'),
-              Text('设备需新增/更新：${plan.needTransferCount} 首'),
-              Text('设备已同步跳过：${plan.alreadySyncedCount} 首'),
-              if (plan.obsoleteFolders.isNotEmpty)
-                Text('未绑定旧目录：${plan.obsoleteFolders.join(', ')}'),
+              Text('需下载并同步：${plan.needTransferCount} 首'),
+              Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),
+              if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty)
+                Text('歌单已移出待清理：${plan.orphanedTracks.length} 首'),
+              Text(
+                target.keepLocalCache
+                    ? '本地缓存：保留在母版仓库'
+                    : '本地缓存：直写后立即删除临时文件',
+              ),
             ],
           ),
           actions: [
@@ -355,12 +443,12 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            '随身听 / MP3 文件夹增量同步管理器',
+                            '随身听 / 文件夹增量同步',
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           Text(
-                            '母版仓库：${widget.appState.settings.repositoryDirectory}',
-                            maxLines: 1,
+                            '每个文件夹对应绑定云端歌单，通过目录内清单增量对比，默认不占本地空间',
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: scheme.onSurfaceVariant,
@@ -370,6 +458,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         ],
                       ),
                     ),
+                    if (targets.length > 1) ...[
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        onPressed: _syncingTargetId != null ? null : _syncAllTargets,
+                        icon: const Icon(Icons.sync_rounded, size: 18),
+                        label: const Text('一键全部同步'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -418,14 +514,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         Icon(Icons.devices_rounded, size: 56, color: scheme.outline),
                         const SizedBox(height: 10),
                         Text(
-                          '还没有配置随身听或目标文件夹',
+                          '还没有配置同步文件夹',
                           style: TextStyle(color: scheme.onSurfaceVariant),
                         ),
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           onPressed: () => _openTargetEditor(),
                           icon: const Icon(Icons.add_rounded),
-                          label: const Text('添加第一台设备'),
+                          label: const Text('添加同步文件夹'),
                         ),
                       ],
                     ),
@@ -445,7 +541,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             children: [
                               Row(
                                 children: [
-                                  Icon(Icons.headphones_rounded, color: scheme.primary),
+                                  Icon(Icons.folder_rounded, color: scheme.primary),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
@@ -481,7 +577,9 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 ),
                               ),
                               Text(
-                                '格式：${target.format.label} · 已绑定 ${target.boundPlaylists.length} 个歌单',
+                                '格式：${target.format.label} · ${target.keepLocalCache ? '保留本地缓存' : '无本地缓存'} · 歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: scheme.onSurfaceVariant,
                                   fontSize: 12.5,
@@ -511,7 +609,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
           ? FloatingActionButton.extended(
               onPressed: () => _openTargetEditor(),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('添加设备'),
+              label: const Text('添加文件夹'),
             )
           : null,
     );
