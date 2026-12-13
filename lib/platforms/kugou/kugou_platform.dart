@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:pointycastle/export.dart' as pc;
 
 import '../../core/models/audio_quality.dart';
 import '../../core/models/platform_account.dart';
@@ -38,6 +40,15 @@ class KugouPlatform extends MusicPlatformAdapter {
   static const String _androidSalt = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA';
   static const String _webSalt = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
   static const String _keySalt = '185672dd44712f60bb1736df5a377e82';
+  static const String _liteT2Key = 'fd14b35e3f81af3817a20ae7adae7020';
+  static const String _liteT2Iv = '17a20ae7adae7020';
+  static const String _liteT1Key = '5e4ef500e9597fe004bd09a46d8add98';
+  static const String _liteT1Iv = '04bd09a46d8add98';
+  static const String _liteRsaModHex =
+      'c40a2d0da76511f3bb1cc2bbd3afbd8bea83b4d6b05b6c13eb8920c53f1af767'
+      '9b32ba0d0edb843240ef1b836efed3ee240734c14c1399fd6594d16af22f5252'
+      '5d14d72e0155c6dcc8638d4f7bb94f3a0b1f4c29f991972f2a160a25eb0a9e72'
+      '4336be7f69bbd319ffab1c6dd8470b021dc434f3faba89f4a2a01b33bdbdd08b';
 
   final Dio _dio;
   final Random _random = Random();
@@ -70,6 +81,7 @@ class KugouPlatform extends MusicPlatformAdapter {
   PlatformCapabilities get capabilities => const PlatformCapabilities(
         supportsQrLogin: true,
         supportsCookieLogin: true,
+        supportsSmsLogin: true,
         supportsSearch: true,
         supportsUserPlaylists: true,
         supportsPlaylistLink: true,
@@ -352,6 +364,219 @@ class KugouPlatform extends MusicPlatformAdapter {
       return const QrPollResult(status: QrLoginStatus.expired, message: '二维码已过期');
     }
     return const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码');
+  }
+
+  String _bytesToHex(List<int> bytes, {bool upper = false}) {
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      final h = b.toRadixString(16).padLeft(2, '0');
+      sb.write(upper ? h.toUpperCase() : h);
+    }
+    return sb.toString();
+  }
+
+  Uint8List _hexToBytes(String hex) {
+    final clean = hex.trim();
+    final out = Uint8List(clean.length ~/ 2);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  String _randomLower(int len) {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    return List.generate(len, (_) => chars[_random.nextInt(chars.length)]).join();
+  }
+
+  ({String cipherHex, String? tempKey}) _aesEncryptHex(
+    String plain, {
+    String? key,
+    String? iv,
+  }) {
+    String? tempKey;
+    String realKey;
+    String realIv;
+    if (key != null && iv != null) {
+      realKey = key;
+      realIv = iv;
+    } else {
+      tempKey = _randomLower(16);
+      final md = _md5Hex(tempKey);
+      realKey = md.substring(0, 32);
+      realIv = realKey.substring(realKey.length - 16);
+    }
+    final cipher = pc.PaddedBlockCipherImpl(
+      pc.PKCS7Padding(),
+      pc.CBCBlockCipher(pc.AESEngine()),
+    )..init(
+        true,
+        pc.PaddedBlockCipherParameters<
+            pc.ParametersWithIV<pc.KeyParameter>, Null>(
+          pc.ParametersWithIV<pc.KeyParameter>(
+            pc.KeyParameter(Uint8List.fromList(utf8.encode(realKey))),
+            Uint8List.fromList(utf8.encode(realIv)),
+          ),
+          null,
+        ),
+      );
+    final ct = cipher.process(Uint8List.fromList(utf8.encode(plain)));
+    return (cipherHex: _bytesToHex(ct), tempKey: tempKey);
+  }
+
+  dynamic _aesDecryptJson(String hexCipher, String tempKey) {
+    final md = _md5Hex(tempKey);
+    final realKey = md.substring(0, 32);
+    final realIv = realKey.substring(realKey.length - 16);
+    final cipher = pc.PaddedBlockCipherImpl(
+      pc.PKCS7Padding(),
+      pc.CBCBlockCipher(pc.AESEngine()),
+    )..init(
+        false,
+        pc.PaddedBlockCipherParameters<
+            pc.ParametersWithIV<pc.KeyParameter>, Null>(
+          pc.ParametersWithIV<pc.KeyParameter>(
+            pc.KeyParameter(Uint8List.fromList(utf8.encode(realKey))),
+            Uint8List.fromList(utf8.encode(realIv)),
+          ),
+          null,
+        ),
+      );
+    final pt = cipher.process(_hexToBytes(hexCipher));
+    final text = utf8.decode(pt, allowMalformed: true);
+    try {
+      return jsonDecode(text);
+    } catch (_) {
+      return text;
+    }
+  }
+
+  String _rsaPkcs1v15EncryptUpperHex(String plain) {
+    final pubKey = pc.RSAPublicKey(
+      BigInt.parse(_liteRsaModHex, radix: 16),
+      BigInt.from(65537),
+    );
+    final engine = pc.PKCS1Encoding(pc.RSAEngine())
+      ..init(true, pc.PublicKeyParameter<pc.RSAPublicKey>(pubKey));
+    final out = engine.process(Uint8List.fromList(utf8.encode(plain)));
+    return _bytesToHex(out, upper: true);
+  }
+
+  @override
+  Future<void> sendSmsCode(String phone) async {
+    final mobile = phone.trim();
+    if (!RegExp(r'^1\d{10}$').hasMatch(mobile)) {
+      throw PlatformException('请输入正确的 11 位手机号码');
+    }
+    _ensureDeviceIds();
+    final res = await _request(
+      baseUrl: 'http://login.user.kugou.com',
+      path: '/v7/send_mobile_code',
+      method: 'POST',
+      data: {
+        'businessid': 5,
+        'mobile': mobile,
+        'plat': 3,
+      },
+    );
+    final status = (res['status'] as num?)?.toInt() ?? 0;
+    if (status != 1) {
+      final msg = (res['error_msg'] ?? res['data'] ?? '发送验证码失败').toString();
+      throw PlatformException('发送验证码失败：$msg');
+    }
+  }
+
+  @override
+  Future<PlatformAccount> loginWithSmsCode(String phone, String code) async {
+    final mobile = phone.trim();
+    final verifyCode = code.trim();
+    if (mobile.isEmpty || verifyCode.isEmpty) {
+      throw PlatformException('手机号和验证码不能为空');
+    }
+    _ensureDeviceIds();
+    final dateTime = DateTime.now().millisecondsSinceEpoch;
+    final enc = _aesEncryptHex(jsonEncode({'mobile': mobile, 'code': verifyCode}));
+    final tempKey = enc.tempKey ?? '';
+    final maskedMobile =
+        '${mobile.length > 2 ? mobile.substring(0, 2) : mobile}*****${mobile.length > 10 ? mobile[10] : ''}';
+    final t2 = _aesEncryptHex(
+      '$_guid|0f607264fc6318a92b9e13c65db7cd3c|||$dateTime',
+      key: _liteT2Key,
+      iv: _liteT2Iv,
+    ).cipherHex;
+    final t1 = _aesEncryptHex(
+      '|$dateTime',
+      key: _liteT1Key,
+      iv: _liteT1Iv,
+    ).cipherHex;
+    final paramsKey = _md5Hex('$_appid$_androidSalt$_clientver$dateTime');
+    final pk = _rsaPkcs1v15EncryptUpperHex(
+      jsonEncode({'clienttime_ms': dateTime, 'key': tempKey}),
+    );
+
+    final res = await _request(
+      baseUrl: 'https://loginserviceretry.kugou.com',
+      path: '/v7/login_by_verifycode',
+      method: 'POST',
+      extraHeaders: const {
+        'support-calm': '1',
+        'User-Agent': 'Android16-1070-11440-130-0-LOGIN-wifi',
+      },
+      data: {
+        'plat': 1,
+        'support_multi': 1,
+        't1': t1,
+        't2': t2,
+        'clienttime_ms': dateTime,
+        'mobile': maskedMobile,
+        'key': paramsKey,
+        'pk': pk,
+        'params': enc.cipherHex,
+        'dfid': _dfid,
+        'dev': '',
+        'gitversion': '5f0b7c4',
+      },
+    );
+    final status = (res['status'] as num?)?.toInt() ?? 0;
+    if (status != 1) {
+      final msg =
+          (res['error_msg'] ?? res['data'] ?? '验证码登录失败').toString();
+      throw PlatformException('酷狗验证码登录失败：$msg');
+    }
+    final data = res['data'] as Map<String, dynamic>? ?? const {};
+    final secu = data['secu_params']?.toString() ?? '';
+    if (secu.isNotEmpty && tempKey.isNotEmpty) {
+      final decrypted = _aesDecryptJson(secu, tempKey);
+      if (decrypted is Map) {
+        for (final e in decrypted.entries) {
+          if (e.value != null && e.value.toString().isNotEmpty) {
+            _cookies[e.key.toString()] = e.value.toString();
+          }
+        }
+      } else if (decrypted is String && decrypted.isNotEmpty) {
+        _cookies['token'] = decrypted;
+      }
+    }
+    if ((data['token']?.toString() ?? '').isNotEmpty) {
+      _cookies['token'] = data['token'].toString();
+    }
+    if ((data['userid']?.toString() ?? '').isNotEmpty) {
+      _cookies['userid'] = data['userid'].toString();
+    }
+    if (data['vip_type'] != null) {
+      _cookies['vip_type'] = data['vip_type'].toString();
+    }
+    if ((data['vip_token']?.toString() ?? '').isNotEmpty) {
+      _cookies['vip_token'] = data['vip_token'].toString();
+    }
+    if ((data['nickname']?.toString() ?? '').isNotEmpty) {
+      _cookies['nickname'] = data['nickname'].toString();
+    }
+    final acc = await refreshAccount();
+    if (acc == null) {
+      throw PlatformException('酷狗验证码登录成功，但未获取到有效的客户端 Token');
+    }
+    return acc;
   }
 
   @override

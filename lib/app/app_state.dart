@@ -151,6 +151,17 @@ class AppState extends ChangeNotifier {
     return account;
   }
 
+  Future<PlatformAccount> loginWithSmsCode(
+    MusicPlatformAdapter adapter,
+    String phone,
+    String code,
+  ) async {
+    final account = await adapter.loginWithSmsCode(phone, code);
+    await persistSessions();
+    notifyListeners();
+    return account;
+  }
+
   Future<void> logoutPlatform(MusicPlatformAdapter adapter) async {
     await adapter.logout();
     await persistSessions();

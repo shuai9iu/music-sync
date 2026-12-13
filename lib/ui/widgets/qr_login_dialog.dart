@@ -26,9 +26,15 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
   String _statusText = '正在生成二维码…';
   bool _loadingQr = true;
   bool _submittingCookie = false;
+  bool _sendingSms = false;
+  bool _submittingSms = false;
+  int _smsCooldown = 0;
   String? _error;
   Timer? _pollTimer;
+  Timer? _smsTimer;
   final TextEditingController _cookieCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _codeCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -43,7 +49,10 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _smsTimer?.cancel();
     _cookieCtrl.dispose();
+    _phoneCtrl.dispose();
+    _codeCtrl.dispose();
     super.dispose();
   }
 
@@ -170,14 +179,83 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
     }
   }
 
+  Future<void> _sendSmsCode() async {
+    final phone = _phoneCtrl.text.trim();
+    if (phone.isEmpty) {
+      setState(() => _error = '请输入手机号');
+      return;
+    }
+    setState(() {
+      _sendingSms = true;
+      _error = null;
+    });
+    try {
+      await widget.adapter.sendSmsCode(phone);
+      if (!mounted) return;
+      _smsTimer?.cancel();
+      setState(() {
+        _sendingSms = false;
+        _smsCooldown = 60;
+      });
+      _smsTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted || _smsCooldown <= 1) {
+          t.cancel();
+          if (mounted) setState(() => _smsCooldown = 0);
+        } else {
+          setState(() => _smsCooldown--);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sendingSms = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _loginWithSmsCode() async {
+    final phone = _phoneCtrl.text.trim();
+    final code = _codeCtrl.text.trim();
+    if (phone.isEmpty || code.isEmpty) {
+      setState(() => _error = '请输入手机号和验证码');
+      return;
+    }
+    setState(() {
+      _submittingSms = true;
+      _error = null;
+    });
+    try {
+      await widget.appState.loginWithSmsCode(widget.adapter, phone, code);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submittingSms = false;
+        _error = e.toString();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final supportsQr = widget.adapter.capabilities.supportsQrLogin;
+    final supportsSms = widget.adapter.capabilities.supportsSmsLogin;
     final supportsCookie = widget.adapter.capabilities.supportsCookieLogin;
+    final tabs = <Tab>[
+      if (supportsQr) const Tab(text: '扫码登录'),
+      if (supportsSms) const Tab(text: '验证码登录'),
+      if (supportsCookie) const Tab(text: 'Cookie / Token'),
+    ];
+    final views = <Widget>[
+      if (supportsQr) _buildQrTab(scheme),
+      if (supportsSms) _buildSmsTab(scheme),
+      if (supportsCookie) _buildCookieTab(scheme),
+    ];
 
     return DefaultTabController(
-      length: (supportsQr && supportsCookie) ? 2 : 1,
+      length: tabs.length,
       child: AlertDialog(
         title: Row(
           children: [
@@ -187,26 +265,15 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           ],
         ),
         content: SizedBox(
-          width: 380,
+          width: 390,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (supportsQr && supportsCookie)
-                const TabBar(
-                  tabs: [
-                    Tab(text: '扫码登录'),
-                    Tab(text: 'Cookie / Token'),
-                  ],
-                ),
+              if (tabs.length > 1) TabBar(tabs: tabs),
               const SizedBox(height: 16),
               SizedBox(
                 height: 280,
-                child: TabBarView(
-                  children: [
-                    if (supportsQr) _buildQrTab(scheme),
-                    if (supportsCookie) _buildCookieTab(scheme),
-                  ],
-                ),
+                child: TabBarView(children: views),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 8),
@@ -303,6 +370,66 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         FilledButton(
           onPressed: _submittingCookie ? null : _loginWithCookie,
           child: _submittingCookie
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('验证并登录'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSmsTab(ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '使用手机号接收 ${widget.adapter.displayName} 短信验证码，可直接获取完整客户端权限。',
+          style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _phoneCtrl,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            labelText: '手机号码',
+            hintText: '请输入 11 位手机号',
+            prefixIcon: Icon(Icons.phone_android_rounded),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _codeCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '短信验证码',
+                  hintText: '输入验证码',
+                  prefixIcon: Icon(Icons.sms_outlined),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonal(
+              onPressed: (_sendingSms || _smsCooldown > 0) ? null : _sendSmsCode,
+              child: _sendingSms
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(_smsCooldown > 0 ? '${_smsCooldown}s' : '获取验证码'),
+            ),
+          ],
+        ),
+        const Spacer(),
+        FilledButton(
+          onPressed: _submittingSms ? null : _loginWithSmsCode,
+          child: _submittingSms
               ? const SizedBox(
                   width: 18,
                   height: 18,

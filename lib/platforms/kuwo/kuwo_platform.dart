@@ -287,6 +287,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
     if (_uid.isEmpty) throw PlatformException('请先登录酷我音乐账号（或填入用户 ID）');
     final results = <PlaylistSummary>[];
     final seen = <String>{};
+    var okResponse = false;
     try {
       final resp = await _dio.get<dynamic>(
         'http://nplserver.kuwo.cn/pl.svc',
@@ -308,6 +309,9 @@ class KuwoPlatform extends MusicPlatformAdapter {
         }),
       );
       final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+      if (data is Map && data['result'] == 'ok') {
+        okResponse = true;
+      }
       final list = (data?['plist'] ?? data?['playlist'] ?? data?['list'] ?? data?['data'])
               as List<dynamic>? ??
           const [];
@@ -328,7 +332,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
         ));
       }
     } catch (_) {}
-    if (results.isEmpty) {
+    if (results.isEmpty && !okResponse) {
       throw PlatformException('未能拉取酷我个人歌单（若网页端受限，可直接复制歌单链接或 ID 到「发现下载」解析）');
     }
     return results;

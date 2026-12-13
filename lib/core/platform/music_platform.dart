@@ -65,6 +65,7 @@ class PlatformCapabilities {
   const PlatformCapabilities({
     this.supportsQrLogin = true,
     this.supportsCookieLogin = true,
+    this.supportsSmsLogin = false,
     this.supportsSearch = true,
     this.supportsUserPlaylists = true,
     this.supportsPlaylistLink = true,
@@ -77,6 +78,7 @@ class PlatformCapabilities {
 
   final bool supportsQrLogin;
   final bool supportsCookieLogin;
+  final bool supportsSmsLogin;
   final bool supportsSearch;
   final bool supportsUserPlaylists;
   final bool supportsPlaylistLink;
@@ -139,6 +141,16 @@ abstract class MusicPlatformAdapter {
 
   /// Login with raw cookie / sessionid text.
   Future<PlatformAccount> loginWithCookie(String cookieInput);
+
+  /// Send SMS verification code if [capabilities.supportsSmsLogin] is true.
+  Future<void> sendSmsCode(String phone) async {
+    throw PlatformException('当前平台不支持短信验证码登录');
+  }
+
+  /// Login with phone number and SMS verification code.
+  Future<PlatformAccount> loginWithSmsCode(String phone, String code) async {
+    throw PlatformException('当前平台不支持短信验证码登录');
+  }
 
   /// Clear local credentials.
   Future<void> logout();
