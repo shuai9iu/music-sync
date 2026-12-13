@@ -1,14 +1,28 @@
 # Music Sync
 
-一款简洁好用的多平台音乐工具：**登录自己的音乐账号，就能在线听歌、批量下载歌曲，还能一键把云端歌单增量同步到 MP3 随身听、车载 U 盘或手机内存卡。**
+一款基于 **Flutter** 与 **Material Design 3** 的跨平台多平台音乐工具：**登录自己的音乐账号，就能在线听歌、批量下载歌曲，还能一键把云端歌单增量同步到 MP3 随身听、车载 U 盘或手机内存卡。**
 
-支持 **Linux 桌面端**、**Windows** 与 **Android 手机端**。
+> [!NOTE]
+> 本项目仅供个人学习与歌单离线管理研究使用，请勿用于任何商业用途。请尊重音乐平台与创作者版权，仅在个人账号合法权益范围内使用。
+
+---
+
+## 支持平台与功能一览
+
+| 平台 | 登录方式 | 歌曲搜索 | 我的歌单 | 链接解析与收藏 | 在线试听 / 歌词翻译 | 批量下载 / 随身听同步 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **网易云音乐** | 扫码 / 账号密码 / 验证码 / Cookie | ✅ | ✅ | ✅ | ✅（含翻译） | ✅ |
+| **QQ 音乐** | 扫码 / 网页登录 | ✅ | ✅ | ✅ | ✅（含翻译） | ✅ |
+| **酷狗音乐** | 扫码 / 验证码 / Cookie | ✅ | ✅ | ✅ | ✅（含翻译） | ✅ |
+| **酷我音乐** | 扫码 / 验证码 / Cookie | ✅ | ✅ | ✅ | ✅（含翻译） | ✅ |
+| **波点音乐** | 网页登录 / Cookie | ✅ | — | ✅ | ✅ | ✅ |
+| **汽水音乐** | 扫码 / `sessionid` / 签名服务 | ✅ | ✅ | ✅ | ✅（含翻译） | ✅ |
 
 ---
 
 ## 你能用它做什么？
 
-- **多个平台一个软件搞定**：支持 **网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、波点音乐、汽水音乐**。
+- **多个平台一个软件搞定**：一个软件聚合 6 大音乐平台，不用来回切 App。
 - **在线听歌（带双语歌词）**：支持即时试听、播放列表、封面展示与逐行滚动歌词（外文歌自动附带中文翻译），关闭重启后也能记住上次听到哪一首、听到第几秒。
 - **把喜欢的歌存到本地**：支持搜索歌曲、查看自己的云端歌单，或者直接粘贴别人分享的歌单链接批量下载；下载时会自动把歌名、歌手、专辑和封面一起写进音乐文件里。
 - **收藏指定链接歌单**：碰到别人分享的好歌单，点一下「收藏」存下来，以后不用再翻链接，随时点开听或同步到随身听。
@@ -60,14 +74,32 @@ A：在添加同步文件夹时，点击路径输入框右侧的 **存储卡图�
 
 ---
 
-## 获取与安装
+## 技术栈与运行
 
-- **普通用户**：前往本仓库的 **Releases** 页面，按你的设备下载对应安装包解压或安装即可使用（Linux 端需系统已安装 `ffmpeg` 以支持封面写入与格式转换）。
-- **开发者从源码运行**：
-  ```bash
-  flutter pub get
-  flutter run -d linux
-  ```
+- **UI 与跨平台框架**：Flutter（Dart），遵循 Material Design 3 设计规范，支持 **Linux 桌面端 / Windows / Android**。
+- **音频与媒体处理**：内置流式试听与格式转换能力，结合 FFmpeg 实现歌曲封面/标签写入及随身听同步时的自适应采样率 FLAC / MP3 转码。
+- **获取与运行**：
+  - 普通用户可直接前往 **Releases** 页面下载对应平台安装包（Linux 端需系统安装 `ffmpeg`）；
+  - 开发者本地运行：
+    ```bash
+    flutter pub get
+    flutter test --timeout 15s
+    flutter run -d linux
+    ```
 
-> [!NOTE]
-> 本项目仅供个人学习与个人歌单离线管理使用，请勿用于任何商业用途，请支持正版音乐平台与创作者。
+---
+
+## 致谢
+
+本项目在开发与多平台适配过程中参考了以下开源项目（按字母序）：
+
+- [CharlesPikachu/musicdl](https://github.com/CharlesPikachu/musicdl)
+- [Cyrillya/kugou-downloader](https://github.com/Cyrillya/kugou-downloader)
+- [Guang233/CirrusMusic](https://github.com/Guang233/CirrusMusic)
+- [guowenye/qishui-api](https://github.com/guowenye/qishui-api)
+- [noexcs/SodaMusic-downloader](https://github.com/noexcs/SodaMusic-downloader)
+- [SaKongA/PopDownloader](https://github.com/SaKongA/PopDownloader)
+- [sky-tool/qq_music_download](https://github.com/sky-tool/qq_music_download)
+- [sodahub-org/sodam](https://github.com/sodahub-org/sodam)
+- [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)
+- [zzyoxml/md3Music](https://github.com/zzyoxml/md3Music)
