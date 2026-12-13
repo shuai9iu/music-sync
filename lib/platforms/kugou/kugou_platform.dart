@@ -230,6 +230,17 @@ class KugouPlatform extends MusicPlatformAdapter {
     return {'status': 0, 'data': decoded};
   }
 
+  String _safeDecodeUri(String raw) {
+    var s = raw.replaceAllMapped(
+      RegExp(r'%u([0-9a-fA-F]{4})'),
+      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+    );
+    try {
+      s = Uri.decodeFull(s);
+    } catch (_) {}
+    return s;
+  }
+
   @override
   Future<PlatformAccount?> refreshAccount() async {
     if ((_cookies['token'] ?? '').isEmpty && (_cookies['t'] ?? '').isNotEmpty) {
@@ -260,7 +271,7 @@ class KugouPlatform extends MusicPlatformAdapter {
         platformId: id,
         userId: _cookies['userid'] ?? 'kugou',
         nickname: _cookies['nickname']?.isNotEmpty == true
-            ? Uri.decodeFull(_cookies['nickname']!)
+            ? _safeDecodeUri(_cookies['nickname']!)
             : '酷狗用户 ${_cookies['userid'] ?? ''}',
         isVip: isVip,
         vipLabel: isVip ? '酷狗 VIP' : '普通账号',
@@ -275,7 +286,7 @@ class KugouPlatform extends MusicPlatformAdapter {
           platformId: id,
           userId: uid,
           nickname: _cookies['nickname']?.isNotEmpty == true
-              ? Uri.decodeFull(_cookies['nickname']!)
+              ? _safeDecodeUri(_cookies['nickname']!)
               : '酷狗用户 $uid',
           isVip: isVip,
           vipLabel: isVip ? '酷狗 VIP' : '网页登录',
@@ -361,7 +372,7 @@ class KugouPlatform extends MusicPlatformAdapter {
       // 酷狗网页版常把核心凭据打包在 KuGoo=KugooID=...&t=...&NickName=... 中
       final kugooCompound = _cookies['KuGoo'];
       if (kugooCompound != null && kugooCompound.contains('=')) {
-        final decoded = Uri.decodeFull(kugooCompound);
+        final decoded = _safeDecodeUri(kugooCompound);
         for (final kv in decoded.split('&')) {
           final idx = kv.indexOf('=');
           if (idx > 0) {
