@@ -79,6 +79,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: choco install unzip -y
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
