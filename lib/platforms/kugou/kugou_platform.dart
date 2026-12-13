@@ -246,9 +246,9 @@ class KugouPlatform extends MusicPlatformAdapter {
     if ((_cookies['token'] ?? '').isEmpty && (_cookies['t'] ?? '').isNotEmpty) {
       _cookies['token'] = _cookies['t']!;
     }
-    if ((_cookies['userid'] ?? '').isEmpty &&
-        (_cookies['KugouID'] ?? '').isNotEmpty) {
-      _cookies['userid'] = _cookies['KugouID']!;
+    if ((_cookies['userid'] ?? '').isEmpty) {
+      final kid = _cookies['KugooID'] ?? _cookies['KugouID'] ?? '';
+      if (kid.isNotEmpty) _cookies['userid'] = kid;
     }
     if ((_cookies['nickname'] ?? '').isEmpty &&
         (_cookies['NickName'] ?? '').isNotEmpty) {
@@ -385,9 +385,9 @@ class KugouPlatform extends MusicPlatformAdapter {
       if ((_cookies['token'] ?? '').isEmpty && (_cookies['t'] ?? '').isNotEmpty) {
         _cookies['token'] = _cookies['t']!;
       }
-      if ((_cookies['userid'] ?? '').isEmpty &&
-          (_cookies['KugouID'] ?? '').isNotEmpty) {
-        _cookies['userid'] = _cookies['KugouID']!;
+      if ((_cookies['userid'] ?? '').isEmpty) {
+        final kid = _cookies['KugooID'] ?? _cookies['KugouID'] ?? '';
+        if (kid.isNotEmpty) _cookies['userid'] = kid;
       }
       if ((_cookies['nickname'] ?? '').isEmpty &&
           (_cookies['NickName'] ?? '').isNotEmpty) {

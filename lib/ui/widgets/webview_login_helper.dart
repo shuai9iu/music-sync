@@ -43,13 +43,15 @@ class WebViewLoginHelper {
           loginUrl: 'https://www.kugou.com/',
           hasRequiredCookies: (c) {
             final hasT = (c['t'] ?? c['token'] ?? '').isNotEmpty;
-            final hasId = (c['KugouID'] ?? c['userid'] ?? '').isNotEmpty;
+            final hasId =
+                (c['KugooID'] ?? c['KugouID'] ?? c['userid'] ?? '').isNotEmpty;
             var kuGoo = c['KuGoo'] ?? '';
             try {
               kuGoo = Uri.decodeFull(kuGoo);
             } catch (_) {}
-            final hasCompound = kuGoo.contains('KugouID=') &&
-                (kuGoo.contains('t=') || kuGoo.contains('token='));
+            final hasCompound =
+                (kuGoo.contains('KugooID=') || kuGoo.contains('KugouID=')) &&
+                    (kuGoo.contains('t=') || kuGoo.contains('token='));
             return (hasT && hasId) || hasCompound;
           },
         );
@@ -164,25 +166,30 @@ class WebViewLoginHelper {
           }
         } catch (_) {}
         final keysSig = (map.keys.toList()..sort()).join(',');
+        final matched = config.hasRequiredCookies(map);
         if (keysSig != lastCookieKeys) {
           lastCookieKeys = keysSig;
-          debugPrint('[WebViewLogin] ${adapter.id} cookie keys: $keysSig');
+          stderr.writeln(
+              '[WebViewLogin] ${adapter.id} cookie keys: $keysSig | matched=$matched t=${(map['t'] ?? '').length} id=${(map['KugooID'] ?? map['KugouID'] ?? '').length}');
         }
-        if (config.hasRequiredCookies(map)) {
-          debugPrint('[WebViewLogin] ${adapter.id} matched required cookies, logging in...');
+        if (matched) {
+          stderr.writeln(
+              '[WebViewLogin] ${adapter.id} matched required cookies, logging in...');
           final cookieStr =
               map.entries.map((e) => '${e.key}=${e.value}').join('; ');
           try {
             await appState.loginWithCookie(adapter, cookieStr);
-            debugPrint('[WebViewLogin] ${adapter.id} loginWithCookie succeeded, closing webview');
+            stderr.writeln(
+                '[WebViewLogin] ${adapter.id} loginWithCookie succeeded, closing webview');
             await finish(true);
             return;
-          } catch (e) {
-            debugPrint('[WebViewLogin] ${adapter.id} loginWithCookie failed: $e');
+          } catch (e, st) {
+            stderr.writeln(
+                '[WebViewLogin] ${adapter.id} loginWithCookie failed: $e\n$st');
           }
         }
-      } catch (_) {
-        // Window may have closed.
+      } catch (e, st) {
+        stderr.writeln('[WebViewLogin] ${adapter.id} poll error: $e\n$st');
       } finally {
         checking = false;
       }
