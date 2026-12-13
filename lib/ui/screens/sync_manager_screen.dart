@@ -331,6 +331,77 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     }
   }
 
+  Future<void> _showGuideDialog() async {
+    final scheme = Theme.of(context).colorScheme;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.help_outline_rounded),
+            SizedBox(width: 10),
+            Text('随身听同步 · 使用说明'),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '它是干嘛的？',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  '专门用来把你在网易云、QQ、酷狗等平台收藏的云端歌单，自动同步到 MP3 播放器、车载 U 盘或手机本地文件夹里。'
+                  '以后云端歌单加了新歌或删了旧歌，插上设备点一下同步就能自动对齐，不用每次全删重拷，也不会重复下载。',
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '三步上手',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text('1. 选文件夹：在 MP3 / U 盘里选一个目标文件夹（一个设备里可以建多个文件夹，分别对应不同歌单）。'),
+                const SizedBox(height: 4),
+                const Text('2. 选格式与歌单：绑定云端歌单；如果老式随身听不支持 FLAC，可选 MP3 320k / 192k 自动转码后拷入。'),
+                const SizedBox(height: 4),
+                const Text('3. 一键同步：软件会在目标文件夹里维护一份清单，只补齐新增歌曲；若开启「自动删除歌单里已移除的歌」，还会顺便清理移出的歌（不会动你手动放的文件）。'),
+                const SizedBox(height: 14),
+                Text(
+                  '关于电脑空间',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  '默认为「省空间直写模式」：下完写进随身听就自动删掉电脑临时文件。如果你有多台随身听想复用同一首歌，可以在「设置」里开启「保留歌曲缓存」。',
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('明白了'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _startSync(SyncTarget target) async {
     setState(() {
       _syncingTargetId = target.id;
@@ -453,8 +524,13 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         ],
                       ),
                     ),
+                    IconButton(
+                      onPressed: _showGuideDialog,
+                      tooltip: '查看使用说明',
+                      icon: const Icon(Icons.help_outline_rounded),
+                    ),
                     if (targets.length > 1) ...[
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       FilledButton.tonalIcon(
                         onPressed: _syncingTargetId != null ? null : _syncAllTargets,
                         icon: const Icon(Icons.sync_rounded, size: 18),
@@ -502,23 +578,68 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             ),
           Expanded(
             child: targets.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.devices_rounded, size: 56, color: scheme.outline),
-                        const SizedBox(height: 10),
-                        Text(
-                          '还没有配置同步文件夹',
-                          style: TextStyle(color: scheme.onSurfaceVariant),
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.devices_rounded,
+                              size: 52,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              '把云端歌单同步到 MP3 / 车载 U 盘',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '歌单有新歌时插上设备点一下同步，自动只补新歌、不重复拷，也不用每次手动整理。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Card.filled(
+                              color: scheme.surfaceContainerLow,
+                              child: const Padding(
+                                padding: EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '怎么用（3 步）：',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                    SizedBox(height: 6),
+                                    Text('1. 选一个 MP3 / U 盘文件夹（可建多个文件夹分别绑不同歌单）'),
+                                    SizedBox(height: 4),
+                                    Text('2. 绑定云端歌单，老设备可选自动转成 MP3 320k / 192k'),
+                                    SizedBox(height: 4),
+                                    Text('3. 点击「检查差异并同步」，写完自动清理电脑临时文件'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            FilledButton.icon(
+                              onPressed: () => _openTargetEditor(),
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('添加同步文件夹'),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        FilledButton.icon(
-                          onPressed: () => _openTargetEditor(),
-                          icon: const Icon(Icons.add_rounded),
-                          label: const Text('添加同步文件夹'),
-                        ),
-                      ],
+                      ),
                     ),
                   )
                 : ListView.builder(
