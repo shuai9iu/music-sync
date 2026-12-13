@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../app/app_state.dart';
-import 'screens/accounts_screen.dart';
 import 'screens/discover_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/player_page.dart';
@@ -53,11 +52,6 @@ class _HomeShellState extends State<HomeShell> {
         label: '随身听同步',
       ),
       (
-        icon: Icons.account_circle_outlined,
-        selectedIcon: Icons.account_circle_rounded,
-        label: '平台账号',
-      ),
-      (
         icon: Icons.settings_outlined,
         selectedIcon: Icons.settings_rounded,
         label: '设置',
@@ -76,8 +70,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
       DownloadsScreen(key: const ValueKey(1), appState: widget.appState),
       SyncManagerScreen(key: const ValueKey(2), appState: widget.appState),
-      AccountsScreen(key: const ValueKey(3), appState: widget.appState),
-      SettingsScreen(key: const ValueKey(4), appState: widget.appState),
+      SettingsScreen(key: const ValueKey(3), appState: widget.appState),
     ];
 
     Widget buildIcon(IconData icon, int i) {

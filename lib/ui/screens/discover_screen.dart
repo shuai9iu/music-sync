@@ -5,6 +5,7 @@ import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/md3_polygon_refresh.dart';
+import '../widgets/qr_login_dialog.dart';
 import '../widgets/track_tile.dart';
 import 'player_page.dart';
 import 'playlist_detail_page.dart';
@@ -134,102 +135,226 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Future<void> _openLoginDialog() async {
+    final platform = widget.appState.activePlatform;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QrLoginDialog(appState: widget.appState, adapter: platform),
+    );
+    if (ok == true && mounted) {
+      setState(() => _error = null);
+      if (_section == 1) _loadMyPlaylists();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已登录 ${platform.displayName}')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final platform = widget.appState.activePlatform;
+    final account = platform.currentAccount;
     final scheme = Theme.of(context).colorScheme;
+    final adapters = widget.appState.registry.all;
+    final supportsLogin = platform.capabilities.supportsQrLogin ||
+        platform.capabilities.supportsCookieLogin ||
+        platform.capabilities.supportsSmsLogin ||
+        platform.capabilities.supportsPasswordLogin;
 
     return Column(
       children: [
-        // Platform Selector Bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: SingleChildScrollView(
+        // Platform Selector Bar (left-aligned horizontal scroll, MD3 ChoiceChip)
+        SizedBox(
+          height: 52,
+          child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            itemCount: adapters.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final adapter = adapters[index];
+              final selected = adapter.id == platform.id;
+              return ChoiceChip(
+                showCheckmark: false,
+                avatar: Icon(
+                  adapter.icon,
+                  size: 18,
+                  color: selected
+                      ? scheme.onSecondaryContainer
+                      : adapter.accentColor,
+                ),
+                label: Text(adapter.displayName),
+                selected: selected,
+                onSelected: (_) {
+                  widget.appState.setActivePlatform(adapter.id);
+                  setState(() {
+                    _error = null;
+                    _searchResults = [];
+                    if (_section == 0 && !adapter.capabilities.supportsSearch) {
+                      _section = 1;
+                    }
+                  });
+                  if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
+                    _loadMyPlaylists();
+                  }
+                },
+              );
+            },
+          ),
+        ),
+
+        // Inline Account Status Pill
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(14),
+            ),
             child: Row(
               children: [
-                for (final adapter in widget.appState.registry.all) ...[
-                  ChoiceChip(
-                    avatar: Icon(
-                      adapter.icon,
-                      size: 18,
-                      color: adapter.id == platform.id
-                          ? scheme.onSecondaryContainer
-                          : adapter.accentColor,
+                Icon(
+                  account != null
+                      ? Icons.verified_user_rounded
+                      : Icons.person_outline_rounded,
+                  size: 16,
+                  color: account != null
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    account != null
+                        ? '${account.nickname} · ${account.vipLabel ?? '已登录'}'
+                        : (supportsLogin
+                            ? '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）'
+                            : '${platform.displayName} 免登录可用'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: scheme.onSurfaceVariant,
                     ),
-                    label: Text(adapter.displayName),
-                    selected: adapter.id == platform.id,
-                    onSelected: (_) {
-                      widget.appState.setActivePlatform(adapter.id);
-                      setState(() {
-                        _error = null;
-                        _searchResults = [];
-                        if (_section == 0 && !adapter.capabilities.supportsSearch) {
-                          _section = 1;
-                        }
-                      });
-                      if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
-                        _loadMyPlaylists();
-                      }
-                    },
                   ),
-                  const SizedBox(width: 8),
-                ],
+                ),
+                if (account != null)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => widget.appState.logoutPlatform(platform),
+                    child: Text(
+                      '退出',
+                      style: TextStyle(color: scheme.error, fontSize: 12.5),
+                    ),
+                  )
+                else if (supportsLogin)
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: _openLoginDialog,
+                    child: const Text('登录', style: TextStyle(fontSize: 12.5)),
+                  ),
               ],
             ),
           ),
         ),
 
-        // Mode A Sub-navigation
+        // Mode A Sub-navigation (full-width responsive SegmentedButton)
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: SegmentedButton<int>(
-            segments: [
-              ButtonSegment(
-                value: 0,
-                enabled: platform.capabilities.supportsSearch,
-                icon: const Icon(Icons.search_rounded),
-                label: const Text('搜索'),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
               ),
-              const ButtonSegment(
-                value: 1,
-                icon: Icon(Icons.library_music_rounded),
-                label: Text('我的歌单'),
-              ),
-              const ButtonSegment(
-                value: 2,
-                icon: Icon(Icons.link_rounded),
-                label: Text('指定歌单/链接'),
-              ),
-            ],
-            selected: {_section},
-            onSelectionChanged: (sel) {
-              final next = sel.first;
-              setState(() {
-                _section = next;
-                _error = null;
-              });
-              if (next == 1) _loadMyPlaylists();
-            },
+              segments: [
+                ButtonSegment(
+                  value: 0,
+                  enabled: platform.capabilities.supportsSearch,
+                  icon: const Icon(Icons.search_rounded, size: 18),
+                  label: const Text('搜索'),
+                ),
+                const ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.library_music_rounded, size: 18),
+                  label: Text('我的歌单'),
+                ),
+                const ButtonSegment(
+                  value: 2,
+                  icon: Icon(Icons.link_rounded, size: 18),
+                  label: Text('链接解析'),
+                ),
+              ],
+              selected: {_section},
+              onSelectionChanged: (sel) {
+                final next = sel.first;
+                setState(() {
+                  _section = next;
+                  _error = null;
+                });
+                if (next == 1) _loadMyPlaylists();
+              },
+            ),
           ),
         ),
 
         if (_error != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: MaterialBanner(
-              content: Text(_error!),
-              backgroundColor: scheme.errorContainer,
-              actions: [
-                TextButton(
-                  onPressed: () => setState(() => _error = null),
-                  child: const Text('关闭'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Card.filled(
+              color: scheme.errorContainer,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 18,
+                      color: scheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: TextStyle(
+                          color: scheme.onErrorContainer,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _error = null),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: scheme.onErrorContainer,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
 
-        if (_loading) const LinearProgressIndicator(),
+        if (_loading)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: LinearProgressIndicator(),
+          ),
 
         Expanded(
           child: switch (_section) {
@@ -247,21 +372,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchCtrl,
-                  onSubmitted: (_) => _doSearch(),
-                  decoration: InputDecoration(
-                    hintText: '在 ${platform.displayName} 中搜索歌曲、歌手或专辑…',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                  ),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: SearchBar(
+            controller: _searchCtrl,
+            elevation: const WidgetStatePropertyAll(0),
+            backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+            padding: const WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 14),
+            ),
+            leading: const Icon(Icons.search_rounded),
+            hintText: '在 ${platform.displayName} 搜索歌曲、歌手或专辑…',
+            onSubmitted: (_) => _doSearch(),
+            onChanged: (_) => setState(() {}),
+            trailing: [
+              if (_searchCtrl.text.isNotEmpty)
+                IconButton(
+                  tooltip: '清空',
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.close_rounded),
                 ),
-              ),
-              const SizedBox(width: 10),
-              FilledButton(
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
                 onPressed: _loading ? null : _doSearch,
                 child: const Text('搜索'),
               ),
@@ -317,10 +453,27 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            '请先在“平台账号”页面登录 ${platform.displayName} 后查看歌单',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: scheme.onSurfaceVariant),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.account_circle_outlined,
+                size: 48,
+                color: scheme.outline,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '登录 ${platform.displayName} 后可查看我的歌单',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _openLoginDialog,
+                icon: const Icon(Icons.login_rounded, size: 18),
+                label: Text('登录 ${platform.displayName}'),
+              ),
+            ],
           ),
         ),
       );

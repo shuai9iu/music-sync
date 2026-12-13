@@ -224,7 +224,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               width: 400,
               height: 340,
               child: items.isEmpty
-                  ? const Center(child: Text('请先在“平台账号”中登录至少一个音乐平台'))
+                  ? const Center(child: Text('请先在“设置 → 平台账号”或“发现下载”中登录至少一个音乐平台'))
                   : ListView.builder(
                       itemCount: items.length,
                       itemBuilder: (_, idx) {

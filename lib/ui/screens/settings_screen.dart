@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
+import '../../core/platform/music_platform.dart';
+import '../widgets/qr_login_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -53,6 +55,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _openLogin(MusicPlatformAdapter adapter) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QrLoginDialog(appState: widget.appState, adapter: adapter),
+    );
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已登录 ${adapter.displayName}')),
+      );
+    }
+  }
+
+  Future<void> _refreshAllAccounts() async {
+    for (final adapter in widget.appState.registry.all) {
+      if (adapter.isLoggedIn) {
+        await adapter.refreshAccount();
+      }
+    }
+    await widget.appState.persistSessions();
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已刷新平台账号状态')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.appState.settings;
@@ -66,10 +96,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : _namingPresets.first.template;
     final currentPreset =
         _namingPresets.firstWhere((p) => p.template == currentTemplate);
+    final adapters = widget.appState.registry.all;
+    final loggedInCount = adapters.where((a) => a.isLoggedIn).length;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Row(
+          children: [
+            Text(
+              '平台账号 ($loggedInCount/${adapters.length})',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: _refreshAllAccounts,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('刷新状态'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var i = 0; i < adapters.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                Builder(
+                  builder: (_) {
+                    final adapter = adapters[i];
+                    final account = adapter.currentAccount;
+                    final supportsLogin = adapter.capabilities.supportsQrLogin ||
+                        adapter.capabilities.supportsCookieLogin ||
+                        adapter.capabilities.supportsSmsLogin ||
+                        adapter.capabilities.supportsPasswordLogin;
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor:
+                            adapter.accentColor.withValues(alpha: 0.14),
+                        child: Icon(adapter.icon, color: adapter.accentColor),
+                      ),
+                      title: Text(adapter.displayName),
+                      subtitle: Text(
+                        account != null
+                            ? '${account.nickname} · ${account.vipLabel ?? '已登录'}'
+                            : (supportsLogin ? '未登录（点击右侧登录）' : '免登录即可使用'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: account != null
+                          ? OutlinedButton(
+                              onPressed: () =>
+                                  widget.appState.logoutPlatform(adapter),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: scheme.error,
+                              ),
+                              child: const Text('退出'),
+                            )
+                          : (supportsLogin
+                              ? FilledButton.tonal(
+                                  onPressed: () => _openLogin(adapter),
+                                  child: const Text('登录'),
+                                )
+                              : null),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
         Text('目录与存储', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
         Card(
