@@ -98,6 +98,33 @@ class DeviceSyncService {
     return {};
   }
 
+  Future<({int trackCount, List<String> playlistIds, List<String> playlistTitles})?>
+      inspectFolderManifest(String folderPath) async {
+    final manifest = await _readFolderManifest(folderPath);
+    if (manifest.isEmpty) return null;
+    final tracks = _extractTracksState(manifest);
+    final rawPlaylists = manifest['playlists'] as List<dynamic>? ?? const [];
+    final ids = <String>[];
+    final titles = <String>[];
+    for (final item in rawPlaylists) {
+      if (item is Map) {
+        final pid = item['playlistId']?.toString() ?? '';
+        final plat = item['platformId']?.toString() ?? '';
+        final title = item['title']?.toString() ?? '';
+        if (pid.isNotEmpty) {
+          ids.add(plat.isNotEmpty ? '$plat:$pid' : pid);
+        }
+        if (title.isNotEmpty) titles.add(title);
+      }
+    }
+    if (tracks.isEmpty && ids.isEmpty) return null;
+    return (
+      trackCount: tracks.length,
+      playlistIds: ids,
+      playlistTitles: titles,
+    );
+  }
+
   Map<String, dynamic> _extractTracksState(Map<String, dynamic> manifest) {
     final raw = manifest['tracks'];
     if (raw is Map<String, dynamic>) {

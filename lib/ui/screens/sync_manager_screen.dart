@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
@@ -273,9 +274,16 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                   child: const Text('取消'),
                 ),
                 FilledButton(
-                  onPressed: () {
+                  onPressed: () async {
                     final path = pathCtrl.text.trim();
                     if (path.isEmpty) return;
+                    final ok = await _confirmFolderIfConflict(
+                      dialogContext: ctx,
+                      path: path,
+                      excludeTargetId: existing?.id,
+                      currentPlaylists: bound,
+                    );
+                    if (!ok || !ctx.mounted) return;
                     var name = nameCtrl.text.trim();
                     if (name.isEmpty) {
                       if (bound.isNotEmpty) {
@@ -872,6 +880,101 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
+  Future<bool> _confirmFolderIfConflict({
+    required BuildContext dialogContext,
+    required String path,
+    String? excludeTargetId,
+    required List<PlaylistSummary> currentPlaylists,
+  }) async {
+    final norm = PlatformStorageService.isSafUri(path)
+        ? path.trim()
+        : p.normalize(path.trim());
+
+    // 1. Check if another local SyncTarget already uses this path
+    final other = widget.appState.targets.cast<SyncTarget?>().firstWhere(
+      (t) {
+        if (t == null || t.id == excludeTargetId) return false;
+        final otherNorm = PlatformStorageService.isSafUri(t.targetPath)
+            ? t.targetPath.trim()
+            : p.normalize(t.targetPath.trim());
+        return otherNorm == norm;
+      },
+      orElse: () => null,
+    );
+    if (other != null) {
+      if (!dialogContext.mounted) return false;
+      final proceed = await _showAnimatedDialog<bool>(
+        context: dialogContext,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded),
+              SizedBox(width: 10),
+              Expanded(child: Text('该文件夹已被其他规则使用')),
+            ],
+          ),
+          content: Text(
+            '当前目录已绑定给同步规则「${other.name}」。\n\n'
+            '一个文件夹应只对应一条规则（可在同一条规则里多选绑定多个歌单）。若多个规则共用同一目录，开启“自动删除”时可能会互相删除对方的歌曲。\n\n'
+            '建议点击「取消」，直接编辑「${other.name}」来添加歌单。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton.tonal(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('仍要使用'),
+            ),
+          ],
+        ),
+      );
+      return proceed == true;
+    }
+
+    // 2. Check if the folder on disk already has a .music-sync.json from another playlist
+    final info = await widget.appState.syncService.inspectFolderManifest(path);
+    if (info != null && info.trackCount > 0 && currentPlaylists.isNotEmpty) {
+      final currentKeys = currentPlaylists.map((e) => e.uniqueKey).toSet();
+      final hasOverlap = info.playlistIds.any(currentKeys.contains);
+      if (!hasOverlap && info.playlistIds.isNotEmpty) {
+        if (!dialogContext.mounted) return false;
+        final names = info.playlistTitles.isEmpty
+            ? '其他歌单'
+            : info.playlistTitles.join('、');
+        final proceed = await _showAnimatedDialog<bool>(
+          context: dialogContext,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded),
+                SizedBox(width: 10),
+                Expanded(child: Text('检测到目录内已有其他同步记录')),
+              ],
+            ),
+            content: Text(
+              '该文件夹内的 .music-sync.json 记录了其他歌单的同步数据（共 ${info.trackCount} 首：$names）。\n\n'
+              '若继续同步并开启了“自动删除”，可能会把原本同步的歌曲删掉。建议取消并改选专属文件夹，或将歌单合并到同一规则中。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton.tonal(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('仍要使用'),
+              ),
+            ],
+          ),
+        );
+        return proceed == true;
+      }
+    }
+    return true;
+  }
+
   Future<SyncTarget?> _pickAndSaveTargetFolder(SyncTarget target) async {
     String? picked;
     if (!kIsWeb &&
@@ -883,7 +986,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         dialogTitle: '选择「${target.name}」目标文件夹',
       );
     }
-    if (picked == null || picked.trim().isEmpty) return null;
+    if (picked == null || picked.trim().isEmpty || !mounted) return null;
+    final ok = await _confirmFolderIfConflict(
+      dialogContext: context,
+      path: picked.trim(),
+      excludeTargetId: target.id,
+      currentPlaylists: target.boundPlaylists,
+    );
+    if (!ok) return null;
     final updated = target.copyWith(targetPath: picked.trim());
     await widget.appState.addOrUpdateTarget(updated);
     if (mounted) {
