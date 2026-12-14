@@ -146,7 +146,11 @@ class DeviceSyncService {
         if (isSaf) {
           final st =
               await PlatformStorageService.safStat(target.targetPath, expectedName);
-          if (st.exists && st.size >= AudioIntegrity.minValidBytes) {
+          final expectedSize = (record?['size'] as num?)?.toInt();
+          final sizeOk = expectedSize != null && expectedSize > 0
+              ? st.size == expectedSize
+              : st.size >= AudioIntegrity.minValidBytes;
+          if (st.exists && sizeOk) {
             alreadySynced++;
             continue;
           }
@@ -309,6 +313,7 @@ class DeviceSyncService {
     final tracksState = _extractTracksState(manifest);
 
     // 1. Delete orphaned files if enabled
+    var manifestDirty = false;
     if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
       for (final orphan in plan.orphanedTracks) {
         if (isSaf) {
@@ -323,6 +328,15 @@ class DeviceSyncService {
           }
         }
         tracksState.remove(orphan.key);
+        manifestDirty = true;
+      }
+      if (manifestDirty) {
+        await _writeFolderManifest(
+          target: target,
+          tracksState: tracksState,
+          isSaf: isSaf,
+        );
+        manifestDirty = false;
       }
     }
 
@@ -414,6 +428,7 @@ class DeviceSyncService {
           }
 
           // Transcode (if needed) & copy into target folder with clean filename
+          var chunkCopied = 0;
           for (final track in chunk) {
             completed++;
             onProgress?.call(SyncProgress(
@@ -453,6 +468,10 @@ class DeviceSyncService {
 
               final ext = p.extension(artifact.path).toLowerCase();
               final finalExt = ext.isEmpty ? '.mp3' : ext;
+              final prevFilename =
+                  (tracksState[track.uniqueKey] as Map?)?['filename']
+                          ?.toString() ??
+                      '';
               final destName = _pickCleanFilename(
                 track: track,
                 ext: finalExt,
@@ -476,6 +495,23 @@ class DeviceSyncService {
                 await tmpDest.rename(destFile.path);
               }
 
+              // Clean up previous format file (e.g. old .mp3 replaced by .flac)
+              if (prevFilename.isNotEmpty && prevFilename != destName) {
+                try {
+                  if (isSaf) {
+                    await PlatformStorageService.safDelete(
+                      target.targetPath,
+                      prevFilename,
+                    );
+                  } else {
+                    final oldFile = File(p.join(target.targetPath, prevFilename));
+                    if (await oldFile.exists()) {
+                      await oldFile.delete();
+                    }
+                  }
+                } catch (_) {}
+              }
+
               tracksState[track.uniqueKey] = {
                 'filename': destName,
                 'title': track.title,
@@ -485,9 +521,18 @@ class DeviceSyncService {
                 'synced_at': DateTime.now().toIso8601String(),
               };
               copied++;
+              chunkCopied++;
             } catch (_) {
               failed++;
             }
+          }
+
+          if (chunkCopied > 0) {
+            await _writeFolderManifest(
+              target: target,
+              tracksState: tracksState,
+              isSaf: isSaf,
+            );
           }
         } finally {
           if (tempStageDir != null && await tempStageDir.exists()) {
@@ -499,12 +544,43 @@ class DeviceSyncService {
       }
     }
 
-    // Write per-folder manifest (.music-sync.json)
+    // Ensure manifest is written at least once (even when 0 new tracks needed)
+    if (manifest.isEmpty || copied == 0) {
+      await _writeFolderManifest(
+        target: target,
+        tracksState: tracksState,
+        isSaf: isSaf,
+      );
+    }
+
+    final finalProgress = SyncProgress(
+      stage: '同步完成',
+      completed: totalOps,
+      total: totalOps,
+      copiedCount: copied,
+      skippedCount: skipped,
+      failedCount: failed,
+    );
+    onProgress?.call(finalProgress);
+    return finalProgress;
+  }
+
+  Future<void> _writeFolderManifest({
+    required SyncTarget target,
+    required Map<String, dynamic> tracksState,
+    required bool isSaf,
+  }) async {
     final newManifest = <String, dynamic>{
       'version': 2,
       'updated_at': DateTime.now().toIso8601String(),
       'format': target.format.id,
-      'playlists': target.boundPlaylists.map((p) => p.toJson()).toList(),
+      'playlists': target.boundPlaylists
+          .map((pl) => {
+                'platformId': pl.platformId,
+                'playlistId': pl.playlistId,
+                'title': pl.title,
+              })
+          .toList(),
       'tracks': tracksState,
     };
     final manifestJson = const JsonEncoder.withIndent('  ').convert(newManifest);
@@ -530,16 +606,5 @@ class DeviceSyncService {
       await tmpState.writeAsString(manifestJson, flush: true);
       await tmpState.rename(stateFile.path);
     }
-
-    final finalProgress = SyncProgress(
-      stage: '同步完成',
-      completed: totalOps,
-      total: totalOps,
-      copiedCount: copied,
-      skippedCount: skipped,
-      failedCount: failed,
-    );
-    onProgress?.call(finalProgress);
-    return finalProgress;
   }
 }
