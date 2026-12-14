@@ -3,14 +3,16 @@ import 'package:flutter/material.dart';
 class Md3PillSegment<T> {
   const Md3PillSegment({
     required this.value,
-    required this.label,
+    this.label = '',
     this.icon,
+    this.tooltip,
     this.enabled = true,
   });
 
   final T value;
   final String label;
   final IconData? icon;
+  final String? tooltip;
   final bool enabled;
 }
 
@@ -65,7 +67,7 @@ class Md3PillSwitcher<T> extends StatelessWidget {
         ? scheme.onSurface.withValues(alpha: 0.35)
         : (isSelected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant);
 
-    return Material(
+    final child = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: seg.enabled ? () => onChanged(seg.value) : null,
@@ -74,7 +76,7 @@ class Md3PillSwitcher<T> extends StatelessWidget {
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 14 : 16,
+            horizontal: seg.label.isEmpty ? 16 : (compact ? 14 : 16),
             vertical: compact ? 6 : 9,
           ),
           decoration: BoxDecoration(
@@ -94,26 +96,32 @@ class Md3PillSwitcher<T> extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (seg.icon != null) ...[
-                Icon(seg.icon, size: compact ? 16 : 18, color: fgColor),
-                const SizedBox(width: 6),
-              ],
-              Flexible(
-                child: Text(
-                  seg.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: fgColor,
-                    fontSize: compact ? 12.5 : 13.5,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+              if (seg.icon != null)
+                Icon(seg.icon, size: compact ? 18 : 18, color: fgColor),
+              if (seg.label.isNotEmpty) ...[
+                if (seg.icon != null) const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    seg.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fgColor,
+                      fontSize: compact ? 12.5 : 13.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
       ),
     );
+    if (seg.tooltip != null && seg.tooltip!.isNotEmpty) {
+      return Tooltip(message: seg.tooltip!, child: child);
+    }
+    return child;
   }
 }

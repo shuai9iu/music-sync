@@ -376,9 +376,21 @@ class _PlayerPageState extends State<PlayerPage> {
       selected: _compactTab,
       onChanged: _goCompactTab,
       segments: const [
-        Md3PillSegment<int>(value: 0, label: '列表'),
-        Md3PillSegment<int>(value: 1, label: '封面'),
-        Md3PillSegment<int>(value: 2, label: '歌词'),
+        Md3PillSegment<int>(
+          value: 0,
+          icon: Icons.queue_music_rounded,
+          tooltip: '播放列表',
+        ),
+        Md3PillSegment<int>(
+          value: 1,
+          icon: Icons.album_rounded,
+          tooltip: '封面',
+        ),
+        Md3PillSegment<int>(
+          value: 2,
+          icon: Icons.lyrics_rounded,
+          tooltip: '歌词',
+        ),
       ],
     );
   }

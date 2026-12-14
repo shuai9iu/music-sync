@@ -42,6 +42,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     super.dispose();
   }
 
+  bool _isRealVipLabel(String? label) {
+    if (label == null) return false;
+    final t = label.trim();
+    if (t.isEmpty) return false;
+    return t != '已登录' && t != '已配置' && t != '已配置凭证' && t != '普通账号';
+  }
+
   Future<void> _doSearch() async {
     final kw = _searchCtrl.text.trim();
     if (kw.isEmpty) return;
@@ -257,7 +264,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
 
-        // Inline Account Status Pill
+        // Inline Account Status Pill (fixed height so switching platforms never jumps)
         Padding(
           padding: EdgeInsets.fromLTRB(16, compact ? 0 : 2, 16, compact ? 6 : 8),
           child: AnimatedSwitcher(
@@ -266,109 +273,127 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             switchOutCurve: Curves.easeInCubic,
             child: Container(
               key: ValueKey('${platform.id}_${account?.userId ?? 'guest'}'),
-              padding: EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: compact ? 4 : 6,
+              height: compact ? 40 : 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(14),
               ),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  account != null
-                      ? Icons.verified_user_rounded
-                      : Icons.person_outline_rounded,
-                  size: 16,
-                  color: account != null
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
+              child: Row(
+                children: [
+                  Icon(
                     account != null
-                        ? (compact
-                            ? account.nickname
-                            : '${account.nickname} · ${account.vipLabel ?? '已登录'}')
-                        : (supportsLogin
-                            ? (compact
-                                ? '未登录'
-                                : '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）')
-                            : (compact
-                                ? '免登录可用'
-                                : '${platform.displayName} 免登录可用')),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: scheme.onSurfaceVariant,
-                    ),
+                        ? Icons.verified_user_rounded
+                        : Icons.person_outline_rounded,
+                    size: 16,
+                    color: account != null
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
                   ),
-                ),
-                if (account != null &&
-                    compact &&
-                    account.vipLabel != null &&
-                    account.vipLabel!.isNotEmpty) ...[
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: Text(
-                      account.vipLabel!,
+                      account != null
+                          ? (compact
+                              ? account.nickname
+                              : '${account.nickname}${_isRealVipLabel(account.vipLabel) ? ' · ${account.vipLabel}' : ''}')
+                          : (supportsLogin
+                              ? (compact
+                                  ? '未登录'
+                                  : '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）')
+                              : (compact
+                                  ? '免登录可用'
+                                  : '${platform.displayName} 免登录可用')),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onPrimaryContainer,
+                        fontSize: 12.5,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                ],
-                if (account != null)
-                  compact
-                      ? IconButton(
-                          tooltip: '退出账号',
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 32,
-                            minHeight: 32,
-                          ),
-                          onPressed: _confirmLogout,
-                          icon: Icon(
-                            Icons.logout_rounded,
-                            size: 17,
-                            color: scheme.error,
-                          ),
-                        )
-                      : TextButton(
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: _confirmLogout,
-                          child: Text(
-                            '退出',
-                            style: TextStyle(color: scheme.error, fontSize: 12.5),
-                          ),
-                        )
-                else if (supportsLogin)
-                  FilledButton.tonal(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                  if (account != null &&
+                      compact &&
+                      _isRealVipLabel(account.vipLabel)) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        account.vipLabel!,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
                     ),
-                    onPressed: _openLoginDialog,
-                    child: const Text('登录', style: TextStyle(fontSize: 12.5)),
-                  ),
-              ],
-            ),
+                    const SizedBox(width: 4),
+                  ],
+                  if (account != null)
+                    compact
+                        ? IconButton(
+                            tooltip: '退出账号',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            onPressed: _confirmLogout,
+                            icon: Icon(
+                              Icons.logout_rounded,
+                              size: 17,
+                              color: scheme.error,
+                            ),
+                          )
+                        : SizedBox(
+                            height: 30,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                              ),
+                              onPressed: _confirmLogout,
+                              child: Text(
+                                '退出',
+                                style: TextStyle(
+                                    color: scheme.error, fontSize: 12.5),
+                              ),
+                            ),
+                          )
+                  else if (supportsLogin)
+                    compact
+                        ? IconButton.filledTonal(
+                            tooltip: '登录 ${platform.shortName}',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            onPressed: _openLoginDialog,
+                            icon: const Icon(Icons.login_rounded, size: 17),
+                          )
+                        : SizedBox(
+                            height: 30,
+                            child: FilledButton.tonal(
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                              ),
+                              onPressed: _openLoginDialog,
+                              child: const Text('登录',
+                                  style: TextStyle(fontSize: 12.5)),
+                            ),
+                          ),
+                ],
+              ),
             ),
           ),
         ),
