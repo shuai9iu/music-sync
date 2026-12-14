@@ -9,6 +9,7 @@ import '../widgets/md3_pill_switcher.dart';
 import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/qr_login_dialog.dart';
 import '../widgets/track_tile.dart';
+import 'accounts_screen.dart';
 import 'player_page.dart';
 import 'playlist_detail_page.dart';
 
@@ -40,13 +41,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _linkCtrl.dispose();
     _platformScrollCtrl.dispose();
     super.dispose();
-  }
-
-  bool _isRealVipLabel(String? label) {
-    if (label == null) return false;
-    final t = label.trim();
-    if (t.isEmpty) return false;
-    return t != '已登录' && t != '已配置' && t != '已配置凭证' && t != '普通账号';
   }
 
   Future<void> _doSearch() async {
@@ -173,41 +167,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
-  Future<void> _confirmLogout() async {
-    final platform = widget.appState.activePlatform;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('退出 ${platform.displayName}？'),
-        content: const Text('退出后将清除本地登录凭证，需要重新登录才能拉取个人歌单与会员音质。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认退出'),
-          ),
-        ],
+  Future<void> _openAccountsPage() async {
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AccountsScreen(appState: widget.appState),
       ),
     );
-    if (ok == true) {
-      await widget.appState.logoutPlatform(platform);
+    if (mounted && _section == 1 && widget.appState.activePlatform.isLoggedIn) {
+      _loadMyPlaylists();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final platform = widget.appState.activePlatform;
-    final account = platform.currentAccount;
     final scheme = Theme.of(context).colorScheme;
     final compact = MediaQuery.sizeOf(context).width < 600;
     final adapters = widget.appState.registry.all;
-    final supportsLogin = platform.capabilities.supportsQrLogin ||
-        platform.capabilities.supportsCookieLogin ||
-        platform.capabilities.supportsSmsLogin ||
-        platform.capabilities.supportsPasswordLogin;
 
     return Column(
       children: [
@@ -264,143 +240,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
 
-        // Inline Account Status Pill (fixed height so switching platforms never jumps)
-        Padding(
-          padding: EdgeInsets.fromLTRB(16, compact ? 0 : 2, 16, compact ? 6 : 8),
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            child: Container(
-              key: ValueKey('${platform.id}_${account?.userId ?? 'guest'}'),
-              height: compact ? 40 : 44,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    account != null
-                        ? Icons.verified_user_rounded
-                        : Icons.person_outline_rounded,
-                    size: 16,
-                    color: account != null
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      account != null
-                          ? (compact
-                              ? account.nickname
-                              : '${account.nickname}${_isRealVipLabel(account.vipLabel) ? ' · ${account.vipLabel}' : ''}')
-                          : (supportsLogin
-                              ? (compact
-                                  ? '未登录'
-                                  : '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）')
-                              : (compact
-                                  ? '免登录可用'
-                                  : '${platform.displayName} 免登录可用')),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  if (account != null &&
-                      compact &&
-                      _isRealVipLabel(account.vipLabel)) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        account.vipLabel!,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onPrimaryContainer,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                  if (account != null)
-                    compact
-                        ? IconButton(
-                            tooltip: '退出账号',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 32,
-                            ),
-                            onPressed: _confirmLogout,
-                            icon: Icon(
-                              Icons.logout_rounded,
-                              size: 17,
-                              color: scheme.error,
-                            ),
-                          )
-                        : SizedBox(
-                            height: 30,
-                            child: TextButton(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                              ),
-                              onPressed: _confirmLogout,
-                              child: Text(
-                                '退出',
-                                style: TextStyle(
-                                    color: scheme.error, fontSize: 12.5),
-                              ),
-                            ),
-                          )
-                  else if (supportsLogin)
-                    compact
-                        ? IconButton.filledTonal(
-                            tooltip: '登录 ${platform.shortName}',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 32,
-                            ),
-                            onPressed: _openLoginDialog,
-                            icon: const Icon(Icons.login_rounded, size: 17),
-                          )
-                        : SizedBox(
-                            height: 30,
-                            child: FilledButton.tonal(
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                              ),
-                              onPressed: _openLoginDialog,
-                              child: const Text('登录',
-                                  style: TextStyle(fontSize: 12.5)),
-                            ),
-                          ),
-                ],
-              ),
-            ),
-          ),
-        ),
-
         // Mode A Sub-navigation (borderless MD3E tonal pill switcher)
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
           child: Md3PillSwitcher<int>(
             expanded: true,
             compact: true,
@@ -627,11 +469,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: _openLoginDialog,
-                icon: const Icon(Icons.login_rounded, size: 18),
-                label: Text('登录 ${platform.displayName}'),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _openAccountsPage,
+                    icon: const Icon(Icons.manage_accounts_rounded, size: 18),
+                    label: const Text('前往平台账号登录'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _openLoginDialog,
+                    icon: const Icon(Icons.login_rounded, size: 18),
+                    label: Text('直接登录 ${platform.shortName}'),
+                  ),
+                ],
               ),
             ],
           ),

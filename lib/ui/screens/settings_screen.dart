@@ -7,11 +7,10 @@ import 'package:flutter/services.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
-import '../../core/platform/music_platform.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/update_service.dart';
 import '../widgets/md3_pill_switcher.dart';
-import '../widgets/qr_login_dialog.dart';
+import 'accounts_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -62,57 +61,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _openLogin(MusicPlatformAdapter adapter) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => QrLoginDialog(appState: widget.appState, adapter: adapter),
-    );
-    if (ok == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已登录 ${adapter.displayName}')),
-      );
-    }
-  }
-
-  Future<void> _confirmLogout(MusicPlatformAdapter adapter) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('退出 ${adapter.displayName}？'),
-        content: const Text('退出后将清除本地登录凭证，需要重新登录才能拉取个人歌单与会员音质。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认退出'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await widget.appState.logoutPlatform(adapter);
-    }
-  }
-
-  Future<void> _refreshAllAccounts() async {
-    for (final adapter in widget.appState.registry.all) {
-      if (adapter.isLoggedIn) {
-        await adapter.refreshAccount();
-      }
-    }
-    await widget.appState.persistSessions();
-    if (mounted) {
-      setState(() {});
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已刷新平台账号状态')),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = widget.appState.settings;
@@ -132,68 +80,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Row(
-          children: [
-            Text(
-              '平台账号 ($loggedInCount/${adapters.length})',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: _refreshAllAccounts,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('刷新状态'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
         Card(
           clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var i = 0; i < adapters.length; i++) ...[
-                if (i > 0) const Divider(height: 1),
-                Builder(
-                  builder: (_) {
-                    final adapter = adapters[i];
-                    final account = adapter.currentAccount;
-                    final supportsLogin = adapter.capabilities.supportsQrLogin ||
-                        adapter.capabilities.supportsCookieLogin ||
-                        adapter.capabilities.supportsSmsLogin ||
-                        adapter.capabilities.supportsPasswordLogin;
-                    return ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor:
-                            adapter.accentColor.withValues(alpha: 0.14),
-                        child: Icon(adapter.icon, color: adapter.accentColor),
-                      ),
-                      title: Text(adapter.displayName),
-                      subtitle: Text(
-                        account != null
-                            ? '${account.nickname} · ${account.vipLabel ?? '已登录'}'
-                            : (supportsLogin ? '未登录（点击右侧登录）' : '免登录即可使用'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: account != null
-                          ? OutlinedButton(
-                              onPressed: () => _confirmLogout(adapter),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: scheme.error,
-                              ),
-                              child: const Text('退出'),
-                            )
-                          : (supportsLogin
-                              ? FilledButton.tonal(
-                                  onPressed: () => _openLogin(adapter),
-                                  child: const Text('登录'),
-                                )
-                              : null),
-                    );
-                  },
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: scheme.primaryContainer,
+              child: Icon(
+                Icons.manage_accounts_rounded,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+            title: const Text(
+              '平台账号与可用性',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              '已登录 $loggedInCount / ${adapters.length} 个平台 · 查看可用功能与会员状态',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AccountsScreen(appState: widget.appState),
                 ),
-              ],
-            ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 20),
