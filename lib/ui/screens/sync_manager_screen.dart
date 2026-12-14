@@ -872,7 +872,72 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
+  Future<SyncTarget?> _pickAndSaveTargetFolder(SyncTarget target) async {
+    String? picked;
+    if (!kIsWeb &&
+        Platform.isAndroid &&
+        PlatformStorageService.isSafUri(target.targetPath)) {
+      picked = await PlatformStorageService.pickSafDirectory();
+    } else {
+      picked = await FilePicker.getDirectoryPath(
+        dialogTitle: '选择「${target.name}」目标文件夹',
+      );
+    }
+    if (picked == null || picked.trim().isEmpty) return null;
+    final updated = target.copyWith(targetPath: picked.trim());
+    await widget.appState.addOrUpdateTarget(updated);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已更新「${updated.name}」目标目录')),
+      );
+    }
+    return updated;
+  }
+
+  Future<SyncTarget?> _ensureTargetFolderReady(SyncTarget target) async {
+    if (PlatformStorageService.isSafUri(target.targetPath)) {
+      return target;
+    }
+    if (await Directory(target.targetPath).exists()) {
+      return target;
+    }
+    if (!mounted) return null;
+    final relocate = await _showAnimatedDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.folder_off_rounded),
+            SizedBox(width: 10),
+            Expanded(child: Text('找不到目标文件夹')),
+          ],
+        ),
+        content: Text(
+          '当前路径不存在：\n${target.targetPath}\n\n'
+          '可能是随身听或 U 盘重新接入后挂载路径/盘符发生了变化。是否立即重新选择文件夹并继续同步？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.folder_open_rounded, size: 18),
+            label: const Text('选择新目录并同步'),
+          ),
+        ],
+      ),
+    );
+    if (relocate != true) return null;
+    return _pickAndSaveTargetFolder(target);
+  }
+
   Future<void> _startSync(SyncTarget target) async {
+    final readyTarget = await _ensureTargetFolderReady(target);
+    if (readyTarget == null || !mounted) return;
+    target = readyTarget;
+
     setState(() {
       _syncingTargetId = target.id;
       _progress = const SyncProgress(stage: '正在分析云端与设备差异…', completed: 0, total: 1);
@@ -1254,16 +1319,34 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                           ),
                                         ),
                                         const SizedBox(height: 12),
-                                        Align(
-                                          alignment: Alignment.centerRight,
-                                          child: FilledButton.icon(
-                                            onPressed: _syncingTargetId != null
-                                                ? null
-                                                : () => _startSync(target),
-                                            icon:
-                                                const Icon(Icons.sync_rounded),
-                                            label: const Text('检查差异并同步'),
-                                          ),
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.end,
+                                          children: [
+                                            OutlinedButton.icon(
+                                              onPressed: _syncingTargetId != null
+                                                  ? null
+                                                  : () =>
+                                                      _pickAndSaveTargetFolder(
+                                                          target),
+                                              icon: const Icon(
+                                                Icons.folder_open_rounded,
+                                                size: 18,
+                                              ),
+                                              label: const Text('更换目录'),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            FilledButton.icon(
+                                              onPressed: _syncingTargetId != null
+                                                  ? null
+                                                  : () => _startSync(target),
+                                              icon: const Icon(
+                                                Icons.sync_rounded,
+                                                size: 18,
+                                              ),
+                                              label: const Text('检查差异并同步'),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
