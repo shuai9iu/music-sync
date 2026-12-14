@@ -10,6 +10,7 @@ import '../../core/models/audio_quality.dart';
 import '../../core/platform/music_platform.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/update_service.dart';
+import '../widgets/md3_pill_switcher.dart';
 import '../widgets/qr_login_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -291,27 +292,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButtonFormField<AudioQuality>(
-                  initialValue: currentQuality,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: '优先下载音质（不可用时自动逐级降级）',
+                Row(
+                  children: [
+                    const Text(
+                      '优先下载音质',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '不可用时自动降级',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final q in _allowedQualities)
+                      ChoiceChip(
+                        showCheckmark: false,
+                        selected: currentQuality == q,
+                        label: Text(q.label),
+                        onSelected: (_) => widget.appState
+                            .updateSettings(s.copyWith(preferredQuality: q)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  child: Align(
+                    key: ValueKey(currentQuality.id),
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      currentQuality.description,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
-                  items: _allowedQualities
-                      .map((q) => DropdownMenuItem(
-                            value: q,
-                            child: Text(
-                              '${q.label} — ${q.description}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      widget.appState.updateSettings(s.copyWith(preferredQuality: v));
-                    }
-                  },
                 ),
                 const SizedBox(height: 16),
                 Row(
@@ -339,31 +364,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                   },
                 ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: currentTemplate,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: '歌曲文件命名方式',
-                    helperText: '示例：${currentPreset.preview}',
-                  ),
-                  items: _namingPresets
-                      .map((preset) => DropdownMenuItem(
-                            value: preset.template,
-                            child: Text(
-                              preset.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      widget.appState.updateSettings(
-                        s.copyWith(filenameTemplate: v),
-                      );
-                    }
-                  },
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text(
+                      '歌曲文件命名',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const Spacer(),
+                    Text(
+                      currentPreset.preview,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final preset in _namingPresets)
+                      ChoiceChip(
+                        showCheckmark: false,
+                        selected: currentTemplate == preset.template,
+                        label: Text(preset.label),
+                        onSelected: (_) => widget.appState.updateSettings(
+                          s.copyWith(filenameTemplate: preset.template),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -414,20 +446,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 8),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: DropdownButtonFormField<ThemeMode>(
-              initialValue: s.themeMode,
-              decoration: const InputDecoration(labelText: '主题模式'),
-              items: const [
-                DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
-                DropdownMenuItem(value: ThemeMode.light, child: Text('浅色模式')),
-                DropdownMenuItem(value: ThemeMode.dark, child: Text('深色模式')),
+            padding: const EdgeInsets.all(14),
+            child: Md3PillSwitcher<ThemeMode>(
+              expanded: true,
+              compact: true,
+              selected: s.themeMode,
+              onChanged: (v) =>
+                  widget.appState.updateSettings(s.copyWith(themeMode: v)),
+              segments: const [
+                Md3PillSegment(
+                  value: ThemeMode.system,
+                  icon: Icons.brightness_auto_rounded,
+                  label: '跟随系统',
+                ),
+                Md3PillSegment(
+                  value: ThemeMode.light,
+                  icon: Icons.light_mode_rounded,
+                  label: '浅色',
+                ),
+                Md3PillSegment(
+                  value: ThemeMode.dark,
+                  icon: Icons.dark_mode_rounded,
+                  label: '深色',
+                ),
               ],
-              onChanged: (v) {
-                if (v != null) {
-                  widget.appState.updateSettings(s.copyWith(themeMode: v));
-                }
-              },
             ),
           ),
         ),

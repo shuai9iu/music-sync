@@ -151,24 +151,36 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<DeviceTranscodeFormat>(
-                        initialValue: format,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: '输出格式 / 音质'),
-                        items: DeviceTranscodeFormat.values
-                            .map(
-                              (f) => DropdownMenuItem(
-                                value: f,
-                                child: Text(
-                                  f.label,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) setModalState(() => format = v);
-                        },
+                      const SizedBox(height: 4),
+                      Text(
+                        '输出格式 / 音质',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final f in DeviceTranscodeFormat.values)
+                            ChoiceChip(
+                              showCheckmark: false,
+                              selected: format == f,
+                              label: Text(switch (f) {
+                                DeviceTranscodeFormat.original => '原始音质',
+                                DeviceTranscodeFormat.flac => 'FLAC 无损',
+                                DeviceTranscodeFormat.mp3_320 => 'MP3 320k',
+                                DeviceTranscodeFormat.mp3_192 => 'MP3 192k',
+                                DeviceTranscodeFormat.mp3_128 => 'MP3 128k',
+                                DeviceTranscodeFormat.mp3_96 => 'MP3 96k',
+                              }),
+                              onSelected: (_) =>
+                                  setModalState(() => format = f),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 6),
                       AnimatedSwitcher(
