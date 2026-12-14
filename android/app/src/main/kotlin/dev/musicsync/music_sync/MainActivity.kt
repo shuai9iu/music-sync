@@ -83,6 +83,44 @@ class MainActivity : FlutterActivity() {
                             }
                         }.start()
                     }
+                    "safListFiles" -> {
+                        val tree = call.argument<String>("treeUri") ?: ""
+                        Thread {
+                            try {
+                                val treeUri = Uri.parse(tree)
+                                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                                    treeUri,
+                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                )
+                                val map = HashMap<String, Long>()
+                                contentResolver.query(
+                                    childrenUri,
+                                    arrayOf(
+                                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                        DocumentsContract.Document.COLUMN_SIZE
+                                    ),
+                                    null,
+                                    null,
+                                    null
+                                )?.use { cursor ->
+                                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                                    while (cursor.moveToNext()) {
+                                        if (nameIdx >= 0) {
+                                            val displayName = cursor.getString(nameIdx)
+                                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                                            if (displayName != null) {
+                                                map[displayName] = size
+                                            }
+                                        }
+                                    }
+                                }
+                                runOnUiThread { result.success(map) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("saf_list_err", e.message, null) }
+                            }
+                        }.start()
+                    }
                     "safReadText" -> {
                         val tree = call.argument<String>("treeUri") ?: ""
                         val name = call.argument<String>("fileName") ?: ""

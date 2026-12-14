@@ -69,6 +69,22 @@ class PlatformStorageService {
     }
   }
 
+  static Future<Map<String, int>> safListFiles(String treeUri) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'safListFiles',
+        {'treeUri': treeUri},
+      );
+      if (res == null) return const {};
+      return {
+        for (final entry in res.entries)
+          entry.key: (entry.value as num?)?.toInt() ?? 0,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
   static Future<String?> safReadText(String treeUri, String fileName) async {
     try {
       return await _channel.invokeMethod<String>(

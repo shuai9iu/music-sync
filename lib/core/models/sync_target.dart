@@ -1,5 +1,6 @@
 import 'audio_quality.dart';
 import 'playlist.dart';
+import 'track.dart';
 
 class SyncTarget {
   const SyncTarget({
@@ -74,6 +75,12 @@ class SyncTarget {
   }
 }
 
+class SyncCancelToken {
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+  void cancel() => _cancelled = true;
+}
+
 class SyncProgress {
   const SyncProgress({
     required this.stage,
@@ -83,6 +90,10 @@ class SyncProgress {
     this.copiedCount = 0,
     this.skippedCount = 0,
     this.failedCount = 0,
+    this.bytesPerSecond = 0,
+    this.itemProgress,
+    this.cancelled = false,
+    this.failedTracks = const [],
   });
 
   final String stage;
@@ -92,4 +103,8 @@ class SyncProgress {
   final int copiedCount;
   final int skippedCount;
   final int failedCount;
+  final double bytesPerSecond;
+  final double? itemProgress;
+  final bool cancelled;
+  final List<({Track track, String reason})> failedTracks;
 }

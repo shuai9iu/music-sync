@@ -9,6 +9,7 @@ import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
+import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../widgets/cached_cover_image.dart';
@@ -25,7 +26,74 @@ class SyncManagerScreen extends StatefulWidget {
 class _SyncManagerScreenState extends State<SyncManagerScreen> {
   String? _syncingTargetId;
   SyncProgress? _progress;
+  SyncCancelToken? _cancelToken;
   final Map<String, List<PlaylistSummary>> _playlistCache = {};
+
+  String _formatSpeed(double bytesPerSec) {
+    if (bytesPerSec <= 0) return '';
+    if (bytesPerSec >= 1024 * 1024) {
+      return '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    return '${(bytesPerSec / 1024).toStringAsFixed(0)} KB/s';
+  }
+
+  Future<void> _showFailedTracksDialog(
+    List<({Track track, String reason})> failed,
+  ) async {
+    if (failed.isEmpty || !mounted) return;
+    await _showAnimatedDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.error_outline_rounded,
+                color: Theme.of(ctx).colorScheme.error),
+            const SizedBox(width: 10),
+            Expanded(child: Text('同步失败明细 (${failed.length} 首)')),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480, maxHeight: 360),
+          child: SizedBox(
+            width: 440,
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: failed.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (_, i) {
+                final item = failed[i];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '${item.track.title} - ${item.track.artistDisplay}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    item.reason,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<T?> _showAnimatedDialog<T>({
     required BuildContext context,
@@ -751,13 +819,20 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   Future<void> _syncAllTargets() async {
     final targets = List<SyncTarget>.from(widget.appState.targets);
     if (targets.isEmpty) return;
+    final token = SyncCancelToken();
+    _cancelToken = token;
     var totalCopied = 0;
     var totalSkipped = 0;
     var totalFailed = 0;
+    final allFailed = <({Track track, String reason})>[];
+    var cancelled = false;
     final repoRoot = widget.appState.settings.repositoryDirectory;
     try {
       for (final target in targets) {
-        if (!mounted) return;
+        if (token.isCancelled || !mounted) {
+          cancelled = true;
+          break;
+        }
         setState(() {
           _syncingTargetId = target.id;
           _progress = SyncProgress(
@@ -775,6 +850,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
           plan: plan,
           masterQuality: widget.appState.settings.preferredQuality,
           keepLocalCache: widget.appState.settings.keepSyncLocalCache,
+          cancelToken: token,
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
           },
@@ -782,16 +858,29 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         totalCopied += res.copiedCount;
         totalSkipped += res.skippedCount;
         totalFailed += res.failedCount;
+        allFailed.addAll(res.failedTracks);
         await widget.appState.addOrUpdateTarget(
           target.copyWith(lastSyncedAt: DateTime.now()),
         );
+        if (res.cancelled) {
+          cancelled = true;
+          break;
+        }
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首',
+            cancelled
+                ? '已停止同步：已传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首'
+                : '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首',
           ),
+          action: allFailed.isNotEmpty
+              ? SnackBarAction(
+                  label: '查看明细',
+                  onPressed: () => _showFailedTracksDialog(allFailed),
+                )
+              : null,
         ),
       );
     } catch (e) {
@@ -800,6 +889,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         SnackBar(content: Text('批量同步中断：$e')),
       );
     } finally {
+      _cancelToken = null;
       if (mounted) {
         setState(() {
           _syncingTargetId = null;
@@ -1096,11 +1186,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         return;
       }
 
+      final token = SyncCancelToken();
+      _cancelToken = token;
       final result = await widget.appState.syncService.executeSync(
         repoRoot: repoRoot,
         plan: plan,
         masterQuality: widget.appState.settings.preferredQuality,
         keepLocalCache: widget.appState.settings.keepSyncLocalCache,
+        cancelToken: token,
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },
@@ -1112,8 +1205,17 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '同步完成：传输 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
+            result.cancelled
+                ? '已停止同步（已完成 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首）'
+                : '同步完成：传输 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
           ),
+          action: result.failedTracks.isNotEmpty
+              ? SnackBarAction(
+                  label: '查看明细',
+                  onPressed: () =>
+                      _showFailedTracksDialog(result.failedTracks),
+                )
+              : null,
         ),
       );
     } catch (e) {
@@ -1122,6 +1224,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         SnackBar(content: Text('同步失败：$e')),
       );
     } finally {
+      _cancelToken = null;
       if (mounted) {
         setState(() {
           _syncingTargetId = null;
@@ -1217,19 +1320,66 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 Expanded(
                                   child: Text(
                                     _progress!.stage,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
+                                if (_progress!.bytesPerSecond > 0) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: scheme.secondaryContainer,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      _formatSpeed(_progress!.bytesPerSecond),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onSecondaryContainer,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
                                 if (_progress!.total > 0)
                                   Text(
-                                    '${_progress!.completed}/${_progress!.total}',
+                                    '${_progress!.completed}/${_progress!.total} (${((_progress!.completed / _progress!.total).clamp(0.0, 1.0) * 100).round()}%)',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: scheme.onSurfaceVariant,
                                     ),
                                   ),
+                                if (_cancelToken != null) ...[
+                                  const SizedBox(width: 8),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: scheme.error,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                    ),
+                                    onPressed: _cancelToken!.isCancelled
+                                        ? null
+                                        : () {
+                                            setState(() {
+                                              _cancelToken?.cancel();
+                                            });
+                                          },
+                                    icon: const Icon(Icons.stop_rounded,
+                                        size: 16),
+                                    label: Text(
+                                      _cancelToken!.isCancelled ? '正在停止' : '停止',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -1251,15 +1401,41 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             ),
                             if (_progress!.currentItem.isNotEmpty) ...[
                               const SizedBox(height: 6),
-                              Text(
-                                _progress!.currentItem,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      _progress!.currentItem,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: scheme.onSurfaceVariant,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_progress!.itemProgress != null) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '${(_progress!.itemProgress! * 100).round()}%',
+                                      style: TextStyle(
+                                        color: scheme.onSurfaceVariant,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
+                              if (_progress!.itemProgress != null) ...[
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(
+                                  value: _progress!.itemProgress,
+                                  minHeight: 2.5,
+                                  borderRadius: BorderRadius.circular(4),
+                                  backgroundColor:
+                                      scheme.surfaceContainerHighest,
+                                ),
+                              ],
                             ],
                           ],
                         ),

@@ -149,17 +149,26 @@ class DeviceSyncService {
     }
 
     final uniqueByKey = <String, Track>{};
+    final seenContentSigs = <String>{};
     for (final pl in target.boundPlaylists) {
       final adapter = _registry.byId(pl.platformId);
       if (adapter == null) continue;
       final detail = await adapter.getPlaylistDetail(pl.playlistId);
       for (final track in detail.tracks) {
-        uniqueByKey.putIfAbsent(track.uniqueKey, () => track);
+        if (uniqueByKey.containsKey(track.uniqueKey)) continue;
+        final sig = _normalizeTrackSignature(track);
+        if (sig.isNotEmpty && !seenContentSigs.add(sig)) {
+          continue;
+        }
+        uniqueByKey[track.uniqueKey] = track;
       }
     }
 
     final manifest = await _readFolderManifest(target.targetPath);
     final tracksState = _extractTracksState(manifest);
+    final safFiles = isSaf
+        ? await PlatformStorageService.safListFiles(target.targetPath)
+        : const <String, int>{};
 
     final needTransfer = <Track>[];
     var alreadySynced = 0;
@@ -171,13 +180,13 @@ class DeviceSyncService {
           expectedName.isNotEmpty &&
           record?['format'] == target.format.id) {
         if (isSaf) {
-          final st =
-              await PlatformStorageService.safStat(target.targetPath, expectedName);
+          final actualSize = safFiles[expectedName];
           final expectedSize = (record?['size'] as num?)?.toInt();
-          final sizeOk = expectedSize != null && expectedSize > 0
-              ? st.size == expectedSize
-              : st.size >= AudioIntegrity.minValidBytes;
-          if (st.exists && sizeOk) {
+          final sizeOk = actualSize != null &&
+              (expectedSize != null && expectedSize > 0
+                  ? actualSize == expectedSize
+                  : actualSize >= AudioIntegrity.minValidBytes);
+          if (sizeOk) {
             alreadySynced++;
             continue;
           }
@@ -210,6 +219,21 @@ class DeviceSyncService {
       alreadySyncedCount: alreadySynced,
       orphanedTracks: orphaned,
     );
+  }
+
+  static String _normalizeTrackSignature(Track track) {
+    final normTitle = track.title
+        .toLowerCase()
+        .replaceAll('（', '(')
+        .replaceAll('）', ')')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (normTitle.isEmpty) return '';
+    final normArtists = track.artists
+        .map((a) => a.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim())
+        .where((a) => a.isNotEmpty)
+        .join(',');
+    return '$normTitle|$normArtists';
   }
 
   Future<File> _transcodeIfNeeded({
@@ -319,6 +343,7 @@ class DeviceSyncService {
     required SyncPlan plan,
     required AudioQuality masterQuality,
     bool keepLocalCache = false,
+    SyncCancelToken? cancelToken,
     void Function(SyncProgress progress)? onProgress,
   }) async {
     final target = plan.target;
@@ -372,12 +397,18 @@ class DeviceSyncService {
     var copied = 0;
     final skipped = plan.alreadySyncedCount;
     var failed = 0;
+    final failedTracks = <({Track track, String reason})>[];
+    var wasCancelled = false;
 
     if (totalOps > 0) {
       final ffmpegReady = await hasFfmpeg();
       const chunkSize = 6;
 
       for (var offset = 0; offset < totalOps; offset += chunkSize) {
+        if (cancelToken?.isCancelled == true) {
+          wasCancelled = true;
+          break;
+        }
         final chunk = plan.needTransferTracks.sublist(
           offset,
           (offset + chunkSize).clamp(0, totalOps),
@@ -410,6 +441,8 @@ class DeviceSyncService {
           }
 
           final downloadedPaths = <String, File>{...existingMasters};
+          final taskErrors = <String, String>{};
+          final taskQualities = <String, String>{};
           if (toDownload.isNotEmpty) {
             onProgress?.call(SyncProgress(
               stage: '正在下载并同步到「${target.name}」',
@@ -419,6 +452,7 @@ class DeviceSyncService {
               copiedCount: copied,
               skippedCount: skipped,
               failedCount: failed,
+              failedTracks: List.unmodifiable(failedTracks),
             ));
 
             final tasks = _downloadManager.enqueueBatch(
@@ -431,9 +465,21 @@ class DeviceSyncService {
             );
 
             while (tasks.any((t) => t.isActive)) {
-              final activeTask = tasks.firstWhere(
-                (t) => t.isActive,
-                orElse: () => tasks.last,
+              if (cancelToken?.isCancelled == true) {
+                for (final t in tasks) {
+                  if (t.isActive) {
+                    _downloadManager.pauseOrCancel(t.id);
+                  }
+                }
+                wasCancelled = true;
+                break;
+              }
+              final activeTasks = tasks.where((t) => t.isActive).toList();
+              final activeTask =
+                  activeTasks.isNotEmpty ? activeTasks.first : tasks.last;
+              final totalSpeed = activeTasks.fold<double>(
+                0,
+                (sum, t) => sum + t.speedBytesPerSec,
               );
               onProgress?.call(SyncProgress(
                 stage: '正在下载并同步到「${target.name}」',
@@ -443,13 +489,23 @@ class DeviceSyncService {
                 copiedCount: copied,
                 skippedCount: skipped,
                 failedCount: failed,
+                bytesPerSecond: totalSpeed,
+                itemProgress: activeTask.progress,
+                failedTracks: List.unmodifiable(failedTracks),
               ));
-              await Future<void>.delayed(const Duration(milliseconds: 300));
+              await Future<void>.delayed(const Duration(milliseconds: 250));
             }
+
+            if (wasCancelled) break;
 
             for (final t in tasks) {
               if (t.outputPath != null && await File(t.outputPath!).exists()) {
                 downloadedPaths[t.track.uniqueKey] = File(t.outputPath!);
+                if (t.actualQuality != null) {
+                  taskQualities[t.track.uniqueKey] = t.actualQuality!.id;
+                }
+              } else if (t.errorMessage != null && t.errorMessage!.isNotEmpty) {
+                taskErrors[t.track.uniqueKey] = t.errorMessage!;
               }
             }
           }
@@ -457,6 +513,10 @@ class DeviceSyncService {
           // Transcode (if needed) & copy into target folder with clean filename
           var chunkCopied = 0;
           for (final track in chunk) {
+            if (cancelToken?.isCancelled == true) {
+              wasCancelled = true;
+              break;
+            }
             completed++;
             onProgress?.call(SyncProgress(
               stage: '正在写入「${target.name}」',
@@ -466,22 +526,31 @@ class DeviceSyncService {
               copiedCount: copied,
               skippedCount: skipped,
               failedCount: failed,
+              failedTracks: List.unmodifiable(failedTracks),
             ));
 
             final sourceFile = downloadedPaths[track.uniqueKey];
             if (sourceFile == null) {
               failed++;
+              failedTracks.add((
+                track: track,
+                reason: taskErrors[track.uniqueKey] ?? '下载失败',
+              ));
               continue;
             }
 
             try {
+              final copyStart = DateTime.now();
               final transcodeOutDir = keepLocalCache
                   ? Directory(p.join(
                       convertedDir(repoRoot).path,
                       target.format.id,
                     ))
                   : Directory(p.join(
-                      (tempStageDir ?? await Directory.systemTemp.createTemp('music_sync_tc_')).path,
+                      (tempStageDir ??
+                              await Directory.systemTemp
+                                  .createTemp('music_sync_tc_'))
+                          .path,
                       'out',
                     ));
 
@@ -539,18 +608,43 @@ class DeviceSyncService {
                 } catch (_) {}
               }
 
+              final artifactLen = await artifact.length();
+              final elapsedMs =
+                  DateTime.now().difference(copyStart).inMilliseconds;
+              final writeSpeed = elapsedMs > 0
+                  ? artifactLen * 1000.0 / elapsedMs
+                  : 0.0;
+
               tracksState[track.uniqueKey] = {
                 'filename': destName,
                 'title': track.title,
                 'artist': track.artistDisplay,
                 'format': target.format.id,
-                'size': await artifact.length(),
+                'actual_quality':
+                    taskQualities[track.uniqueKey] ?? masterQuality.id,
+                'size': artifactLen,
                 'synced_at': DateTime.now().toIso8601String(),
               };
               copied++;
               chunkCopied++;
-            } catch (_) {
+              onProgress?.call(SyncProgress(
+                stage: '正在写入「${target.name}」',
+                completed: completed,
+                total: totalOps,
+                currentItem: track.title,
+                copiedCount: copied,
+                skippedCount: skipped,
+                failedCount: failed,
+                bytesPerSecond: writeSpeed,
+                itemProgress: 1.0,
+                failedTracks: List.unmodifiable(failedTracks),
+              ));
+            } catch (e) {
               failed++;
+              failedTracks.add((
+                track: track,
+                reason: e.toString(),
+              ));
             }
           }
 
@@ -581,12 +675,14 @@ class DeviceSyncService {
     }
 
     final finalProgress = SyncProgress(
-      stage: '同步完成',
-      completed: totalOps,
+      stage: wasCancelled ? '已取消同步' : '同步完成',
+      completed: completed,
       total: totalOps,
       copiedCount: copied,
       skippedCount: skipped,
       failedCount: failed,
+      cancelled: wasCancelled,
+      failedTracks: List.unmodifiable(failedTracks),
     );
     onProgress?.call(finalProgress);
     return finalProgress;
