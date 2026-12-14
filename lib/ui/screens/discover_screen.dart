@@ -195,6 +195,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final platform = widget.appState.activePlatform;
     final account = platform.currentAccount;
     final scheme = Theme.of(context).colorScheme;
+    final compact = MediaQuery.sizeOf(context).width < 600;
     final adapters = widget.appState.registry.all;
     final supportsLogin = platform.capabilities.supportsQrLogin ||
         platform.capabilities.supportsCookieLogin ||
@@ -235,7 +236,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       ? scheme.onSecondaryContainer
                       : adapter.accentColor,
                 ),
-                label: Text(adapter.displayName),
+                label: Text(compact ? adapter.shortName : adapter.displayName),
                 selected: selected,
                 onSelected: (_) {
                   widget.appState.setActivePlatform(adapter.id);
@@ -258,14 +259,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
         // Inline Account Status Pill
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+          padding: EdgeInsets.fromLTRB(16, compact ? 0 : 2, 16, compact ? 6 : 8),
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 220),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             child: Container(
               key: ValueKey('${platform.id}_${account?.userId ?? 'guest'}'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: compact ? 4 : 6,
+              ),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(14),
@@ -285,10 +289,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 Expanded(
                   child: Text(
                     account != null
-                        ? '${account.nickname} · ${account.vipLabel ?? '已登录'}'
+                        ? (compact
+                            ? account.nickname
+                            : '${account.nickname} · ${account.vipLabel ?? '已登录'}')
                         : (supportsLogin
-                            ? '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）'
-                            : '${platform.displayName} 免登录可用'),
+                            ? (compact
+                                ? '未登录'
+                                : '未登录 ${platform.displayName}（登录后可拉取歌单与 VIP 音质）')
+                            : (compact
+                                ? '免登录可用'
+                                : '${platform.displayName} 免登录可用')),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -297,18 +307,56 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                   ),
                 ),
-                if (account != null)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                if (account != null &&
+                    compact &&
+                    account.vipLabel != null &&
+                    account.vipLabel!.isNotEmpty) ...[
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    onPressed: _confirmLogout,
                     child: Text(
-                      '退出',
-                      style: TextStyle(color: scheme.error, fontSize: 12.5),
+                      account.vipLabel!,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onPrimaryContainer,
+                      ),
                     ),
-                  )
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                if (account != null)
+                  compact
+                      ? IconButton(
+                          tooltip: '退出账号',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          onPressed: _confirmLogout,
+                          icon: Icon(
+                            Icons.logout_rounded,
+                            size: 17,
+                            color: scheme.error,
+                          ),
+                        )
+                      : TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _confirmLogout,
+                          child: Text(
+                            '退出',
+                            style: TextStyle(color: scheme.error, fontSize: 12.5),
+                          ),
+                        )
                 else if (supportsLogin)
                   FilledButton.tonal(
                     style: FilledButton.styleFrom(
@@ -443,10 +491,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildSearchView(ColorScheme scheme) {
     final platform = widget.appState.activePlatform;
+    final compact = MediaQuery.sizeOf(context).width < 600;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: EdgeInsets.fromLTRB(16, compact ? 6 : 10, 16, 8),
           child: SearchBar(
             controller: _searchCtrl,
             elevation: const WidgetStatePropertyAll(0),
@@ -455,7 +504,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               EdgeInsets.symmetric(horizontal: 14),
             ),
             leading: const Icon(Icons.search_rounded),
-            hintText: '在 ${platform.displayName} 搜索歌曲、歌手或专辑…',
+            hintText: compact
+                ? '搜索歌曲、歌手…'
+                : '在 ${platform.displayName} 搜索歌曲、歌手或专辑…',
             onSubmitted: (_) => _doSearch(),
             onChanged: (_) => setState(() {}),
             trailing: [
@@ -468,13 +519,21 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   },
                   icon: const Icon(Icons.close_rounded),
                 ),
-              FilledButton.tonal(
-                style: FilledButton.styleFrom(
+              if (compact)
+                IconButton.filledTonal(
+                  tooltip: '搜索',
                   visualDensity: VisualDensity.compact,
+                  onPressed: _loading ? null : _doSearch,
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                )
+              else
+                FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: _loading ? null : _doSearch,
+                  child: const Text('搜索'),
                 ),
-                onPressed: _loading ? null : _doSearch,
-                child: const Text('搜索'),
-              ),
             ],
           ),
         ),
@@ -483,8 +542,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               ? Center(
                   child: Text(
                     platform.capabilities.supportsSearch
-                        ? '输入关键词开始搜索，支持最高音质下载'
-                        : '${platform.displayName} 暂不支持搜索，请使用“我的歌单”或“链接解析”',
+                        ? (compact
+                            ? '输入歌名或歌手开始搜索'
+                            : '输入关键词开始搜索，支持最高音质下载')
+                        : '${platform.shortName} 暂不支持搜索',
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
                 )
@@ -600,6 +661,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildLinkResolverView(ColorScheme scheme) {
     final platform = widget.appState.activePlatform;
+    final compact = MediaQuery.sizeOf(context).width < 600;
     final bookmarked = widget.appState.bookmarkedPlaylists;
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -611,22 +673,26 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '解析 ${platform.displayName} 歌单 / 专辑 / 单曲链接',
+                  compact
+                      ? '解析 ${platform.shortName} 链接'
+                      : '解析 ${platform.displayName} 歌单 / 专辑 / 单曲链接',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '支持粘贴官方分享文案、短链接或纯数字 ID，收藏后可直接用于随身听同步或收听。',
+                  compact
+                      ? '粘贴分享链接、文案或歌单 ID'
+                      : '支持粘贴官方分享文案、短链接或纯数字 ID，收藏后可直接用于随身听同步或收听。',
                   style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 TextField(
                   controller: _linkCtrl,
-                  maxLines: 3,
+                  maxLines: compact ? 2 : 3,
                   decoration: const InputDecoration(
-                    hintText: '粘贴分享链接、分享文本或歌单 ID…',
+                    hintText: '粘贴分享链接或 ID…',
                   ),
                 ),
                 const SizedBox(height: 12),

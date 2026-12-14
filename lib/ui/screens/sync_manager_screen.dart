@@ -948,6 +948,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   Widget build(BuildContext context) {
     final targets = widget.appState.targets;
     final scheme = Theme.of(context).colorScheme;
+    final compact = MediaQuery.sizeOf(context).width < 600;
 
     return Scaffold(
       body: Column(
@@ -957,7 +958,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             child: Card(
               color: scheme.primaryContainer.withValues(alpha: 0.45),
               child: Padding(
-                padding: const EdgeInsets.all(14),
+                padding: EdgeInsets.all(compact ? 12 : 14),
                 child: Row(
                   children: [
                     Icon(Icons.sd_storage_rounded, color: scheme.primary),
@@ -966,13 +967,15 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            '随身听 / 文件夹增量同步',
-                            style: TextStyle(fontWeight: FontWeight.bold),
+                          Text(
+                            compact ? '随身听同步' : '随身听 / 文件夹增量同步',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                           Text(
-                            '每个文件夹对应绑定歌单，按目录内清单比对增量更新（当前：${widget.appState.settings.keepSyncLocalCache ? '本地缓存复用模式' : '省空间直写模式'}，可在设置中切换）',
-                            maxLines: 2,
+                            compact
+                                ? '按歌单增量同步到本地或外接存储'
+                                : '每个文件夹对应绑定歌单，按目录内清单比对增量更新（当前：${widget.appState.settings.keepSyncLocalCache ? '本地缓存复用模式' : '省空间直写模式'}，可在设置中切换）',
+                            maxLines: compact ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: scheme.onSurfaceVariant,

@@ -124,21 +124,25 @@ class _HomeShellState extends State<HomeShell> {
         icon: Icons.explore_outlined,
         selectedIcon: Icons.explore_rounded,
         label: '发现下载',
+        shortLabel: '发现',
       ),
       (
         icon: Icons.downloading_outlined,
         selectedIcon: Icons.downloading_rounded,
         label: '下载队列',
+        shortLabel: '下载',
       ),
       (
         icon: Icons.headphones_outlined,
         selectedIcon: Icons.headphones_rounded,
         label: '随身听同步',
+        shortLabel: '同步',
       ),
       (
         icon: Icons.settings_outlined,
         selectedIcon: Icons.settings_rounded,
         label: '设置',
+        shortLabel: '设置',
       ),
     ];
 
@@ -243,7 +247,7 @@ class _HomeShellState extends State<HomeShell> {
                     NavigationDestination(
                       icon: buildIcon(destinations[i].icon, i),
                       selectedIcon: buildIcon(destinations[i].selectedIcon, i),
-                      label: destinations[i].label,
+                      label: destinations[i].shortLabel,
                     ),
                 ],
               ),
