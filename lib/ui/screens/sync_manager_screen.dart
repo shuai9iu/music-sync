@@ -13,6 +13,7 @@ import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 import '../../core/services/device_sync_service.dart';
 import '../../core/services/platform_storage_service.dart';
+import '../widgets/android_directory_browser.dart';
 import '../widgets/cached_cover_image.dart';
 
 enum _FolderConflictChoice {
@@ -206,28 +207,34 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                '如 ColorOS 等系统自带文件管理器屏蔽了外接设备，请选择下方识别到的外接设备或「原生 SAF 选择器」。',
+                'ColorOS 等系统会屏蔽自带文件选择器里的外接盘，推荐优先使用「内置目录浏览器」（支持直接浏览手机存储与外接 U 盘 / 内存卡）。',
                 style: TextStyle(fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () => Navigator.of(ctx).pop('builtin'),
+                icon: const Icon(Icons.folder_copy_rounded, size: 18),
+                label: const Text('内置目录浏览器（推荐）'),
+              ),
+              const SizedBox(height: 8),
               for (final vol in volumes) ...[
-                FilledButton.icon(
+                FilledButton.tonalIcon(
                   onPressed: () => Navigator.of(ctx).pop('vol:${vol.uuid}'),
                   icon: const Icon(Icons.usb_rounded, size: 18),
-                  label: Text('外接设备：${vol.description}'),
+                  label: Text('系统 SAF 直达：${vol.description}'),
                 ),
                 const SizedBox(height: 8),
               ],
-              FilledButton.tonalIcon(
+              OutlinedButton.icon(
                 onPressed: () => Navigator.of(ctx).pop('saf'),
                 icon: const Icon(Icons.sd_card_rounded, size: 18),
-                label: const Text('系统原生 SAF 选择器（推荐外接盘）'),
+                label: const Text('系统 SAF 选择器'),
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: () => Navigator.of(ctx).pop('local'),
                 icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text('手机内置存储目录'),
+                label: const Text('系统文件选择器'),
               ),
             ],
           ),
@@ -241,6 +248,14 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       ),
     );
     if (choice == null || !mounted) return (path: null, displayName: null);
+
+    if (choice == 'builtin') {
+      final path = await _showAnimatedDialog<String>(
+        context: context,
+        builder: (_) => const AndroidDirectoryBrowserDialog(),
+      );
+      return (path: path, displayName: null);
+    }
 
     if (choice.startsWith('vol:')) {
       final uuid = choice.substring(4);
