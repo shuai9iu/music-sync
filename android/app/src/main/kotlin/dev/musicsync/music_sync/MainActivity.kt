@@ -2,11 +2,13 @@ package dev.musicsync.music_sync
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -51,19 +53,82 @@ class MainActivity : FlutterActivity() {
                     "requestStoragePermission" -> {
                         requestStoragePermission(result)
                     }
+                    "listExternalVolumes" -> {
+                        val list = ArrayList<Map<String, Any?>>()
+                        try {
+                            val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+                            for (vol in sm.storageVolumes) {
+                                if (vol.isPrimary) continue
+                                val state = vol.state
+                                if (state != Environment.MEDIA_MOUNTED && state != Environment.MEDIA_MOUNTED_READ_ONLY) {
+                                    continue
+                                }
+                                val uuid = vol.uuid ?: continue
+                                val dirPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    vol.directory?.absolutePath
+                                } else {
+                                    "/storage/$uuid"
+                                }
+                                val canWrite = dirPath != null && hasStoragePermission() && File(dirPath).canWrite()
+                                list.add(
+                                    mapOf(
+                                        "uuid" to uuid,
+                                        "description" to vol.getDescription(this),
+                                        "path" to dirPath,
+                                        "isRemovable" to vol.isRemovable,
+                                        "canWriteDirectly" to canWrite
+                                    )
+                                )
+                            }
+                        } catch (_: Exception) {
+                        }
+                        result.success(list)
+                    }
                     "pickSafDirectory" -> {
+                        val volumeUuid = call.argument<String>("volumeUuid")
+                        val preferDocsUi = call.argument<Boolean>("preferDocumentsUi") ?: true
                         pendingSafResult?.error("cancelled", "Replaced by new request", null)
                         pendingSafResult = result
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+
+                        var intent: Intent? = null
+                        if (!volumeUuid.isNullOrEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+                                val targetVol = sm.storageVolumes.firstOrNull { it.uuid == volumeUuid }
+                                if (targetVol != null) {
+                                    intent = targetVol.createOpenDocumentTreeIntent()
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (intent == null) {
+                            intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        }
+                        intent.apply {
                             addFlags(
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                                     Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                             )
+                            putExtra("android.content.extra.SHOW_ADVANCED", true)
+                            putExtra("android.provider.extra.SHOW_ADVANCED", true)
+                            if (preferDocsUi) {
+                                val docsPkg = findDocumentsUiPackage(this)
+                                if (docsPkg != null) {
+                                    setPackage(docsPkg)
+                                }
+                            }
                         }
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(intent, REQ_SAF_TREE)
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_SAF_TREE)
+                        } catch (_: Exception) {
+                            // Fallback without explicit package if OEM blocked DocumentsUI
+                            intent.setPackage(null)
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_SAF_TREE)
+                        }
                     }
                     "safStat" -> {
                         val tree = call.argument<String>("treeUri") ?: ""
@@ -256,6 +321,19 @@ class MainActivity : FlutterActivity() {
                 REQ_LEGACY_PERM
             )
         }
+    }
+
+    private fun findDocumentsUiPackage(intent: Intent): String? {
+        val candidates = listOf(
+            "com.google.android.documentsui",
+            "com.android.documentsui"
+        )
+        val resolved = packageManager.queryIntentActivities(intent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+        for (c in candidates) {
+            if (resolved.contains(c)) return c
+        }
+        return null
     }
 
     private fun findChildDocument(treeUri: Uri, displayName: String): Pair<Uri, Long>? {

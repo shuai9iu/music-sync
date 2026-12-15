@@ -3,6 +3,22 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+class ExternalStorageVolume {
+  const ExternalStorageVolume({
+    required this.uuid,
+    required this.description,
+    this.path,
+    this.isRemovable = true,
+    this.canWriteDirectly = false,
+  });
+
+  final String uuid;
+  final String description;
+  final String? path;
+  final bool isRemovable;
+  final bool canWriteDirectly;
+}
+
 /// Cross-platform storage & Android SAF / All-Files permission helper.
 class PlatformStorageService {
   static const MethodChannel _channel =
@@ -30,10 +46,37 @@ class PlatformStorageService {
     }
   }
 
-  static Future<String?> pickSafDirectory() async {
+  static Future<List<ExternalStorageVolume>> listExternalVolumes() async {
+    if (kIsWeb || !Platform.isAndroid) return const [];
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>('listExternalVolumes');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map((m) => ExternalStorageVolume(
+                uuid: (m['uuid'] ?? '').toString(),
+                description: (m['description'] ?? '外接存储').toString(),
+                path: m['path']?.toString(),
+                isRemovable: m['isRemovable'] == true,
+                canWriteDirectly: m['canWriteDirectly'] == true,
+              ))
+          .where((v) => v.uuid.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<String?> pickSafDirectory({
+    String? volumeUuid,
+    bool preferDocumentsUi = true,
+  }) async {
     if (kIsWeb || !Platform.isAndroid) return null;
     try {
-      return await _channel.invokeMethod<String>('pickSafDirectory');
+      return await _channel.invokeMethod<String>('pickSafDirectory', {
+        'volumeUuid': volumeUuid,
+        'preferDocumentsUi': preferDocumentsUi,
+      });
     } catch (_) {
       return null;
     }

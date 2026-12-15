@@ -191,43 +191,92 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
+  Future<({String? path, String? displayName})> _pickAndroidDirectory() async {
+    final volumes = await PlatformStorageService.listExternalVolumes();
+    if (!mounted) return (path: null, displayName: null);
+
+    final choice = await _showAnimatedDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('选择目标文件夹位置'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '如 ColorOS 等系统自带文件管理器屏蔽了外接设备，请选择下方识别到的外接设备或「原生 SAF 选择器」。',
+                style: TextStyle(fontSize: 12.5, height: 1.4),
+              ),
+              const SizedBox(height: 12),
+              for (final vol in volumes) ...[
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(ctx).pop('vol:${vol.uuid}'),
+                  icon: const Icon(Icons.usb_rounded, size: 18),
+                  label: Text('外接设备：${vol.description}'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              FilledButton.tonalIcon(
+                onPressed: () => Navigator.of(ctx).pop('saf'),
+                icon: const Icon(Icons.sd_card_rounded, size: 18),
+                label: const Text('系统原生 SAF 选择器（推荐外接盘）'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(ctx).pop('local'),
+                icon: const Icon(Icons.folder_open_rounded, size: 18),
+                label: const Text('手机内置存储目录'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return (path: null, displayName: null);
+
+    if (choice.startsWith('vol:')) {
+      final uuid = choice.substring(4);
+      final uri = await PlatformStorageService.pickSafDirectory(
+        volumeUuid: uuid,
+        preferDocumentsUi: true,
+      );
+      if (uri != null && uri.isNotEmpty) {
+        final display = await PlatformStorageService.safDisplayName(uri);
+        return (path: uri, displayName: display);
+      }
+      return (path: null, displayName: null);
+    }
+    if (choice == 'saf') {
+      final uri = await PlatformStorageService.pickSafDirectory(
+        preferDocumentsUi: true,
+      );
+      if (uri != null && uri.isNotEmpty) {
+        final display = await PlatformStorageService.safDisplayName(uri);
+        return (path: uri, displayName: display);
+      }
+      return (path: null, displayName: null);
+    }
+    final picked =
+        await FilePicker.getDirectoryPath(dialogTitle: '选择目标音乐文件夹');
+    return (path: picked, displayName: null);
+  }
+
   Future<void> _startAddTargetFlow() async {
     String? picked;
     String? fallbackName;
 
     if (!kIsWeb && Platform.isAndroid) {
-      final mode = await _showAnimatedDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('选择目标文件夹位置'),
-          content: const Text('请先选择要同步到的存储位置，软件会自动识别目录内是否已有同步配置。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.of(ctx).pop('local'),
-              icon: const Icon(Icons.folder_open_rounded, size: 18),
-              label: const Text('手机目录'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(ctx).pop('saf'),
-              icon: const Icon(Icons.sd_card_rounded, size: 18),
-              label: const Text('外接 U 盘 / 内存卡'),
-            ),
-          ],
-        ),
-      );
-      if (mode == null || !mounted) return;
-      if (mode == 'saf') {
-        picked = await PlatformStorageService.pickSafDirectory();
-        if (picked != null && picked.isNotEmpty) {
-          fallbackName = await PlatformStorageService.safDisplayName(picked);
-        }
-      } else {
-        picked = await FilePicker.getDirectoryPath(dialogTitle: '选择目标音乐文件夹');
-      }
+      final res = await _pickAndroidDirectory();
+      picked = res.path;
+      fallbackName = res.displayName;
     } else {
       picked = await FilePicker.getDirectoryPath(dialogTitle: '选择随身听 / 目标文件夹');
     }
@@ -531,11 +580,10 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             const SizedBox(width: 6),
                             IconButton.filledTonal(
                               onPressed: () async {
-                                final uri =
-                                    await PlatformStorageService.pickSafDirectory();
+                                final res = await _pickAndroidDirectory();
+                                final uri = res.path;
                                 if (uri != null && uri.isNotEmpty) {
-                                  final display =
-                                      await PlatformStorageService.safDisplayName(uri);
+                                  final display = res.displayName;
                                   setModalState(() {
                                     pathCtrl.text = uri;
                                     if (nameCtrl.text.trim().isEmpty &&
@@ -1489,10 +1537,9 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
 
   Future<SyncTarget?> _pickAndSaveTargetFolder(SyncTarget target) async {
     String? picked;
-    if (!kIsWeb &&
-        Platform.isAndroid &&
-        PlatformStorageService.isSafUri(target.targetPath)) {
-      picked = await PlatformStorageService.pickSafDirectory();
+    if (!kIsWeb && Platform.isAndroid) {
+      final res = await _pickAndroidDirectory();
+      picked = res.path;
     } else {
       picked = await FilePicker.getDirectoryPath(
         dialogTitle: '选择「${target.name}」目标文件夹',
