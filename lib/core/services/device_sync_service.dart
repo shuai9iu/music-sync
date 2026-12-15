@@ -308,12 +308,34 @@ class DeviceSyncService {
     return '$normTitle|$normArtists';
   }
 
+  static AudioQuality _pickSyncDownloadQuality({
+    required AudioQuality masterQuality,
+    required DeviceTranscodeFormat targetFormat,
+    required bool keepLocalCache,
+  }) {
+    if (keepLocalCache) return masterQuality;
+    switch (targetFormat) {
+      case DeviceTranscodeFormat.mp3_96:
+      case DeviceTranscodeFormat.mp3_128:
+        return AudioQuality.standard;
+      case DeviceTranscodeFormat.mp3_192:
+      case DeviceTranscodeFormat.mp3_320:
+        return masterQuality.priority > AudioQuality.high.priority
+            ? AudioQuality.high
+            : masterQuality;
+      case DeviceTranscodeFormat.original:
+      case DeviceTranscodeFormat.flac:
+        return masterQuality;
+    }
+  }
+
   Future<File> _transcodeIfNeeded({
     required File sourceFile,
     required Track track,
     required DeviceTranscodeFormat format,
     required bool ffmpegReady,
     required Directory outputDir,
+    String? actualQualityId,
   }) async {
     final ext = p.extension(sourceFile.path).toLowerCase();
     if (format == DeviceTranscodeFormat.original || !ffmpegReady) {
@@ -346,7 +368,11 @@ class DeviceSyncService {
       return outFile;
     }
 
-    if (format.bitrate == null || (ext == '.mp3' && format.bitrate == 320)) {
+    if (format.bitrate == null ||
+        (ext == '.mp3' &&
+            (format.bitrate == 320 ||
+                (format.bitrate == 128 &&
+                    actualQualityId == AudioQuality.standard.id)))) {
       return sourceFile;
     }
 
@@ -419,6 +445,11 @@ class DeviceSyncService {
     void Function(SyncProgress progress)? onProgress,
   }) async {
     final target = plan.target;
+    final downloadQuality = _pickSyncDownloadQuality(
+      masterQuality: masterQuality,
+      targetFormat: target.format,
+      keepLocalCache: keepLocalCache,
+    );
     final isSaf = PlatformStorageService.isSafUri(target.targetPath);
     if (!isSaf) {
       if (Platform.isAndroid &&
@@ -561,7 +592,7 @@ class DeviceSyncService {
                 final task = _downloadManager.enqueue(
                   track: track,
                   targetDirectory: downloadDir,
-                  quality: masterQuality,
+                  quality: downloadQuality,
                   filenameTemplate: keepLocalCache
                       ? '{artist} - {title} [{platform}_{id}]'
                       : '{platform}_{id}',
@@ -673,6 +704,7 @@ class DeviceSyncService {
                   format: target.format,
                   ffmpegReady: ffmpegReady,
                   outputDir: transcodeOutDir,
+                  actualQualityId: item.quality,
                 );
                 copyQueue.add((
                   track: item.track,
@@ -803,7 +835,7 @@ class DeviceSyncService {
                 'title': track.title,
                 'artist': track.artistDisplay,
                 'format': target.format.id,
-                'actual_quality': item.quality ?? masterQuality.id,
+                'actual_quality': item.quality ?? downloadQuality.id,
                 'size': artifactLen,
                 'synced_at': DateTime.now().toIso8601String(),
               };
