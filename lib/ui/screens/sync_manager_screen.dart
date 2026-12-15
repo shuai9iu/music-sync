@@ -32,10 +32,21 @@ class SyncManagerScreen extends StatefulWidget {
 }
 
 class _SyncManagerScreenState extends State<SyncManagerScreen> {
-  String? _syncingTargetId;
-  SyncProgress? _progress;
-  SyncCancelToken? _cancelToken;
   final Map<String, List<PlaylistSummary>> _playlistCache = {};
+
+  String _formatLastSynced(DateTime? dt) {
+    if (dt == null) return '尚未同步';
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+    if (diff.inDays < 1) return '${diff.inHours} 小时前';
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
 
   String _formatSpeed(double bytesPerSec) {
     if (bytesPerSec <= 0) return '';
@@ -1216,68 +1227,21 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   }
 
   Future<void> _syncAllTargets() async {
-    final targets = List<SyncTarget>.from(widget.appState.targets);
-    if (targets.isEmpty) return;
-    final token = SyncCancelToken();
-    _cancelToken = token;
-    var totalCopied = 0;
-    var totalSkipped = 0;
-    var totalFailed = 0;
-    final allFailed = <({Track track, String reason})>[];
-    var cancelled = false;
-    final repoRoot = widget.appState.settings.repositoryDirectory;
+    if (widget.appState.targets.isEmpty || widget.appState.isSyncing) return;
     try {
-      for (final target in targets) {
-        if (token.isCancelled || !mounted) {
-          cancelled = true;
-          break;
-        }
-        setState(() {
-          _syncingTargetId = target.id;
-          _progress = SyncProgress(
-            stage: '正在检查「${target.name}」…',
-            completed: 0,
-            total: 1,
-          );
-        });
-        final plan = await widget.appState.syncService.buildPlan(
-          repoRoot: repoRoot,
-          target: target,
-        );
-        final res = await widget.appState.syncService.executeSync(
-          repoRoot: repoRoot,
-          plan: plan,
-          masterQuality: widget.appState.settings.preferredQuality,
-          keepLocalCache: widget.appState.settings.keepSyncLocalCache,
-          cancelToken: token,
-          onProgress: (p) {
-            if (mounted) setState(() => _progress = p);
-          },
-        );
-        totalCopied += res.copiedCount;
-        totalSkipped += res.skippedCount;
-        totalFailed += res.failedCount;
-        allFailed.addAll(res.failedTracks);
-        await widget.appState.addOrUpdateTarget(
-          target.copyWith(lastSyncedAt: DateTime.now()),
-        );
-        if (res.cancelled) {
-          cancelled = true;
-          break;
-        }
-      }
+      final res = await widget.appState.runAllSyncs();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            cancelled
-                ? '已停止同步：已传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首'
-                : '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首',
+            res.cancelled
+                ? '已停止同步：已传输 ${res.copied} 首，跳过 ${res.skipped} 首，失败 ${res.failed} 首'
+                : '全部同步完成：传输 ${res.copied} 首，跳过 ${res.skipped} 首，失败 ${res.failed} 首',
           ),
-          action: allFailed.isNotEmpty
+          action: res.failedTracks.isNotEmpty
               ? SnackBarAction(
                   label: '查看明细',
-                  onPressed: () => _showFailedTracksDialog(allFailed),
+                  onPressed: () => _showFailedTracksDialog(res.failedTracks),
                 )
               : null,
         ),
@@ -1287,14 +1251,6 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('批量同步中断：$e')),
       );
-    } finally {
-      _cancelToken = null;
-      if (mounted) {
-        setState(() {
-          _syncingTargetId = null;
-          _progress = null;
-        });
-      }
     }
   }
 
@@ -1617,21 +1573,22 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   }
 
   Future<void> _startSync(SyncTarget target) async {
+    if (widget.appState.isSyncing) return;
     final readyTarget = await _ensureTargetFolderReady(target);
     if (readyTarget == null || !mounted) return;
     target = readyTarget;
 
-    setState(() {
-      _syncingTargetId = target.id;
-      _progress = const SyncProgress(stage: '正在分析云端与设备差异…', completed: 0, total: 1);
-    });
+    widget.appState.setSyncChecking(target.id, '正在分析云端与设备差异…');
     try {
       final repoRoot = widget.appState.settings.repositoryDirectory;
       final plan = await widget.appState.syncService.buildPlan(
         repoRoot: repoRoot,
         target: target,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        widget.appState.clearSyncChecking();
+        return;
+      }
       final confirmed = await _showAnimatedDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -1667,24 +1624,13 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         ),
       );
       if (confirmed != true) {
-        if (mounted) setState(() => _syncingTargetId = null);
+        widget.appState.clearSyncChecking();
         return;
       }
 
-      final token = SyncCancelToken();
-      _cancelToken = token;
-      final result = await widget.appState.syncService.executeSync(
-        repoRoot: repoRoot,
+      final result = await widget.appState.runSingleSync(
+        target: target,
         plan: plan,
-        masterQuality: widget.appState.settings.preferredQuality,
-        keepLocalCache: widget.appState.settings.keepSyncLocalCache,
-        cancelToken: token,
-        onProgress: (p) {
-          if (mounted) setState(() => _progress = p);
-        },
-      );
-      await widget.appState.addOrUpdateTarget(
-        target.copyWith(lastSyncedAt: DateTime.now()),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1704,53 +1650,153 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         ),
       );
     } catch (e) {
+      widget.appState.clearSyncChecking();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('同步失败：$e')),
       );
-    } finally {
-      _cancelToken = null;
-      if (mounted) {
-        setState(() {
-          _syncingTargetId = null;
-          _progress = null;
-        });
-      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final targets = widget.appState.targets;
+    final syncingTargetId = widget.appState.syncingTargetId;
+    final progress = widget.appState.syncProgress;
+    final cancelToken = widget.appState.syncCancelToken;
+    final lastSummary = widget.appState.lastSyncSummary;
+    final lastFailed = widget.appState.lastSyncFailedTracks;
     final scheme = Theme.of(context).colorScheme;
     final compact = MediaQuery.sizeOf(context).width < 600;
+    final keepCache = widget.appState.settings.keepSyncLocalCache;
+
+    Widget buildInfoRow(IconData icon, String text, {int maxLines = 1}) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1.5),
+              child: Icon(icon, size: 15, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                text,
+                maxLines: maxLines,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 12.5,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildStatChip(String label, Color bg, Color fg) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: fg,
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
             child: Card(
-              color: scheme.primaryContainer.withValues(alpha: 0.45),
+              elevation: 0,
+              color: scheme.primaryContainer.withValues(alpha: 0.4),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: scheme.primary.withValues(alpha: 0.18),
+                ),
+              ),
               child: Padding(
-                padding: EdgeInsets.all(compact ? 12 : 14),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 12 : 16,
+                  vertical: compact ? 10 : 12,
+                ),
                 child: Row(
                   children: [
-                    Icon(Icons.sd_storage_rounded, color: scheme.primary),
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.sd_storage_rounded,
+                        color: scheme.primary,
+                        size: 20,
+                      ),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            compact ? '随身听同步' : '随身听 / 文件夹增量同步',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  compact ? '随身听同步' : '随身听 / 文件夹增量同步',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                              if (!compact) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surface.withValues(alpha: 0.7),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    keepCache ? '本地缓存复用' : '省空间直写',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             compact
-                                ? '按歌单增量同步到本地或外接存储'
-                                : '每个文件夹对应绑定歌单，按目录内清单比对增量更新（当前：${widget.appState.settings.keepSyncLocalCache ? '本地缓存复用模式' : '省空间直写模式'}，可在设置中切换）',
-                            maxLines: compact ? 1 : 2,
+                                ? '${keepCache ? '缓存复用' : '省空间直写'} · 按歌单增量同步'
+                                : '按目录内 .music-sync.json 清单增量比对，仅补传新增歌曲（可在设置切换缓存模式）',
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: scheme.onSurfaceVariant,
@@ -1768,9 +1814,10 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                     if (targets.length > 1) ...[
                       const SizedBox(width: 4),
                       FilledButton.tonalIcon(
-                        onPressed: _syncingTargetId != null ? null : _syncAllTargets,
+                        onPressed:
+                            syncingTargetId != null ? null : _syncAllTargets,
                         icon: const Icon(Icons.sync_rounded, size: 18),
-                        label: const Text('一键全部同步'),
+                        label: Text(compact ? '全部同步' : '一键全部同步'),
                       ),
                     ],
                   ],
@@ -1781,11 +1828,20 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
           AnimatedSize(
             duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
-            child: (_syncingTargetId != null && _progress != null)
+            child: (syncingTargetId != null && progress != null)
                 ? Padding(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                     child: Card(
+                      elevation: 0,
+                      color: scheme.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: scheme.primary.withValues(alpha: 0.45),
+                          width: 1.2,
+                        ),
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -1797,137 +1853,182 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                   width: 16,
                                   height: 16,
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 2,
+                                    strokeWidth: 2.2,
                                     color: scheme.primary,
                                   ),
                                 ),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
-                                    _progress!.stage,
+                                    progress.stage,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w600,
+                                      fontSize: 14,
                                     ),
                                   ),
                                 ),
-                                if (_progress!.bytesPerSecond > 0) ...[
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: scheme.secondaryContainer,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      _formatSpeed(_progress!.bytesPerSecond),
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: scheme.onSecondaryContainer,
-                                      ),
-                                    ),
+                                if (progress.bytesPerSecond > 0) ...[
+                                  buildStatChip(
+                                    _formatSpeed(progress.bytesPerSecond),
+                                    scheme.secondaryContainer,
+                                    scheme.onSecondaryContainer,
                                   ),
                                   const SizedBox(width: 8),
                                 ],
-                                if (_progress!.total > 0)
+                                if (progress.total > 0)
                                   Text(
-                                    '${_progress!.completed}/${_progress!.total} (${((_progress!.completed / _progress!.total).clamp(0.0, 1.0) * 100).round()}%)',
+                                    '${progress.completed}/${progress.total} · ${((progress.completed / progress.total).clamp(0.0, 1.0) * 100).round()}%',
                                     style: TextStyle(
                                       fontSize: 12,
+                                      fontWeight: FontWeight.w600,
                                       color: scheme.onSurfaceVariant,
                                     ),
                                   ),
-                                if (_cancelToken != null) ...[
+                                if (cancelToken != null) ...[
                                   const SizedBox(width: 8),
-                                  TextButton.icon(
-                                    style: TextButton.styleFrom(
+                                  FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
                                       visualDensity: VisualDensity.compact,
-                                      foregroundColor: scheme.error,
+                                      backgroundColor: scheme.errorContainer,
+                                      foregroundColor:
+                                          scheme.onErrorContainer,
                                       padding: const EdgeInsets.symmetric(
-                                          horizontal: 8),
+                                          horizontal: 10),
                                     ),
-                                    onPressed: _cancelToken!.isCancelled
+                                    onPressed: cancelToken.isCancelled
                                         ? null
-                                        : () {
-                                            setState(() {
-                                              _cancelToken?.cancel();
-                                            });
-                                          },
+                                        : widget.appState.cancelActiveSync,
                                     icon: const Icon(Icons.stop_rounded,
                                         size: 16),
                                     label: Text(
-                                      _cancelToken!.isCancelled ? '正在停止' : '停止',
+                                      cancelToken.isCancelled ? '停止中' : '停止',
                                       style: const TextStyle(fontSize: 12),
                                     ),
                                   ),
                                 ],
                               ],
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 10),
                             TweenAnimationBuilder<double>(
                               duration: const Duration(milliseconds: 220),
                               curve: Curves.easeOutCubic,
                               tween: Tween<double>(
-                                end: _progress!.total > 0
-                                    ? (_progress!.completed / _progress!.total)
+                                end: progress.total > 0
+                                    ? (progress.completed / progress.total)
                                         .clamp(0.0, 1.0)
                                     : 0.0,
                               ),
                               builder: (context, value, _) {
                                 return LinearProgressIndicator(
-                                  value: _progress!.total > 0 ? value : null,
-                                  borderRadius: BorderRadius.circular(4),
+                                  value: progress.total > 0 ? value : null,
+                                  minHeight: 6,
+                                  borderRadius: BorderRadius.circular(999),
                                 );
                               },
                             ),
-                            if (_progress!.currentItem.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      _progress!.currentItem,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: scheme.onSurfaceVariant,
-                                        fontSize: 12,
-                                      ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    progress.currentItem.isNotEmpty
+                                        ? '当前：${progress.currentItem}${progress.itemProgress != null ? ' (${(progress.itemProgress! * 100).round()}%)' : ''}'
+                                        : '准备中…',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: scheme.onSurfaceVariant,
+                                      fontSize: 12,
                                     ),
                                   ),
-                                  if (_progress!.itemProgress != null) ...[
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      '${(_progress!.itemProgress! * 100).round()}%',
-                                      style: TextStyle(
-                                        color: scheme.onSurfaceVariant,
-                                        fontSize: 11.5,
+                                ),
+                                const SizedBox(width: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    if (progress.copiedCount > 0)
+                                      buildStatChip(
+                                        '写入 ${progress.copiedCount}',
+                                        scheme.primaryContainer,
+                                        scheme.onPrimaryContainer,
                                       ),
-                                    ),
+                                    if (progress.skippedCount > 0)
+                                      buildStatChip(
+                                        '跳过 ${progress.skippedCount}',
+                                        scheme.surfaceContainerHighest,
+                                        scheme.onSurfaceVariant,
+                                      ),
+                                    if (progress.failedCount > 0)
+                                      buildStatChip(
+                                        '失败 ${progress.failedCount}',
+                                        scheme.errorContainer,
+                                        scheme.onErrorContainer,
+                                      ),
                                   ],
-                                ],
-                              ),
-                              if (_progress!.itemProgress != null) ...[
-                                const SizedBox(height: 4),
-                                LinearProgressIndicator(
-                                  value: _progress!.itemProgress,
-                                  minHeight: 2.5,
-                                  borderRadius: BorderRadius.circular(4),
-                                  backgroundColor:
-                                      scheme.surfaceContainerHighest,
                                 ),
                               ],
-                            ],
+                            ),
                           ],
                         ),
                       ),
                     ),
                   )
-                : const SizedBox.shrink(),
+                : (lastSummary != null)
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 4),
+                        child: Card(
+                          elevation: 0,
+                          color: lastFailed.isNotEmpty
+                              ? scheme.errorContainer.withValues(alpha: 0.45)
+                              : scheme.secondaryContainer
+                                  .withValues(alpha: 0.55),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 10),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  lastFailed.isNotEmpty
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.check_circle_outline_rounded,
+                                  size: 18,
+                                  color: lastFailed.isNotEmpty
+                                      ? scheme.error
+                                      : scheme.primary,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    lastSummary,
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                if (lastFailed.isNotEmpty)
+                                  TextButton(
+                                    onPressed: () =>
+                                        _showFailedTracksDialog(lastFailed),
+                                    child: const Text('查看明细'),
+                                  ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed:
+                                      widget.appState.clearLastSyncSummary,
+                                  icon: const Icon(Icons.close_rounded,
+                                      size: 18),
+                                  tooltip: '关闭提示',
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
           ),
           Expanded(
             child: targets.isEmpty
@@ -1997,141 +2098,195 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                   )
                 : LayoutBuilder(
                     builder: (context, constraints) {
-                      final isWide = constraints.maxWidth >= 860;
+                      final isWide =
+                          constraints.maxWidth >= 860 && targets.length >= 2;
                       const pad = 16.0;
                       const gap = 12.0;
                       final contentW =
                           (constraints.maxWidth - pad * 2).clamp(240.0, 2000.0);
-                      final cardW = isWide ? (contentW - gap) / 2 : contentW;
+                      final cardW = isWide
+                          ? (contentW - gap) / 2
+                          : contentW.clamp(240.0, 760.0);
                       return Align(
                         alignment: Alignment.topLeft,
                         child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(pad, 12, pad, 88),
+                          padding: const EdgeInsets.fromLTRB(pad, 8, pad, 88),
                           child: SizedBox(
                             width: contentW,
                             child: Wrap(
                               alignment: WrapAlignment.start,
                               spacing: gap,
                               runSpacing: gap,
-                          children: [
-                            for (final target in targets)
-                              SizedBox(
-                                width: cardW,
-                                child: Card(
-                                  margin: EdgeInsets.zero,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
+                              children: [
+                                for (final target in targets)
+                                  SizedBox(
+                                    width: cardW,
+                                    child: Card(
+                                      elevation: 0,
+                                      margin: EdgeInsets.zero,
+                                      color: scheme.surfaceContainerLow,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                        side: BorderSide(
+                                          color: syncingTargetId == target.id
+                                              ? scheme.primary
+                                              : scheme.outlineVariant
+                                                  .withValues(alpha: 0.65),
+                                          width: syncingTargetId == target.id
+                                              ? 1.5
+                                              : 1,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(16),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            Icon(Icons.folder_rounded,
-                                                color: scheme.primary),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                target.name,
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .titleMedium
-                                                    ?.copyWith(
-                                                        fontWeight:
-                                                            FontWeight.bold),
-                                              ),
-                                            ),
-                                            IconButton(
-                                              onPressed:
-                                                  _syncingTargetId == target.id
+                                            Row(
+                                              children: [
+                                                Container(
+                                                  width: 36,
+                                                  height: 36,
+                                                  decoration: BoxDecoration(
+                                                    color: scheme
+                                                        .primaryContainer
+                                                        .withValues(alpha: 0.7),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            10),
+                                                  ),
+                                                  child: Icon(
+                                                    Icons.folder_rounded,
+                                                    color: scheme.primary,
+                                                    size: 20,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    target.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .titleMedium
+                                                        ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                  ),
+                                                ),
+                                                if (syncingTargetId ==
+                                                    target.id) ...[
+                                                  buildStatChip(
+                                                    '同步中',
+                                                    scheme.primaryContainer,
+                                                    scheme.onPrimaryContainer,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                ],
+                                                IconButton(
+                                                  onPressed: syncingTargetId ==
+                                                          target.id
                                                       ? null
                                                       : () => _openTargetEditor(
                                                           target),
-                                              icon: const Icon(
-                                                  Icons.edit_outlined),
-                                              tooltip: '编辑',
-                                            ),
-                                            IconButton(
-                                              onPressed:
-                                                  _syncingTargetId == target.id
+                                                  icon: const Icon(
+                                                      Icons.edit_outlined),
+                                                  tooltip: '编辑',
+                                                ),
+                                                IconButton(
+                                                  onPressed: syncingTargetId ==
+                                                          target.id
                                                       ? null
                                                       : () => widget.appState
                                                           .removeTarget(
                                                               target.id),
-                                              icon: const Icon(
-                                                  Icons.delete_outline),
-                                              tooltip: '删除',
+                                                  icon: const Icon(
+                                                      Icons.delete_outline),
+                                                  tooltip: '删除',
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 8),
+                                            buildInfoRow(
+                                              Icons.folder_outlined,
+                                              target.targetPath,
+                                            ),
+                                            buildInfoRow(
+                                              Icons.graphic_eq_rounded,
+                                              target.format.label,
+                                            ),
+                                            buildInfoRow(
+                                              Icons.library_music_outlined,
+                                              target.boundPlaylists.isEmpty
+                                                  ? '未绑定歌单'
+                                                  : target.boundPlaylists
+                                                      .map((p) => p.title)
+                                                      .join('、'),
+                                              maxLines: 2,
+                                            ),
+                                            buildInfoRow(
+                                              Icons.history_rounded,
+                                              '最近同步：${_formatLastSynced(target.lastSyncedAt)}',
+                                            ),
+                                            const SizedBox(height: 14),
+                                            Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.end,
+                                              children: [
+                                                OutlinedButton.icon(
+                                                  onPressed:
+                                                      syncingTargetId != null
+                                                          ? null
+                                                          : () =>
+                                                              _pickAndSaveTargetFolder(
+                                                                  target),
+                                                  icon: const Icon(
+                                                    Icons.folder_open_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: const Text('更换目录'),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                FilledButton.icon(
+                                                  onPressed:
+                                                      syncingTargetId != null
+                                                          ? null
+                                                          : () => _startSync(
+                                                              target),
+                                                  icon: syncingTargetId ==
+                                                          target.id
+                                                      ? const SizedBox(
+                                                          width: 16,
+                                                          height: 16,
+                                                          child:
+                                                              CircularProgressIndicator(
+                                                            strokeWidth: 2,
+                                                          ),
+                                                        )
+                                                      : const Icon(
+                                                          Icons.sync_rounded,
+                                                          size: 18,
+                                                        ),
+                                                  label: Text(
+                                                    syncingTargetId == target.id
+                                                        ? '同步中…'
+                                                        : '检查差异并同步',
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ],
                                         ),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          '目录：${target.targetPath}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: scheme.onSurfaceVariant,
-                                            fontSize: 12.5,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '格式：${target.format.label}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: scheme.onSurfaceVariant,
-                                            fontSize: 12.5,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '歌单：${target.boundPlaylists.isEmpty ? '未绑定' : target.boundPlaylists.map((p) => p.title).join('、')}',
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: scheme.onSurfaceVariant,
-                                            fontSize: 12.5,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 12),
-                                        Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.end,
-                                          children: [
-                                            OutlinedButton.icon(
-                                              onPressed: _syncingTargetId != null
-                                                  ? null
-                                                  : () =>
-                                                      _pickAndSaveTargetFolder(
-                                                          target),
-                                              icon: const Icon(
-                                                Icons.folder_open_rounded,
-                                                size: 18,
-                                              ),
-                                              label: const Text('更换目录'),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FilledButton.icon(
-                                              onPressed: _syncingTargetId != null
-                                                  ? null
-                                                  : () => _startSync(target),
-                                              icon: const Icon(
-                                                Icons.sync_rounded,
-                                                size: 18,
-                                              ),
-                                              label: const Text('检查差异并同步'),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
+                              ],
+                            ),
+                          ),
                         ),
                       );
                     },

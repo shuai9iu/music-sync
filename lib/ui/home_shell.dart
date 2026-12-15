@@ -166,6 +166,13 @@ class _HomeShellState extends State<HomeShell> {
       if (i == 1 && activeTasks > 0) {
         return Badge.count(count: activeTasks, child: Icon(icon));
       }
+      if (i == 2 && widget.appState.isSyncing) {
+        return Badge(
+          smallSize: 8,
+          backgroundColor: Theme.of(context).colorScheme.primary,
+          child: Icon(icon),
+        );
+      }
       return Icon(icon);
     }
 
@@ -227,23 +234,9 @@ class _HomeShellState extends State<HomeShell> {
               child: Column(
                 children: [
                   Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, anim) {
-                        return FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0.02, 0),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: pages[_index],
+                    child: _FadeIndexedStack(
+                      index: _index,
+                      children: pages,
                     ),
                   ),
                   _MiniPlayerBar(appState: widget.appState),
@@ -389,6 +382,57 @@ class _MiniPlayerBar extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _FadeIndexedStack extends StatefulWidget {
+  const _FadeIndexedStack({
+    required this.index,
+    required this.children,
+  });
+
+  final int index;
+  final List<Widget> children;
+
+  @override
+  State<_FadeIndexedStack> createState() => _FadeIndexedStackState();
+}
+
+class _FadeIndexedStackState extends State<_FadeIndexedStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+    value: 1.0,
+  );
+
+  @override
+  void didUpdateWidget(covariant _FadeIndexedStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      _controller.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final curved = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+    );
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.65, end: 1.0).animate(curved),
+      child: IndexedStack(
+        index: widget.index,
+        children: widget.children,
+      ),
     );
   }
 }

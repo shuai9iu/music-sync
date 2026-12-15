@@ -64,6 +64,12 @@ class AppState extends ChangeNotifier {
   ReleaseInfo? _latestRelease;
   bool _checkingUpdate = false;
 
+  String? _syncingTargetId;
+  SyncProgress? _syncProgress;
+  SyncCancelToken? _syncCancelToken;
+  String? _lastSyncSummary;
+  List<({Track track, String reason})> _lastSyncFailedTracks = const [];
+
   bool get initialized => _initialized;
   PlatformRegistry get registry => _registry;
   DownloadManager get downloadManager => _downloadManager;
@@ -75,6 +81,154 @@ class AppState extends ChangeNotifier {
       List.unmodifiable(_bookmarkedPlaylists);
   ReleaseInfo? get latestRelease => _latestRelease;
   bool get checkingUpdate => _checkingUpdate;
+
+  String? get syncingTargetId => _syncingTargetId;
+  SyncProgress? get syncProgress => _syncProgress;
+  SyncCancelToken? get syncCancelToken => _syncCancelToken;
+  bool get isSyncing => _syncingTargetId != null;
+  String? get lastSyncSummary => _lastSyncSummary;
+  List<({Track track, String reason})> get lastSyncFailedTracks =>
+      _lastSyncFailedTracks;
+
+  void clearLastSyncSummary() {
+    _lastSyncSummary = null;
+    _lastSyncFailedTracks = const [];
+    notifyListeners();
+  }
+
+  void setSyncChecking(String targetId, String stage) {
+    _syncingTargetId = targetId;
+    _syncProgress = SyncProgress(stage: stage, completed: 0, total: 1);
+    notifyListeners();
+  }
+
+  void clearSyncChecking() {
+    if (_syncCancelToken != null) return;
+    _syncingTargetId = null;
+    _syncProgress = null;
+    notifyListeners();
+  }
+
+  void cancelActiveSync() {
+    _syncCancelToken?.cancel();
+    notifyListeners();
+  }
+
+  Future<SyncProgress> runSingleSync({
+    required SyncTarget target,
+    required SyncPlan plan,
+  }) async {
+    final token = SyncCancelToken();
+    _syncCancelToken = token;
+    _syncingTargetId = target.id;
+    _lastSyncSummary = null;
+    _lastSyncFailedTracks = const [];
+    notifyListeners();
+
+    try {
+      final result = await _syncService.executeSync(
+        repoRoot: _settings.repositoryDirectory,
+        plan: plan,
+        masterQuality: _settings.preferredQuality,
+        keepLocalCache: _settings.keepSyncLocalCache,
+        cancelToken: token,
+        onProgress: (p) {
+          _syncProgress = p;
+          notifyListeners();
+        },
+      );
+      await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
+      _lastSyncFailedTracks = result.failedTracks;
+      _lastSyncSummary = result.cancelled
+          ? '已停止「${target.name}」同步（已完成 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首）'
+          : '「${target.name}」同步完成：传输 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首';
+      return result;
+    } catch (e) {
+      _lastSyncSummary = '「${target.name}」同步失败：$e';
+      rethrow;
+    } finally {
+      _syncCancelToken = null;
+      _syncingTargetId = null;
+      _syncProgress = null;
+      notifyListeners();
+    }
+  }
+
+  Future<({int copied, int skipped, int failed, bool cancelled, List<({Track track, String reason})> failedTracks})>
+      runAllSyncs() async {
+    final snapshot = List<SyncTarget>.from(_targets);
+    final token = SyncCancelToken();
+    _syncCancelToken = token;
+    _lastSyncSummary = null;
+    _lastSyncFailedTracks = const [];
+
+    var totalCopied = 0;
+    var totalSkipped = 0;
+    var totalFailed = 0;
+    final allFailed = <({Track track, String reason})>[];
+    var cancelled = false;
+    final repoRoot = _settings.repositoryDirectory;
+
+    try {
+      for (final target in snapshot) {
+        if (token.isCancelled) {
+          cancelled = true;
+          break;
+        }
+        _syncingTargetId = target.id;
+        _syncProgress = SyncProgress(
+          stage: '正在检查「${target.name}」…',
+          completed: 0,
+          total: 1,
+        );
+        notifyListeners();
+
+        final plan = await _syncService.buildPlan(
+          repoRoot: repoRoot,
+          target: target,
+        );
+        final res = await _syncService.executeSync(
+          repoRoot: repoRoot,
+          plan: plan,
+          masterQuality: _settings.preferredQuality,
+          keepLocalCache: _settings.keepSyncLocalCache,
+          cancelToken: token,
+          onProgress: (p) {
+            _syncProgress = p;
+            notifyListeners();
+          },
+        );
+        totalCopied += res.copiedCount;
+        totalSkipped += res.skippedCount;
+        totalFailed += res.failedCount;
+        allFailed.addAll(res.failedTracks);
+        await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
+        if (res.cancelled) {
+          cancelled = true;
+          break;
+        }
+      }
+      _lastSyncFailedTracks = List.unmodifiable(allFailed);
+      _lastSyncSummary = cancelled
+          ? '已停止全部同步：已传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首'
+          : '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首';
+      return (
+        copied: totalCopied,
+        skipped: totalSkipped,
+        failed: totalFailed,
+        cancelled: cancelled,
+        failedTracks: allFailed,
+      );
+    } catch (e) {
+      _lastSyncSummary = '批量同步中断：$e';
+      rethrow;
+    } finally {
+      _syncCancelToken = null;
+      _syncingTargetId = null;
+      _syncProgress = null;
+      notifyListeners();
+    }
+  }
 
   Future<ReleaseInfo?> checkForUpdates() async {
     if (_checkingUpdate) return _latestRelease;
