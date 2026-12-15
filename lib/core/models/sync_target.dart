@@ -91,6 +91,8 @@ class SyncProgress {
     this.skippedCount = 0,
     this.failedCount = 0,
     this.bytesPerSecond = 0,
+    this.downloadBytesPerSecond = 0,
+    this.transferBytesPerSecond = 0,
     this.itemProgress,
     this.cancelled = false,
     this.failedTracks = const [],
@@ -104,6 +106,8 @@ class SyncProgress {
   final int skippedCount;
   final int failedCount;
   final double bytesPerSecond;
+  final double downloadBytesPerSecond;
+  final double transferBytesPerSecond;
   final double? itemProgress;
   final bool cancelled;
   final List<({Track track, String reason})> failedTracks;

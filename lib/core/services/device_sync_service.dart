@@ -308,6 +308,76 @@ class DeviceSyncService {
     return '$normTitle|$normArtists';
   }
 
+  static String diagnoseFailure(Object error) {
+    final raw = error.toString();
+    final lower = raw.toLowerCase();
+    if (lower.contains('no space left') ||
+        lower.contains('enospc') ||
+        lower.contains('errno = 28') ||
+        lower.contains('not enough space') ||
+        lower.contains('disk full')) {
+      return '存储空间不足（建议：清理随身听/U 盘或电脑临时空间后重试）';
+    }
+    if (lower.contains('no such file or directory') ||
+        lower.contains('enoent') ||
+        lower.contains('errno = 2') ||
+        lower.contains('i/o error') ||
+        lower.contains('eio') ||
+        lower.contains('errno = 5') ||
+        lower.contains('read-only file system') ||
+        lower.contains('erofs') ||
+        lower.contains('device not configured') ||
+        lower.contains('saf 写入失败')) {
+      return '设备已掉线或目录不可写入（建议：检查 MP3/U 盘是否松动断开，或点「更换目录」重新选择）';
+    }
+    if (lower.contains('permission denied') ||
+        lower.contains('eacces') ||
+        lower.contains('errno = 13')) {
+      return '没有目录写入权限（建议：在设置开启存储权限，或用 SAF 重新授权外接设备目录）';
+    }
+    if (lower.contains('invalid argument') || lower.contains('einval')) {
+      return '文件名或路径不被设备文件系统支持（建议：检查目标设备是否为 FAT32/exFAT）';
+    }
+    if (lower.contains('socketexception') ||
+        lower.contains('timeout') ||
+        lower.contains('connection') ||
+        lower.contains('403') ||
+        lower.contains('404')) {
+      return '网络请求失败或链接失效（建议：检查网络后重试，或切换音质/登录对应平台账号）';
+    }
+    return raw;
+  }
+
+  static String? summarizeFailureAdvice(
+    List<({Track track, String reason})> failedTracks,
+  ) {
+    if (failedTracks.isEmpty) return null;
+    final joined = failedTracks.map((e) => e.reason).join(' ').toLowerCase();
+    if (joined.contains('空间不足') ||
+        joined.contains('no space') ||
+        joined.contains('enospc')) {
+      return '建议：目标设备或电脑临时目录剩余空间不足，请先清理容量后再同步。';
+    }
+    if (joined.contains('掉线') ||
+        joined.contains('不可写入') ||
+        joined.contains('saf 写入失败') ||
+        joined.contains('enoent') ||
+        joined.contains('erofs')) {
+      return '建议：随身听/U 盘可能已断开、变成只读或授权失效，请重新插拔设备或点击「更换目录」重新绑定。';
+    }
+    if (joined.contains('权限') || joined.contains('eacces')) {
+      return '建议：目标目录缺少写入权限，请在「设置」授权存储权限或通过系统目录选择器重新授权。';
+    }
+    if (joined.contains('网络') ||
+        joined.contains('链接') ||
+        joined.contains('vip') ||
+        joined.contains('版权') ||
+        joined.contains('403')) {
+      return '建议：部分歌曲可能受网络波动、VIP 或平台版权限制，可在「账号」页确认登录状态或稍后重试。';
+    }
+    return null;
+  }
+
   static AudioQuality _pickSyncDownloadQuality({
     required AudioQuality masterQuality,
     required DeviceTranscodeFormat targetFormat,
@@ -555,6 +625,7 @@ class DeviceSyncService {
         var transcodersDone = false;
         var activeDownloads = <DownloadTask>[];
         var currentDownloadSpeed = 0.0;
+        var currentTransferSpeed = 0.0;
 
         Future<void> producerLoop() async {
           final pending = <DownloadTask>[];
@@ -646,7 +717,9 @@ class DeviceSyncService {
                   copiedCount: copied,
                   skippedCount: skipped,
                   failedCount: failed,
-                  bytesPerSecond: currentDownloadSpeed,
+                  bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
+                  downloadBytesPerSecond: currentDownloadSpeed,
+                  transferBytesPerSecond: currentTransferSpeed,
                   itemProgress: activeTask.progress,
                   failedTracks: List.unmodifiable(failedTracks),
                 ));
@@ -760,7 +833,9 @@ class DeviceSyncService {
               copiedCount: copied,
               skippedCount: skipped,
               failedCount: failed,
-              bytesPerSecond: currentDownloadSpeed,
+              bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
+              downloadBytesPerSecond: currentDownloadSpeed,
+              transferBytesPerSecond: currentTransferSpeed,
               failedTracks: List.unmodifiable(failedTracks),
             ));
 
@@ -770,7 +845,7 @@ class DeviceSyncService {
               failed++;
               failedTracks.add((
                 track: track,
-                reason: item.error ?? '下载失败',
+                reason: diagnoseFailure(item.error ?? '下载失败'),
               ));
               continue;
             }
@@ -829,6 +904,7 @@ class DeviceSyncService {
               final writeSpeed = elapsedMs > 0
                   ? artifactLen * 1000.0 / elapsedMs
                   : 0.0;
+              currentTransferSpeed = writeSpeed;
 
               tracksState[track.uniqueKey] = {
                 'filename': destName,
@@ -852,6 +928,8 @@ class DeviceSyncService {
                 skippedCount: skipped,
                 failedCount: failed,
                 bytesPerSecond: writeSpeed + currentDownloadSpeed,
+                downloadBytesPerSecond: currentDownloadSpeed,
+                transferBytesPerSecond: writeSpeed,
                 itemProgress: 1.0,
                 failedTracks: List.unmodifiable(failedTracks),
               ));
@@ -868,7 +946,7 @@ class DeviceSyncService {
               failed++;
               failedTracks.add((
                 track: track,
-                reason: e.toString(),
+                reason: diagnoseFailure(e),
               ));
             } finally {
               if (!keepLocalCache) {

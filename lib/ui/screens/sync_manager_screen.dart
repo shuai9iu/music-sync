@@ -1869,11 +1869,19 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                     ),
                                   ),
                                 ),
-                                if (progress.bytesPerSecond > 0) ...[
+                                if (progress.downloadBytesPerSecond > 0) ...[
                                   buildStatChip(
-                                    _formatSpeed(progress.bytesPerSecond),
+                                    '下载 ${_formatSpeed(progress.downloadBytesPerSecond)}',
                                     scheme.secondaryContainer,
                                     scheme.onSecondaryContainer,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                if (progress.transferBytesPerSecond > 0) ...[
+                                  buildStatChip(
+                                    '传输 ${_formatSpeed(progress.transferBytesPerSecond)}',
+                                    scheme.tertiaryContainer,
+                                    scheme.onTertiaryContainer,
                                   ),
                                   const SizedBox(width: 8),
                                 ],
@@ -2004,9 +2012,31 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 ),
                                 const SizedBox(width: 10),
                                 Expanded(
-                                  child: Text(
-                                    lastSummary,
-                                    style: const TextStyle(fontSize: 12.5),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        lastSummary,
+                                        style: const TextStyle(fontSize: 12.5),
+                                      ),
+                                      if (DeviceSyncService
+                                              .summarizeFailureAdvice(
+                                                  lastFailed) !=
+                                          null) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          DeviceSyncService
+                                              .summarizeFailureAdvice(
+                                                  lastFailed)!,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: scheme.error,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
                                 if (lastFailed.isNotEmpty)
