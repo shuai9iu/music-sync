@@ -11,8 +11,16 @@ import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
+import '../../core/services/device_sync_service.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../widgets/cached_cover_image.dart';
+
+enum _FolderConflictChoice {
+  none,
+  cancel,
+  useFolder,
+  useLocal,
+}
 
 class SyncManagerScreen extends StatefulWidget {
   const SyncManagerScreen({super.key, required this.appState});
@@ -425,13 +433,26 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                   onPressed: () async {
                     final path = pathCtrl.text.trim();
                     if (path.isEmpty) return;
-                    final ok = await _confirmFolderIfConflict(
+                    final res = await _resolveFolderConflict(
                       dialogContext: ctx,
                       path: path,
                       excludeTargetId: existing?.id,
+                      currentFormat: format,
                       currentPlaylists: bound,
                     );
-                    if (!ok || !ctx.mounted) return;
+                    if (!ctx.mounted) return;
+                    if (res.choice == _FolderConflictChoice.cancel) return;
+                    if (res.choice == _FolderConflictChoice.useFolder &&
+                        res.folderPreview != null) {
+                      final pInfo = res.folderPreview!;
+                      format = pInfo.format;
+                      bound
+                        ..clear()
+                        ..addAll(pInfo.playlists);
+                      if (pInfo.name != null && nameCtrl.text.trim().isEmpty) {
+                        nameCtrl.text = pInfo.name!;
+                      }
+                    }
                     var name = nameCtrl.text.trim();
                     if (name.isEmpty) {
                       if (bound.isNotEmpty) {
@@ -441,9 +462,11 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                         name = parts.isNotEmpty ? parts.last : '同步文件夹';
                       }
                     }
+                    final targetId = res.conflictTarget?.id ??
+                        existing?.id ??
+                        DateTime.now().microsecondsSinceEpoch.toString();
                     Navigator.of(ctx).pop(SyncTarget(
-                      id: existing?.id ??
-                          DateTime.now().microsecondsSinceEpoch.toString(),
+                      id: targetId,
                       name: name,
                       targetPath: path,
                       format: format,
@@ -1050,15 +1073,22 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
-  Future<bool> _confirmFolderIfConflict({
+  Future<({
+    _FolderConflictChoice choice,
+    FolderManifestPreview? folderPreview,
+    SyncTarget? conflictTarget,
+  })> _resolveFolderConflict({
     required BuildContext dialogContext,
     required String path,
     String? excludeTargetId,
+    required DeviceTranscodeFormat currentFormat,
     required List<PlaylistSummary> currentPlaylists,
   }) async {
     final norm = PlatformStorageService.isSafUri(path)
         ? path.trim()
         : p.normalize(path.trim());
+
+    final info = await widget.appState.syncService.inspectFolderManifest(path);
 
     // 1. Check if another local SyncTarget already uses this path
     final other = widget.appState.targets.cast<SyncTarget?>().firstWhere(
@@ -1072,77 +1102,137 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       orElse: () => null,
     );
     if (other != null) {
-      if (!dialogContext.mounted) return false;
-      final proceed = await _showAnimatedDialog<bool>(
+      if (!dialogContext.mounted) {
+        return (
+          choice: _FolderConflictChoice.cancel,
+          folderPreview: info,
+          conflictTarget: other,
+        );
+      }
+      final hasFolderPlaylists = info != null && info.playlists.isNotEmpty;
+      final folderDesc = hasFolderPlaylists
+          ? '\n• 目录内 .music-sync.json：${info.format.label}，歌单 ${info.playlistTitles.join('、')}（${info.trackCount} 首）'
+          : '';
+      final localDesc =
+          '• 本机规则「${other.name}」：${other.format.label}，歌单 ${other.boundPlaylists.isEmpty ? '未绑定' : other.boundPlaylists.map((p) => p.title).join('、')}';
+
+      final picked = await _showAnimatedDialog<_FolderConflictChoice>(
         context: dialogContext,
         builder: (ctx) => AlertDialog(
           title: const Row(
             children: [
               Icon(Icons.warning_amber_rounded),
               SizedBox(width: 10),
-              Expanded(child: Text('该文件夹已被其他规则使用')),
+              Expanded(child: Text('该文件夹已被本机规则使用')),
             ],
           ),
           content: Text(
-            '当前目录已绑定给同步规则「${other.name}」。\n\n'
-            '一个文件夹应只对应一条规则（可在同一条规则里多选绑定多个歌单）。若多个规则共用同一目录，开启“自动删除”时可能会互相删除对方的歌曲。\n\n'
-            '建议点击「取消」，直接编辑「${other.name}」来添加歌单。',
+            '$localDesc$folderDesc\n\n请选择处理方式：',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
+              onPressed: () => Navigator.of(ctx).pop(_FolderConflictChoice.cancel),
+              child: const Text('取消导入'),
             ),
-            FilledButton.tonal(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('仍要使用'),
+            if (hasFolderPlaylists)
+              FilledButton.tonal(
+                onPressed: () =>
+                    Navigator.of(ctx).pop(_FolderConflictChoice.useFolder),
+                child: const Text('用目录配置覆盖本地规则'),
+              ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(_FolderConflictChoice.useLocal),
+              child: const Text('用本地规则覆盖那里'),
             ),
           ],
         ),
       );
-      return proceed == true;
+      return (
+        choice: picked ?? _FolderConflictChoice.cancel,
+        folderPreview: info,
+        conflictTarget: other,
+      );
     }
 
-    // 2. Check if the folder on disk already has a .music-sync.json from another playlist
-    final info = await widget.appState.syncService.inspectFolderManifest(path);
-    if (info != null && info.trackCount > 0 && currentPlaylists.isNotEmpty) {
+    // 2. Check if the folder on disk has a .music-sync.json that differs from local rule
+    if (info != null && info.playlists.isNotEmpty && currentPlaylists.isNotEmpty) {
       final currentKeys = currentPlaylists.map((e) => e.uniqueKey).toSet();
+      final folderKeys = info.playlistIds.toSet();
+      final isSameTargetId =
+          excludeTargetId != null && info.targetId == excludeTargetId;
+      final hasSamePlaylists = currentKeys.length == folderKeys.length &&
+          currentKeys.containsAll(folderKeys);
       final hasOverlap = info.playlistIds.any(currentKeys.contains);
-      if (!hasOverlap && info.playlistIds.isNotEmpty) {
-        if (!dialogContext.mounted) return false;
+
+      final isModifiedSameRule =
+          isSameTargetId && (!hasSamePlaylists || info.format != currentFormat);
+      final isDifferentRuleFolder = !hasOverlap;
+
+      if (isModifiedSameRule || isDifferentRuleFolder) {
+        if (!dialogContext.mounted) {
+          return (
+            choice: _FolderConflictChoice.cancel,
+            folderPreview: info,
+            conflictTarget: null,
+          );
+        }
         final names = info.playlistTitles.isEmpty
             ? '其他歌单'
             : info.playlistTitles.join('、');
-        final proceed = await _showAnimatedDialog<bool>(
+        final localNames = currentPlaylists.map((p) => p.title).join('、');
+        final picked = await _showAnimatedDialog<_FolderConflictChoice>(
           context: dialogContext,
           builder: (ctx) => AlertDialog(
-            title: const Row(
+            title: Row(
               children: [
-                Icon(Icons.warning_amber_rounded),
-                SizedBox(width: 10),
-                Expanded(child: Text('检测到目录内已有其他同步记录')),
+                const Icon(Icons.sync_problem_rounded),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    isModifiedSameRule
+                        ? '检测到目录配置与本地规则不一致'
+                        : '检测到目录内已有其他同步配置',
+                  ),
+                ),
               ],
             ),
             content: Text(
-              '该文件夹内的 .music-sync.json 记录了其他歌单的同步数据（共 ${info.trackCount} 首：$names）。\n\n'
-              '若继续同步并开启了“自动删除”，可能会把原本同步的歌曲删掉。建议取消并改选专属文件夹，或将歌单合并到同一规则中。',
+              '• 本地规则：${currentFormat.label}\n  歌单：$localNames\n\n'
+              '• 目录内 .music-sync.json（共 ${info.trackCount} 首）：${info.format.label}\n  歌单：$names\n\n'
+              '请选择要保留哪一方的配置：',
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(_FolderConflictChoice.cancel),
                 child: const Text('取消'),
               ),
               FilledButton.tonal(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('仍要使用'),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(_FolderConflictChoice.useFolder),
+                child: const Text('用目录配置覆盖本地规则'),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(ctx).pop(_FolderConflictChoice.useLocal),
+                child: const Text('用本地规则覆盖那里'),
               ),
             ],
           ),
         );
-        return proceed == true;
+        return (
+          choice: picked ?? _FolderConflictChoice.cancel,
+          folderPreview: info,
+          conflictTarget: null,
+        );
       }
     }
-    return true;
+    return (
+      choice: _FolderConflictChoice.none,
+      folderPreview: info,
+      conflictTarget: null,
+    );
   }
 
   Future<SyncTarget?> _pickAndSaveTargetFolder(SyncTarget target) async {
@@ -1157,18 +1247,35 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       );
     }
     if (picked == null || picked.trim().isEmpty || !mounted) return null;
-    final ok = await _confirmFolderIfConflict(
+    final res = await _resolveFolderConflict(
       dialogContext: context,
       path: picked.trim(),
       excludeTargetId: target.id,
+      currentFormat: target.format,
       currentPlaylists: target.boundPlaylists,
     );
-    if (!ok) return null;
-    final updated = target.copyWith(targetPath: picked.trim());
+    if (res.choice == _FolderConflictChoice.cancel) return null;
+
+    var updated = target.copyWith(targetPath: picked.trim());
+    if (res.choice == _FolderConflictChoice.useFolder &&
+        res.folderPreview != null) {
+      final pInfo = res.folderPreview!;
+      updated = updated.copyWith(
+        name: pInfo.name ?? updated.name,
+        format: pInfo.format,
+        boundPlaylists: pInfo.playlists,
+      );
+    }
     await widget.appState.addOrUpdateTarget(updated);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已更新「${updated.name}」目标目录')),
+        SnackBar(
+          content: Text(
+            res.choice == _FolderConflictChoice.useFolder
+                ? '已用目录配置覆盖「${updated.name}」'
+                : '已更新「${updated.name}」目标目录',
+          ),
+        ),
       );
     }
     return updated;
