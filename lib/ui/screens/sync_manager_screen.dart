@@ -1589,50 +1589,80 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
         widget.appState.clearSyncChecking();
         return;
       }
+      final isAlreadyFree = plan.needTransferCount == 0 &&
+          (!target.deleteOrphanedOnDevice || plan.orphanedTracks.isEmpty) &&
+          !plan.manifestWasCorrupted &&
+          plan.renamedTracks.isEmpty;
+
       final confirmed = await _showAnimatedDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('同步确认 · ${target.name}'),
+          title: Text(
+            isAlreadyFree ? '🎉 恭喜！当前 MP3 是 Free 的!!' : '同步确认 · ${target.name}',
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (plan.manifestWasCorrupted)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '⚠️ 检测到目录清单 (.music-sync.json) 部分损坏，已智能抢救恢复 ${plan.manifestRecoveredCount} 条记录，本次同步将自动重写完整清单。',
-                    style: TextStyle(
-                      color: Theme.of(ctx).colorScheme.error,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+              if (isAlreadyFree) ...[
+                Text(
+                  '歌单全部 ${plan.uniqueTracks.length} 首歌曲都已整整齐齐躺在「${target.name}」里了，1 首也不用补，直接拔了就能听！',
+                  style: const TextStyle(height: 1.45),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '歌单去重曲目：${plan.uniqueTracks.length} 首 · 文件夹内已有：${plan.alreadySyncedCount} 首',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                   ),
                 ),
-              Text('歌单去重曲目：${plan.uniqueTracks.length} 首'),
-              Text('需下载并同步：${plan.needTransferCount} 首'),
-              Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),
-              if (plan.renamedTracks.isNotEmpty)
-                Text('识别到本地改名曲目：${plan.renamedTracks.length} 首（自动关联跳过）'),
-              if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty)
-                Text('歌单已移出待删除：${plan.orphanedTracks.length} 首'),
-              Text(
-                widget.appState.settings.keepSyncLocalCache
-                    ? '同步模式：保留电脑本地缓存'
-                    : '同步模式：省空间直写（写完自动清理临时文件）',
-              ),
+              ] else ...[
+                if (plan.manifestWasCorrupted)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      '⚠️ 检测到目录清单 (.music-sync.json) 部分损坏，已智能抢救恢复 ${plan.manifestRecoveredCount} 条记录，本次同步将自动重写完整清单。',
+                      style: TextStyle(
+                        color: Theme.of(ctx).colorScheme.error,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                Text('歌单去重曲目：${plan.uniqueTracks.length} 首'),
+                Text('需下载并同步：${plan.needTransferCount} 首'),
+                Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),
+                if (plan.renamedTracks.isNotEmpty)
+                  Text('识别到本地改名曲目：${plan.renamedTracks.length} 首（自动关联跳过）'),
+                if (target.deleteOrphanedOnDevice &&
+                    plan.orphanedTracks.isNotEmpty)
+                  Text('歌单已移出待删除：${plan.orphanedTracks.length} 首'),
+                Text(
+                  widget.appState.settings.keepSyncLocalCache
+                      ? '同步模式：保留电脑本地缓存'
+                      : '同步模式：省空间直写（写完自动清理临时文件）',
+                ),
+              ],
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('开始增量同步'),
-            ),
-          ],
+          actions: isAlreadyFree
+              ? [
+                  FilledButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('太棒了'),
+                  ),
+                ]
+              : [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: const Text('开始增量同步'),
+                  ),
+                ],
         ),
       );
       if (confirmed != true) {
