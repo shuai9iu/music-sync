@@ -14,17 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
           key: ${{ runner.os }}-pub-${{ hashFiles('**/pubspec.lock') }}
           restore-keys: |
             ${{ runner.os }}-pub-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.50.3'
-          cache: true
       - run: flutter pub get
       - run: flutter test --timeout 20s
 
@@ -33,17 +33,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
           key: ${{ runner.os }}-pub-${{ hashFiles('**/pubspec.lock') }}
           restore-keys: |
             ${{ runner.os }}-pub-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.50.3'
-          cache: true
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -72,6 +72,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
       - uses: actions/cache@v4
         with:
           path: |
@@ -81,11 +86,12 @@ jobs:
           key: ${{ runner.os }}-android-${{ hashFiles('**/pubspec.lock', 'android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-android-
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          channel: stable
-          flutter-version: '3.50.3'
-          cache: true
+          path: |
+            /usr/local/lib/android/sdk/ndk/28.2.13676358
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-ndk-28.2.13676358-cmake-3.22.1
       - run: flutter pub get
       - name: Configure Android release signing
         env:
@@ -119,17 +125,17 @@ jobs:
       - name: Ensure unzip is available for flutter-action
         shell: pwsh
         run: choco install unzip -y
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/Pub/Cache
           key: ${{ runner.os }}-pub-${{ hashFiles('**/pubspec.lock') }}
           restore-keys: |
             ${{ runner.os }}-pub-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.50.3'
-          cache: true
       - name: Ensure Windows platform files exist
         shell: pwsh
         run: |
