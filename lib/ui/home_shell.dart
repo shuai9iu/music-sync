@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../app/app_state.dart';
 import '../core/services/update_service.dart';
-import 'screens/accounts_screen.dart';
 import 'screens/discover_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/player_page.dart';
@@ -198,20 +197,6 @@ class _HomeShellState extends State<HomeShell> {
               const Text('Music Sync'),
             ],
           ),
-          actions: [
-            IconButton(
-              tooltip: '平台账号与可用性',
-              onPressed: () {
-                Navigator.of(context, rootNavigator: true).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => AccountsScreen(appState: widget.appState),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.manage_accounts_outlined),
-            ),
-            const SizedBox(width: 4),
-          ],
         ),
         body: Row(
           children: [

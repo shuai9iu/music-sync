@@ -9,10 +9,27 @@ class DownloadsScreen extends StatelessWidget {
 
   final AppState appState;
 
+  int _statusOrder(DownloadStatus status) {
+    return switch (status) {
+      DownloadStatus.downloading => 0,
+      DownloadStatus.processing => 1,
+      DownloadStatus.resolving => 2,
+      DownloadStatus.queued => 3,
+      DownloadStatus.paused => 4,
+      DownloadStatus.failed => 5,
+      DownloadStatus.completed => 6,
+      DownloadStatus.skipped => 7,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final dm = appState.downloadManager;
-    final tasks = dm.tasks;
+    final tasks = List<DownloadTask>.from(dm.tasks)
+      ..sort((a, b) => _statusOrder(a.status).compareTo(_statusOrder(b.status)));
+    final totalSpeed = tasks
+        .where((t) => t.status == DownloadStatus.downloading)
+        .fold<double>(0, (sum, t) => sum + t.speedBytesPerSec);
     final scheme = Theme.of(context).colorScheme;
 
     return Column(
@@ -21,16 +38,35 @@ class DownloadsScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: Row(
             children: [
-              Chip(
-                avatar: const Icon(Icons.bolt_rounded, size: 18),
-                label: Text('并发线程：${dm.activeCount}/${dm.maxConcurrent}'),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Chip(
+                      avatar: const Icon(Icons.bolt_rounded, size: 18),
+                      label: Text('并发线程：${dm.activeCount}/${dm.maxConcurrent}'),
+                    ),
+                    if (totalSpeed > 0 || dm.activeCount > 0)
+                      Chip(
+                        avatar: Icon(
+                          Icons.speed_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        label: Text(
+                          '${formatBytes(totalSpeed.round())}/s',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    Text(
+                      '共 ${tasks.length} 项',
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(width: 8),
-              Text(
-                '共 ${tasks.length} 项',
-                style: TextStyle(color: scheme.onSurfaceVariant),
-              ),
-              const Spacer(),
               TextButton.icon(
                 onPressed: tasks.isEmpty ? null : dm.clearFinished,
                 icon: const Icon(Icons.cleaning_services_rounded, size: 18),
