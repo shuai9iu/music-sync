@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
+import '../models/playlist.dart';
 import '../models/sync_target.dart';
 import '../models/track.dart';
 import '../platform/platform_registry.dart';
@@ -12,6 +13,25 @@ import '../utils/file_utils.dart';
 import 'download_manager.dart';
 import 'platform_storage_service.dart';
 
+class FolderManifestPreview {
+  const FolderManifestPreview({
+    this.targetId,
+    this.name,
+    required this.format,
+    required this.playlists,
+    required this.trackCount,
+  });
+
+  final String? targetId;
+  final String? name;
+  final DeviceTranscodeFormat format;
+  final List<PlaylistSummary> playlists;
+  final int trackCount;
+
+  List<String> get playlistIds => playlists.map((p) => p.uniqueKey).toList();
+  List<String> get playlistTitles => playlists.map((p) => p.title).toList();
+}
+
 class SyncPlan {
   const SyncPlan({
     required this.target,
@@ -19,6 +39,7 @@ class SyncPlan {
     required this.needTransferTracks,
     required this.alreadySyncedCount,
     required this.orphanedTracks,
+    this.renamedTracks = const {},
   });
 
   final SyncTarget target;
@@ -26,6 +47,7 @@ class SyncPlan {
   final List<Track> needTransferTracks;
   final int alreadySyncedCount;
   final List<({String key, String filename})> orphanedTracks;
+  final Map<String, String> renamedTracks;
 
   int get needTransferCount => needTransferTracks.length;
 }
@@ -98,30 +120,30 @@ class DeviceSyncService {
     return {};
   }
 
-  Future<({int trackCount, List<String> playlistIds, List<String> playlistTitles})?>
-      inspectFolderManifest(String folderPath) async {
+  Future<FolderManifestPreview?> inspectFolderManifest(String folderPath) async {
     final manifest = await _readFolderManifest(folderPath);
     if (manifest.isEmpty) return null;
     final tracks = _extractTracksState(manifest);
     final rawPlaylists = manifest['playlists'] as List<dynamic>? ?? const [];
-    final ids = <String>[];
-    final titles = <String>[];
+    final playlists = <PlaylistSummary>[];
     for (final item in rawPlaylists) {
       if (item is Map) {
-        final pid = item['playlistId']?.toString() ?? '';
-        final plat = item['platformId']?.toString() ?? '';
-        final title = item['title']?.toString() ?? '';
-        if (pid.isNotEmpty) {
-          ids.add(plat.isNotEmpty ? '$plat:$pid' : pid);
+        final map = item.cast<String, dynamic>();
+        final pl = PlaylistSummary.fromJson(map);
+        if (pl.platformId.isNotEmpty && pl.playlistId.isNotEmpty) {
+          playlists.add(pl);
         }
-        if (title.isNotEmpty) titles.add(title);
       }
     }
-    if (tracks.isEmpty && ids.isEmpty) return null;
-    return (
+    if (tracks.isEmpty && playlists.isEmpty) return null;
+    final targetId = manifest['target_id']?.toString().trim();
+    final name = manifest['name']?.toString().trim();
+    return FolderManifestPreview(
+      targetId: (targetId != null && targetId.isNotEmpty) ? targetId : null,
+      name: (name != null && name.isNotEmpty) ? name : null,
+      format: DeviceTranscodeFormat.fromId(manifest['format']?.toString()),
+      playlists: playlists,
       trackCount: tracks.length,
-      playlistIds: ids,
-      playlistTitles: titles,
     );
   }
 
@@ -170,7 +192,35 @@ class DeviceSyncService {
         ? await PlatformStorageService.safListFiles(target.targetPath)
         : const <String, int>{};
 
+    final localFiles = <String, int>{};
+    if (!isSaf) {
+      final targetDir = Directory(target.targetPath);
+      if (await targetDir.exists()) {
+        await for (final entity in targetDir.list()) {
+          if (entity is File) {
+            final base = p.basename(entity.path);
+            if (base.startsWith('.') ||
+                base.endsWith('.tmp') ||
+                base.endsWith('.part')) {
+              continue;
+            }
+            try {
+              localFiles[base] = await entity.length();
+            } catch (_) {}
+          }
+        }
+      }
+    }
+
+    final dirFiles = isSaf ? safFiles : localFiles;
+    final claimedFilenames = <String>{
+      for (final v in tracksState.values)
+        if (v is Map && v['filename'] != null && dirFiles.containsKey(v['filename'].toString()))
+          v['filename'].toString(),
+    };
+
     final needTransfer = <Track>[];
+    final renamedTracks = <String, String>{};
     var alreadySynced = 0;
 
     for (final track in uniqueByKey.values) {
@@ -179,9 +229,9 @@ class DeviceSyncService {
       if (expectedName != null &&
           expectedName.isNotEmpty &&
           record?['format'] == target.format.id) {
+        final expectedSize = (record?['size'] as num?)?.toInt();
         if (isSaf) {
           final actualSize = safFiles[expectedName];
-          final expectedSize = (record?['size'] as num?)?.toInt();
           final sizeOk = actualSize != null &&
               (expectedSize != null && expectedSize > 0
                   ? actualSize == expectedSize
@@ -193,6 +243,26 @@ class DeviceSyncService {
         } else {
           final destFile = File(p.join(target.targetPath, expectedName));
           if (await AudioIntegrity.isValidAudioFile(destFile)) {
+            alreadySynced++;
+            continue;
+          }
+        }
+
+        // Check if the user accidentally renamed this file in the target folder
+        if (expectedSize != null && expectedSize > AudioIntegrity.minValidBytes) {
+          final expectedExt = p.extension(expectedName).toLowerCase();
+          String? renamedMatch;
+          for (final entry in dirFiles.entries) {
+            if (claimedFilenames.contains(entry.key)) continue;
+            if (entry.value == expectedSize &&
+                p.extension(entry.key).toLowerCase() == expectedExt) {
+              renamedMatch = entry.key;
+              break;
+            }
+          }
+          if (renamedMatch != null) {
+            claimedFilenames.add(renamedMatch);
+            renamedTracks[track.uniqueKey] = renamedMatch;
             alreadySynced++;
             continue;
           }
@@ -218,6 +288,7 @@ class DeviceSyncService {
       needTransferTracks: needTransfer,
       alreadySyncedCount: alreadySynced,
       orphanedTracks: orphaned,
+      renamedTracks: renamedTracks,
     );
   }
 
@@ -364,8 +435,19 @@ class DeviceSyncService {
     final manifest = await _readFolderManifest(target.targetPath);
     final tracksState = _extractTracksState(manifest);
 
-    // 1. Delete orphaned files if enabled
+    // 0. Re-link any files the user accidentally renamed
     var manifestDirty = false;
+    if (plan.renamedTracks.isNotEmpty) {
+      for (final entry in plan.renamedTracks.entries) {
+        final existingRec = tracksState[entry.key];
+        if (existingRec is Map<String, dynamic>) {
+          existingRec['filename'] = entry.value;
+          manifestDirty = true;
+        }
+      }
+    }
+
+    // 1. Delete orphaned files if enabled
     if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
       for (final orphan in plan.orphanedTracks) {
         if (isSaf) {
@@ -390,6 +472,13 @@ class DeviceSyncService {
         );
         manifestDirty = false;
       }
+    } else if (manifestDirty) {
+      await _writeFolderManifest(
+        target: target,
+        tracksState: tracksState,
+        isSaf: isSaf,
+      );
+      manifestDirty = false;
     }
 
     final totalOps = plan.needTransferTracks.length;
@@ -695,6 +784,8 @@ class DeviceSyncService {
   }) async {
     final newManifest = <String, dynamic>{
       'version': 2,
+      'target_id': target.id,
+      'name': target.name,
       'updated_at': DateTime.now().toIso8601String(),
       'format': target.format.id,
       'playlists': target.boundPlaylists

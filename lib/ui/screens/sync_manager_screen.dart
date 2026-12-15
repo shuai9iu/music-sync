@@ -130,12 +130,41 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     var format = existing?.format ?? DeviceTranscodeFormat.mp3_192;
     var deleteOrphaned = existing?.deleteOrphanedOnDevice ?? false;
     final bound = List<PlaylistSummary>.from(existing?.boundPlaylists ?? const []);
+    String? importedHint;
 
     final saved = await _showAnimatedDialog<SyncTarget>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
+            Future<void> tryAutoImportFromFolder(
+              String folderPath, {
+              String? fallbackDisplayName,
+            }) async {
+              final preview = await widget.appState.syncService
+                  .inspectFolderManifest(folderPath);
+              if (!ctx.mounted) return;
+              if (preview != null && preview.playlists.isNotEmpty) {
+                if (existing == null || bound.isEmpty) {
+                  setModalState(() {
+                    format = preview.format;
+                    bound
+                      ..clear()
+                      ..addAll(preview.playlists);
+                    if (preview.name != null &&
+                        (nameCtrl.text.trim().isEmpty ||
+                            nameCtrl.text.trim() == fallbackDisplayName)) {
+                      nameCtrl.text = preview.name!;
+                    }
+                    importedHint =
+                        '已自动导入目录内的 .music-sync.json（${preview.playlists.length} 个歌单，${preview.trackCount} 首已记录）';
+                  });
+                }
+              } else {
+                setModalState(() => importedHint = null);
+              }
+            }
+
             final size = MediaQuery.sizeOf(ctx);
             final isWide = size.width >= 760;
             final dialogW =
@@ -182,13 +211,23 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 dialogTitle: '选择目标音乐文件夹',
                               );
                               if (picked != null) {
+                                final parts = picked
+                                    .split(RegExp(r'[/\\]'))
+                                    .where((e) => e.isNotEmpty)
+                                    .toList();
+                                final folderName =
+                                    parts.isNotEmpty ? parts.last : null;
                                 setModalState(() {
                                   pathCtrl.text = picked;
-                                  if (nameCtrl.text.trim().isEmpty) {
-                                    final parts = picked.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).toList();
-                                    if (parts.isNotEmpty) nameCtrl.text = parts.last;
+                                  if (nameCtrl.text.trim().isEmpty &&
+                                      folderName != null) {
+                                    nameCtrl.text = folderName;
                                   }
                                 });
+                                await tryAutoImportFromFolder(
+                                  picked,
+                                  fallbackDisplayName: folderName,
+                                );
                               }
                             },
                             icon: const Icon(Icons.folder_open_rounded),
@@ -211,6 +250,10 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                       nameCtrl.text = display;
                                     }
                                   });
+                                  await tryAutoImportFromFolder(
+                                    uri,
+                                    fallbackDisplayName: display,
+                                  );
                                 }
                               },
                               icon: const Icon(Icons.sd_card_rounded),
@@ -219,6 +262,43 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                           ],
                         ],
                       ),
+                      if (importedHint != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Theme.of(ctx)
+                                .colorScheme
+                                .primaryContainer
+                                .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.download_done_rounded,
+                                size: 16,
+                                color: Theme.of(ctx).colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  importedHint!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(ctx)
+                                        .colorScheme
+                                        .onPrimaryContainer,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       const SizedBox(height: 4),
                       Text(
@@ -1160,6 +1240,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
               Text('歌单去重曲目：${plan.uniqueTracks.length} 首'),
               Text('需下载并同步：${plan.needTransferCount} 首'),
               Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),
+              if (plan.renamedTracks.isNotEmpty)
+                Text('识别到本地改名曲目：${plan.renamedTracks.length} 首（自动关联跳过）'),
               if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty)
                 Text('歌单已移出待删除：${plan.orphanedTracks.length} 首'),
               Text(
