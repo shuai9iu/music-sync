@@ -28,12 +28,22 @@ class AppTheme {
         foregroundColor: scheme.onSurface,
       ),
       cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        elevation: brightness == Brightness.light ? 1.5 : 1.0,
+        shadowColor: scheme.shadow.withValues(
+          alpha: brightness == Brightness.light ? 0.14 : 0.35,
         ),
-        color: scheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(
+              alpha: brightness == Brightness.light ? 0.8 : 0.55,
+            ),
+          ),
+        ),
+        color: brightness == Brightness.light
+            ? scheme.surfaceContainerLowest
+            : scheme.surfaceContainerHigh,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,

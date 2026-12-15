@@ -2003,11 +2003,16 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                       final contentW =
                           (constraints.maxWidth - pad * 2).clamp(240.0, 2000.0);
                       final cardW = isWide ? (contentW - gap) / 2 : contentW;
-                      return SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(pad, 12, pad, 88),
-                        child: Wrap(
-                          spacing: gap,
-                          runSpacing: gap,
+                      return Align(
+                        alignment: Alignment.topLeft,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(pad, 12, pad, 88),
+                          child: SizedBox(
+                            width: contentW,
+                            child: Wrap(
+                              alignment: WrapAlignment.start,
+                              spacing: gap,
+                              runSpacing: gap,
                           children: [
                             for (final target in targets)
                               SizedBox(
@@ -2125,6 +2130,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                 ),
                               ),
                           ],
+                        ),
+                      ),
                         ),
                       );
                     },
