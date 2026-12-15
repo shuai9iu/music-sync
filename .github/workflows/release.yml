@@ -136,6 +136,9 @@ jobs:
           if (-not (Test-Path "windows")) {
             flutter create --platforms=windows .
           }
+          if (Test-Path "assets/icons/app_icon.ico") {
+            Copy-Item -Force "assets/icons/app_icon.ico" "windows/runner/resources/app_icon.ico"
+          }
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Package Windows bundle
