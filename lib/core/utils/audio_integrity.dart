@@ -61,42 +61,18 @@ class AudioIntegrity {
       }
 
       final ext = p.extension(file.path).toLowerCase();
+      if (_matchesAnyAudioMagic(header)) {
+        return true;
+      }
       switch (ext) {
         case '.flac':
-          return header[0] == 0x66 &&
-              header[1] == 0x4C &&
-              header[2] == 0x61 &&
-              header[3] == 0x43; // fLaC
         case '.ogg':
         case '.opus':
-          return header[0] == 0x4F &&
-              header[1] == 0x67 &&
-              header[2] == 0x67 &&
-              header[3] == 0x53; // OggS
         case '.wav':
-          return header[0] == 0x52 &&
-              header[1] == 0x49 &&
-              header[2] == 0x46 &&
-              header[3] == 0x46 &&
-              header[8] == 0x57 &&
-              header[9] == 0x41 &&
-              header[10] == 0x56 &&
-              header[11] == 0x45; // RIFF....WAVE
         case '.m4a':
         case '.mp4':
-          return header[4] == 0x66 &&
-              header[5] == 0x74 &&
-              header[6] == 0x79 &&
-              header[7] == 0x70; // ftyp
         case '.mp3':
-          if (header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33) {
-            return true; // ID3
-          }
-          for (var i = 0; i + 1 < header.length; i++) {
-            if (header[i] == 0xFF && (header[i + 1] & 0xE0) == 0xE0) {
-              return true; // MPEG frame sync
-            }
-          }
+        case '.aac':
           return false;
         default:
           return true;
@@ -104,5 +80,52 @@ class AudioIntegrity {
     } catch (_) {
       return false;
     }
+  }
+
+  static bool _matchesAnyAudioMagic(List<int> header) {
+    if (header.length < 12) return false;
+    // fLaC
+    if (header[0] == 0x66 &&
+        header[1] == 0x4C &&
+        header[2] == 0x61 &&
+        header[3] == 0x43) {
+      return true;
+    }
+    // ID3 (MP3, or ID3-tagged FLAC/AAC)
+    if (header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33) {
+      return true;
+    }
+    // OggS
+    if (header[0] == 0x4F &&
+        header[1] == 0x67 &&
+        header[2] == 0x67 &&
+        header[3] == 0x53) {
+      return true;
+    }
+    // RIFF....WAVE
+    if (header[0] == 0x52 &&
+        header[1] == 0x49 &&
+        header[2] == 0x46 &&
+        header[3] == 0x46 &&
+        header[8] == 0x57 &&
+        header[9] == 0x41 &&
+        header[10] == 0x56 &&
+        header[11] == 0x45) {
+      return true;
+    }
+    // MP4 / M4A ftyp
+    if (header[4] == 0x66 &&
+        header[5] == 0x74 &&
+        header[6] == 0x79 &&
+        header[7] == 0x70) {
+      return true;
+    }
+    // MPEG / ADTS AAC frame sync (within first 4096 bytes)
+    for (var i = 0; i + 1 < header.length; i++) {
+      if (header[i] == 0xFF && (header[i + 1] & 0xE0) == 0xE0) {
+        return true;
+      }
+    }
+    return false;
   }
 }

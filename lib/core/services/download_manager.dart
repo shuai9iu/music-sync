@@ -218,13 +218,16 @@ class DownloadManager extends ChangeNotifier {
         throw StateError('下载文件损坏或格式无效，已自动清理');
       }
 
-      final lyrics = await adapter.fetchLyrics(task.track).catchError((_) => null);
+      final lyrics = await adapter
+          .fetchLyrics(task.track)
+          .timeout(const Duration(seconds: 5), onTimeout: () => null)
+          .catchError((_) => null);
       await MetadataTagger.embedMetadata(
         filePath: finalPath,
         track: task.track,
         lyrics: lyrics,
         dio: _dio,
-      );
+      ).timeout(const Duration(seconds: 8), onTimeout: () {});
 
       task.outputPath = finalPath;
       task.status = DownloadStatus.completed;
