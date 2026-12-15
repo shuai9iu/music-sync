@@ -132,13 +132,273 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
-  Future<void> _openTargetEditor([SyncTarget? existing]) async {
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final pathCtrl = TextEditingController(text: existing?.targetPath ?? '');
-    var format = existing?.format ?? DeviceTranscodeFormat.mp3_192;
+  Future<void> _showSyncFileNoticeDialog(BuildContext ctx) async {
+    await _showAnimatedDialog<void>(
+      context: ctx,
+      builder: (dCtx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.help_outline_rounded),
+            SizedBox(width: 10),
+            Expanded(child: Text('关于同步文件与配置')),
+          ],
+        ),
+        content: const SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '1. 请勿删除 .music-sync.json',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              SizedBox(height: 4),
+              Text(
+                '软件会在同步文件夹里自动生成隐藏文件 .music-sync.json，用来记录歌单和已写入的歌曲。如果手动删掉它，软件会失去增量记录，下次同步可能重新下载。',
+              ),
+              SizedBox(height: 12),
+              Text(
+                '2. 导入与覆盖的区别',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              SizedBox(height: 4),
+              Text(
+                '• 导入配置 / 用目录配置覆盖本地：以文件夹里的 .music-sync.json 为准，把里面的歌单和格式读进本软件。\n'
+                '• 用本地规则覆盖那里：保留本软件里当前的歌单与格式，下次同步时会按本地规则更新目录文件。',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('明白了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _startAddTargetFlow() async {
+    String? picked;
+    String? fallbackName;
+
+    if (!kIsWeb && Platform.isAndroid) {
+      final mode = await _showAnimatedDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('选择目标文件夹位置'),
+          content: const Text('请先选择要同步到的存储位置，软件会自动识别目录内是否已有同步配置。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(ctx).pop('local'),
+              icon: const Icon(Icons.folder_open_rounded, size: 18),
+              label: const Text('手机目录'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(ctx).pop('saf'),
+              icon: const Icon(Icons.sd_card_rounded, size: 18),
+              label: const Text('外接 U 盘 / 内存卡'),
+            ),
+          ],
+        ),
+      );
+      if (mode == null || !mounted) return;
+      if (mode == 'saf') {
+        picked = await PlatformStorageService.pickSafDirectory();
+        if (picked != null && picked.isNotEmpty) {
+          fallbackName = await PlatformStorageService.safDisplayName(picked);
+        }
+      } else {
+        picked = await FilePicker.getDirectoryPath(dialogTitle: '选择目标音乐文件夹');
+      }
+    } else {
+      picked = await FilePicker.getDirectoryPath(dialogTitle: '选择随身听 / 目标文件夹');
+    }
+
+    if (picked == null || picked.trim().isEmpty || !mounted) return;
+    picked = picked.trim();
+    if (fallbackName == null || fallbackName.isEmpty) {
+      final parts = picked
+          .split(RegExp(r'[/\\]'))
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (parts.isNotEmpty) fallbackName = parts.last;
+    }
+
+    final norm = PlatformStorageService.isSafUri(picked)
+        ? picked
+        : p.normalize(picked);
+    final existingLocal = widget.appState.targets.cast<SyncTarget?>().firstWhere(
+      (t) {
+        if (t == null) return false;
+        final otherNorm = PlatformStorageService.isSafUri(t.targetPath)
+            ? t.targetPath.trim()
+            : p.normalize(t.targetPath.trim());
+        return otherNorm == norm;
+      },
+      orElse: () => null,
+    );
+
+    final preview =
+        await widget.appState.syncService.inspectFolderManifest(picked);
+    if (!mounted) return;
+
+    // Case 1: Path already belongs to a local rule
+    if (existingLocal != null) {
+      final hasFolderCfg = preview != null && preview.playlists.isNotEmpty;
+      final choice = await _showAnimatedDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.folder_special_rounded),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('该目录已有本机规则')),
+              IconButton(
+                tooltip: '查看说明',
+                onPressed: () => _showSyncFileNoticeDialog(ctx),
+                icon: const Icon(Icons.help_outline_rounded, size: 20),
+              ),
+            ],
+          ),
+          content: Text(
+            '• 本机规则「${existingLocal.name}」：${existingLocal.format.label}，'
+            '歌单 ${existingLocal.boundPlaylists.isEmpty ? '未绑定' : existingLocal.boundPlaylists.map((e) => e.title).join('、')}'
+            '${hasFolderCfg ? '\n• 目录内 .music-sync.json：${preview.format.label}，歌单 ${preview.playlistTitles.join('、')}（${preview.trackCount} 首）' : ''}'
+            '\n\n请选择要进行的操作：',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            if (hasFolderCfg)
+              FilledButton.tonal(
+                onPressed: () => Navigator.of(ctx).pop('use_folder'),
+                child: const Text('用目录配置覆盖本地'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('edit_local'),
+              child: const Text('编辑本地规则'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return;
+      if (choice == 'use_folder' && preview != null) {
+        final updated = existingLocal.copyWith(
+          name: preview.name ?? existingLocal.name,
+          format: preview.format,
+          boundPlaylists: preview.playlists,
+        );
+        await widget.appState.addOrUpdateTarget(updated);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已用目录配置更新「${updated.name}」')),
+          );
+        }
+      } else if (choice == 'edit_local') {
+        await _openTargetEditor(existingLocal);
+      }
+      return;
+    }
+
+    // Case 2: New folder on this machine, but already contains .music-sync.json
+    if (preview != null && preview.playlists.isNotEmpty) {
+      final choice = await _showAnimatedDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded,
+                  color: Theme.of(ctx).colorScheme.primary),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('发现已有同步配置')),
+              IconButton(
+                tooltip: '查看说明',
+                onPressed: () => _showSyncFileNoticeDialog(ctx),
+                icon: const Icon(Icons.help_outline_rounded, size: 20),
+              ),
+            ],
+          ),
+          content: Text(
+            '该文件夹内已存在 .music-sync.json：\n'
+            '• 名称：${preview.name ?? fallbackName ?? '未命名'}\n'
+            '• 格式：${preview.format.label}\n'
+            '• 歌单：${preview.playlistTitles.join('、')}\n'
+            '• 已记录曲目：${preview.trackCount} 首\n\n'
+            '提示：请勿删除文件夹内的 .music-sync.json，否则会丢失已同步记录。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('new_blank'),
+              child: const Text('忽略，新建空白配置'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('import'),
+              child: const Text('导入该配置'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return;
+      if (choice == 'import') {
+        await _openTargetEditor(
+          null,
+          initialPath: picked,
+          initialName: preview.name ?? fallbackName,
+          initialFormat: preview.format,
+          initialPlaylists: preview.playlists,
+          initialHint:
+              '已从目录内 .music-sync.json 导入 ${preview.playlists.length} 个歌单（${preview.trackCount} 首已记录）',
+        );
+      } else if (choice == 'new_blank') {
+        await _openTargetEditor(
+          null,
+          initialPath: picked,
+          initialName: fallbackName,
+        );
+      }
+      return;
+    }
+
+    // Case 3: Empty / brand-new folder
+    await _openTargetEditor(
+      null,
+      initialPath: picked,
+      initialName: fallbackName,
+    );
+  }
+
+  Future<void> _openTargetEditor(
+    SyncTarget? existing, {
+    String? initialPath,
+    String? initialName,
+    DeviceTranscodeFormat? initialFormat,
+    List<PlaylistSummary>? initialPlaylists,
+    String? initialHint,
+  }) async {
+    final nameCtrl =
+        TextEditingController(text: existing?.name ?? initialName ?? '');
+    final pathCtrl =
+        TextEditingController(text: existing?.targetPath ?? initialPath ?? '');
+    var format =
+        existing?.format ?? initialFormat ?? DeviceTranscodeFormat.mp3_192;
     var deleteOrphaned = existing?.deleteOrphanedOnDevice ?? false;
-    final bound = List<PlaylistSummary>.from(existing?.boundPlaylists ?? const []);
-    String? importedHint;
+    final bound = List<PlaylistSummary>.from(
+      existing?.boundPlaylists ?? initialPlaylists ?? const [],
+    );
+    String? importedHint = initialHint;
 
     final saved = await _showAnimatedDialog<SyncTarget>(
       context: context,
@@ -180,7 +440,22 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             return AlertDialog(
               insetPadding:
                   const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              title: Text(existing == null ? '添加同步文件夹' : '编辑同步文件夹'),
+              title: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      existing == null
+                          ? (initialHint != null ? '导入已有同步配置' : '新建同步配置')
+                          : '编辑同步文件夹',
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关于同步文件与配置',
+                    onPressed: () => _showSyncFileNoticeDialog(ctx),
+                    icon: const Icon(Icons.help_outline_rounded, size: 20),
+                  ),
+                ],
+              ),
               content: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: dialogW,
@@ -419,6 +694,27 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                   ))
                               .toList(),
                         ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            size: 14,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '请勿删除文件夹内的 .music-sync.json，它是增量同步与防重下的凭证',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color:
+                                    Theme.of(ctx).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -1046,7 +1342,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                 const SizedBox(height: 4),
                 const Text('2. 选格式与歌单：绑定云端歌单；如果老式随身听不支持 FLAC，可选 MP3 320k / 192k 自动转码后拷入。'),
                 const SizedBox(height: 4),
-                const Text('3. 一键同步：软件会在目标文件夹里维护一份清单，只补齐新增歌曲；若开启「自动删除歌单里已移除的歌」，还会顺便清理移出的歌（不会动你手动放的文件）。'),
+                const Text('3. 一键同步：软件会在目标文件夹里维护一份 .music-sync.json 清单，只补齐新增歌曲；请勿手动删除该文件，否则下次会重新全量校验下载。'),
                 const SizedBox(height: 14),
                 Text(
                   '关于电脑空间',
@@ -1690,7 +1986,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             ),
                             const SizedBox(height: 18),
                             FilledButton.icon(
-                              onPressed: () => _openTargetEditor(),
+                              onPressed: _startAddTargetFlow,
                               icon: const Icon(Icons.add_rounded),
                               label: const Text('添加同步文件夹'),
                             ),
@@ -1838,7 +2134,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       ),
       floatingActionButton: targets.isNotEmpty
           ? FloatingActionButton.extended(
-              onPressed: () => _openTargetEditor(),
+              onPressed: _startAddTargetFlow,
               icon: const Icon(Icons.add_rounded),
               label: const Text('添加文件夹'),
             )
