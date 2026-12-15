@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
+import '../models/download_task.dart';
 import '../models/playlist.dart';
 import '../models/sync_target.dart';
 import '../models/track.dart';
@@ -492,142 +493,203 @@ class DeviceSyncService {
     if (totalOps > 0) {
       final ffmpegReady = await hasFfmpeg();
       const chunkSize = 6;
+      const maxBufferedWrites = 10;
 
-      for (var offset = 0; offset < totalOps; offset += chunkSize) {
-        if (cancelToken?.isCancelled == true) {
-          wasCancelled = true;
-          break;
+      Directory? tempStageDir;
+      try {
+        final String downloadDir;
+        if (keepLocalCache) {
+          await mastersDir(repoRoot).create(recursive: true);
+          downloadDir = mastersDir(repoRoot).path;
+        } else {
+          tempStageDir =
+              await Directory.systemTemp.createTemp('music_sync_stage_');
+          downloadDir = tempStageDir.path;
         }
-        final chunk = plan.needTransferTracks.sublist(
-          offset,
-          (offset + chunkSize).clamp(0, totalOps),
-        );
 
-        Directory? tempStageDir;
-        try {
-          final String downloadDir;
-          if (keepLocalCache) {
-            await mastersDir(repoRoot).create(recursive: true);
-            downloadDir = mastersDir(repoRoot).path;
-          } else {
-            tempStageDir =
-                await Directory.systemTemp.createTemp('music_sync_stage_');
-            downloadDir = tempStageDir.path;
-          }
+        final writeQueue = <({
+          Track track,
+          File? sourceFile,
+          String? quality,
+          String? error,
+        })>[];
+        var producerDone = false;
+        var activeDownloads = <DownloadTask>[];
+        var currentDownloadSpeed = 0.0;
 
-          // Determine which tracks in this chunk need downloading
-          final toDownload = <Track>[];
-          final existingMasters = <String, File>{};
-          for (final track in chunk) {
-            if (keepLocalCache) {
-              final m = await findMasterFile(repoRoot, track);
-              if (m != null) {
-                existingMasters[track.uniqueKey] = m;
-                continue;
+        Future<void> producerLoop() async {
+          try {
+            for (var offset = 0; offset < totalOps; offset += chunkSize) {
+              while (writeQueue.length >= maxBufferedWrites &&
+                  !wasCancelled &&
+                  cancelToken?.isCancelled != true) {
+                await Future<void>.delayed(const Duration(milliseconds: 100));
               }
-            }
-            toDownload.add(track);
-          }
-
-          final downloadedPaths = <String, File>{...existingMasters};
-          final taskErrors = <String, String>{};
-          final taskQualities = <String, String>{};
-          if (toDownload.isNotEmpty) {
-            onProgress?.call(SyncProgress(
-              stage: '正在下载并同步到「${target.name}」',
-              completed: completed,
-              total: totalOps,
-              currentItem: toDownload.first.title,
-              copiedCount: copied,
-              skippedCount: skipped,
-              failedCount: failed,
-              failedTracks: List.unmodifiable(failedTracks),
-            ));
-
-            final tasks = _downloadManager.enqueueBatch(
-              tracks: toDownload,
-              targetDirectory: downloadDir,
-              quality: masterQuality,
-              filenameTemplate: keepLocalCache
-                  ? '{artist} - {title} [{platform}_{id}]'
-                  : '{platform}_{id}',
-            );
-
-            while (tasks.any((t) => t.isActive)) {
-              if (cancelToken?.isCancelled == true) {
-                for (final t in tasks) {
-                  if (t.isActive) {
-                    _downloadManager.pauseOrCancel(t.id);
-                  }
-                }
+              if (wasCancelled || cancelToken?.isCancelled == true) {
                 wasCancelled = true;
                 break;
               }
-              final activeTasks = tasks.where((t) => t.isActive).toList();
-              final activeTask =
-                  activeTasks.isNotEmpty ? activeTasks.first : tasks.last;
-              final totalSpeed = activeTasks.fold<double>(
-                0,
-                (sum, t) => sum + t.speedBytesPerSec,
+
+              final chunk = plan.needTransferTracks.sublist(
+                offset,
+                (offset + chunkSize).clamp(0, totalOps),
               );
+
+              final toDownload = <Track>[];
+              for (final track in chunk) {
+                if (keepLocalCache) {
+                  final m = await findMasterFile(repoRoot, track);
+                  if (m != null) {
+                    writeQueue.add((
+                      track: track,
+                      sourceFile: m,
+                      quality: null,
+                      error: null,
+                    ));
+                    continue;
+                  }
+                }
+                toDownload.add(track);
+              }
+
+              if (toDownload.isEmpty) continue;
+
               onProgress?.call(SyncProgress(
-                stage: '正在下载并同步到「${target.name}」',
+                stage: '正在下载并写入「${target.name}」',
                 completed: completed,
                 total: totalOps,
-                currentItem: activeTask.track.title,
+                currentItem: toDownload.first.title,
                 copiedCount: copied,
                 skippedCount: skipped,
                 failedCount: failed,
-                bytesPerSecond: totalSpeed,
-                itemProgress: activeTask.progress,
+                bytesPerSecond: currentDownloadSpeed,
                 failedTracks: List.unmodifiable(failedTracks),
               ));
-              await Future<void>.delayed(const Duration(milliseconds: 250));
-            }
 
-            if (wasCancelled) break;
+              final tasks = _downloadManager.enqueueBatch(
+                tracks: toDownload,
+                targetDirectory: downloadDir,
+                quality: masterQuality,
+                filenameTemplate: keepLocalCache
+                    ? '{artist} - {title} [{platform}_{id}]'
+                    : '{platform}_{id}',
+              );
+              final pending = List<DownloadTask>.from(tasks);
+              activeDownloads = pending;
 
-            for (final t in tasks) {
-              if (t.outputPath != null && await File(t.outputPath!).exists()) {
-                downloadedPaths[t.track.uniqueKey] = File(t.outputPath!);
-                if (t.actualQuality != null) {
-                  taskQualities[t.track.uniqueKey] = t.actualQuality!.id;
+              while (pending.isNotEmpty) {
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  for (final t in pending) {
+                    if (t.isActive) {
+                      _downloadManager.pauseOrCancel(t.id);
+                    }
+                  }
+                  wasCancelled = true;
+                  break;
                 }
-              } else if (t.errorMessage != null && t.errorMessage!.isNotEmpty) {
-                taskErrors[t.track.uniqueKey] = t.errorMessage!;
-              }
-            }
-          }
 
-          // Transcode (if needed) & copy into target folder with clean filename
-          var chunkCopied = 0;
-          for (final track in chunk) {
-            if (cancelToken?.isCancelled == true) {
+                final stillActive = <DownloadTask>[];
+                for (final t in pending) {
+                  if (t.isActive) {
+                    stillActive.add(t);
+                    continue;
+                  }
+                  if (t.outputPath != null &&
+                      await File(t.outputPath!).exists()) {
+                    writeQueue.add((
+                      track: t.track,
+                      sourceFile: File(t.outputPath!),
+                      quality: t.actualQuality?.id,
+                      error: null,
+                    ));
+                  } else {
+                    writeQueue.add((
+                      track: t.track,
+                      sourceFile: null,
+                      quality: null,
+                      error: (t.errorMessage != null &&
+                              t.errorMessage!.isNotEmpty)
+                          ? t.errorMessage!
+                          : '下载失败',
+                    ));
+                  }
+                }
+                pending
+                  ..clear()
+                  ..addAll(stillActive);
+
+                if (pending.isEmpty) break;
+
+                final activeTask = pending.first;
+                currentDownloadSpeed = pending.fold<double>(
+                  0,
+                  (sum, t) => sum + t.speedBytesPerSec,
+                );
+                onProgress?.call(SyncProgress(
+                  stage: '正在下载并写入「${target.name}」',
+                  completed: completed,
+                  total: totalOps,
+                  currentItem: activeTask.track.title,
+                  copiedCount: copied,
+                  skippedCount: skipped,
+                  failedCount: failed,
+                  bytesPerSecond: currentDownloadSpeed,
+                  itemProgress: activeTask.progress,
+                  failedTracks: List.unmodifiable(failedTracks),
+                ));
+                await Future<void>.delayed(const Duration(milliseconds: 200));
+              }
+
+              activeDownloads = <DownloadTask>[];
+              currentDownloadSpeed = 0.0;
+              if (wasCancelled) break;
+            }
+          } finally {
+            producerDone = true;
+          }
+        }
+
+        Future<void> writerWorker() async {
+          var unsavedWrites = 0;
+          while (!producerDone || writeQueue.isNotEmpty) {
+            if (cancelToken?.isCancelled == true || wasCancelled) {
               wasCancelled = true;
               break;
             }
+            if (writeQueue.isEmpty) {
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              continue;
+            }
+
+            final item = writeQueue.removeAt(0);
+            final track = item.track;
             completed++;
+            final downloadingNow = activeDownloads.any((t) => t.isActive);
             onProgress?.call(SyncProgress(
-              stage: '正在写入「${target.name}」',
+              stage: downloadingNow
+                  ? '正在下载并写入「${target.name}」'
+                  : '正在写入「${target.name}」',
               completed: completed,
               total: totalOps,
               currentItem: track.title,
               copiedCount: copied,
               skippedCount: skipped,
               failedCount: failed,
+              bytesPerSecond: currentDownloadSpeed,
               failedTracks: List.unmodifiable(failedTracks),
             ));
 
-            final sourceFile = downloadedPaths[track.uniqueKey];
+            final sourceFile = item.sourceFile;
             if (sourceFile == null) {
               failed++;
               failedTracks.add((
                 track: track,
-                reason: taskErrors[track.uniqueKey] ?? '下载失败',
+                reason: item.error ?? '下载失败',
               ));
               continue;
             }
 
+            File? artifact;
             try {
               final copyStart = DateTime.now();
               final transcodeOutDir = keepLocalCache
@@ -635,15 +697,9 @@ class DeviceSyncService {
                       convertedDir(repoRoot).path,
                       target.format.id,
                     ))
-                  : Directory(p.join(
-                      (tempStageDir ??
-                              await Directory.systemTemp
-                                  .createTemp('music_sync_tc_'))
-                          .path,
-                      'out',
-                    ));
+                  : Directory(p.join(tempStageDir!.path, 'out'));
 
-              final artifact = await _transcodeIfNeeded(
+              artifact = await _transcodeIfNeeded(
                 sourceFile: sourceFile,
                 track: track,
                 format: target.format,
@@ -709,47 +765,74 @@ class DeviceSyncService {
                 'title': track.title,
                 'artist': track.artistDisplay,
                 'format': target.format.id,
-                'actual_quality':
-                    taskQualities[track.uniqueKey] ?? masterQuality.id,
+                'actual_quality': item.quality ?? masterQuality.id,
                 'size': artifactLen,
                 'synced_at': DateTime.now().toIso8601String(),
               };
               copied++;
-              chunkCopied++;
+              unsavedWrites++;
               onProgress?.call(SyncProgress(
-                stage: '正在写入「${target.name}」',
+                stage: downloadingNow
+                    ? '正在下载并写入「${target.name}」'
+                    : '正在写入「${target.name}」',
                 completed: completed,
                 total: totalOps,
                 currentItem: track.title,
                 copiedCount: copied,
                 skippedCount: skipped,
                 failedCount: failed,
-                bytesPerSecond: writeSpeed,
+                bytesPerSecond: writeSpeed + currentDownloadSpeed,
                 itemProgress: 1.0,
                 failedTracks: List.unmodifiable(failedTracks),
               ));
+
+              if (unsavedWrites >= 6) {
+                await _writeFolderManifest(
+                  target: target,
+                  tracksState: tracksState,
+                  isSaf: isSaf,
+                );
+                unsavedWrites = 0;
+              }
             } catch (e) {
               failed++;
               failedTracks.add((
                 track: track,
                 reason: e.toString(),
               ));
+            } finally {
+              if (!keepLocalCache) {
+                try {
+                  if (artifact != null &&
+                      artifact.path != sourceFile.path &&
+                      await artifact.exists()) {
+                    await artifact.delete();
+                  }
+                } catch (_) {}
+                try {
+                  if (await sourceFile.exists()) {
+                    await sourceFile.delete();
+                  }
+                } catch (_) {}
+              }
             }
           }
 
-          if (chunkCopied > 0) {
+          if (unsavedWrites > 0) {
             await _writeFolderManifest(
               target: target,
               tracksState: tracksState,
               isSaf: isSaf,
             );
           }
-        } finally {
-          if (tempStageDir != null && await tempStageDir.exists()) {
-            try {
-              await tempStageDir.delete(recursive: true);
-            } catch (_) {}
-          }
+        }
+
+        await Future.wait([producerLoop(), writerWorker()]);
+      } finally {
+        if (tempStageDir != null && await tempStageDir.exists()) {
+          try {
+            await tempStageDir.delete(recursive: true);
+          } catch (_) {}
         }
       }
     }
