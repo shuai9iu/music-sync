@@ -1597,6 +1597,18 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (plan.manifestWasCorrupted)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '⚠️ 检测到目录清单 (.music-sync.json) 部分损坏，已智能抢救恢复 ${plan.manifestRecoveredCount} 条记录，本次同步将自动重写完整清单。',
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               Text('歌单去重曲目：${plan.uniqueTracks.length} 首'),
               Text('需下载并同步：${plan.needTransferCount} 首'),
               Text('文件夹内已有（跳过）：${plan.alreadySyncedCount} 首'),

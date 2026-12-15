@@ -7,6 +7,7 @@ import 'package:music_sync/app/app_state.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
+import 'package:music_sync/core/services/device_sync_service.dart';
 import 'package:music_sync/core/services/update_service.dart';
 import 'package:music_sync/core/utils/audio_integrity.dart';
 import 'package:music_sync/main.dart';
@@ -149,5 +150,38 @@ void main() {
     expect(UpdateService.isNewerVersion('1.0.0', '0.9.9'), isTrue);
     expect(UpdateService.isNewerVersion('0.0.1', '0.0.1'), isFalse);
     expect(UpdateService.isNewerVersion('0.0.1', '0.0.2'), isFalse);
+  });
+
+  test('DeviceSyncService.salvageCorruptedManifest recovers intact entries', () {
+    const truncated = '''
+{
+  "version": 2,
+  "target_id": "t_123",
+  "name": "My MP3",
+  "format": "mp3_192",
+  "playlists": [
+    {"platformId": "netease", "playlistId": "999", "title": "Favorites"}
+  ],
+  "tracks": {
+    "netease_111": {
+      "filename": "Artist A - Song A.mp3",
+      "format": "mp3_192",
+      "size": 4567890
+    },
+    "qq_222": {
+      "filename": "Artist B - Song B.mp3",
+      "format": "mp3_192"
+    },
+    "kugou_333": {
+      "filename": "Broken''' '\x00\x00';
+    final salvaged = DeviceSyncService.salvageCorruptedManifest(truncated);
+    expect(salvaged['target_id'], 't_123');
+    expect(salvaged['name'], 'My MP3');
+    expect(salvaged['format'], 'mp3_192');
+    expect((salvaged['playlists'] as List).length, 1);
+    final tracks = salvaged['tracks'] as Map<String, dynamic>;
+    expect(tracks.containsKey('netease_111'), isTrue);
+    expect(tracks.containsKey('qq_222'), isTrue);
+    expect(tracks.containsKey('kugou_333'), isFalse);
   });
 }

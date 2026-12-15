@@ -41,6 +41,8 @@ class SyncPlan {
     required this.alreadySyncedCount,
     required this.orphanedTracks,
     this.renamedTracks = const {},
+    this.manifestWasCorrupted = false,
+    this.manifestRecoveredCount = 0,
   });
 
   final SyncTarget target;
@@ -49,6 +51,8 @@ class SyncPlan {
   final int alreadySyncedCount;
   final List<({String key, String filename})> orphanedTracks;
   final Map<String, String> renamedTracks;
+  final bool manifestWasCorrupted;
+  final int manifestRecoveredCount;
 
   int get needTransferCount => needTransferTracks.length;
 }
@@ -99,26 +103,193 @@ class DeviceSyncService {
     }
   }
 
-  Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async {
+  Future<({Map<String, dynamic> manifest, bool wasCorrupted, int salvagedCount})>
+      _readFolderManifestWithStatus(String folderPath) async {
+    String? raw;
+    String? backupRaw;
     if (PlatformStorageService.isSafUri(folderPath)) {
-      final raw = await PlatformStorageService.safReadText(
+      raw = await PlatformStorageService.safReadText(
         folderPath,
         folderManifestName,
       );
-      if (raw == null || raw.isEmpty) return {};
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map<String, dynamic>) return decoded;
-      } catch (_) {}
-      return {};
+    } else {
+      final file = File(p.join(folderPath, folderManifestName));
+      if (await file.exists()) {
+        try {
+          raw = await file.readAsString();
+        } catch (_) {}
+      }
+      final bakFile = File(p.join(folderPath, '$folderManifestName.bak'));
+      if (await bakFile.exists()) {
+        try {
+          backupRaw = await bakFile.readAsString();
+        } catch (_) {}
+      }
     }
-    final file = File(p.join(folderPath, folderManifestName));
-    if (!await file.exists()) return {};
+
+    if (raw == null || raw.trim().isEmpty) {
+      if (backupRaw != null && backupRaw.trim().isNotEmpty) {
+        final bakParsed = _tryParseCleanManifest(backupRaw);
+        if (bakParsed != null) {
+          final tracks = _extractTracksState(bakParsed);
+          return (
+            manifest: bakParsed,
+            wasCorrupted: true,
+            salvagedCount: tracks.length,
+          );
+        }
+      }
+      return (manifest: <String, dynamic>{}, wasCorrupted: false, salvagedCount: 0);
+    }
+
+    final cleaned = raw.replaceAll('\x00', '').trim();
+    final parsed = _tryParseCleanManifest(cleaned);
+    if (parsed != null) {
+      final rawTracks = parsed['tracks'];
+      var hadBadEntries = false;
+      if (rawTracks is Map) {
+        final cleanTracks = <String, dynamic>{};
+        for (final entry in rawTracks.entries) {
+          final key = entry.key.toString();
+          final val = entry.value;
+          if (val is Map &&
+              val['filename'] != null &&
+              val['filename'].toString().isNotEmpty) {
+            cleanTracks[key] = Map<String, dynamic>.from(val);
+          } else {
+            hadBadEntries = true;
+          }
+        }
+        parsed['tracks'] = cleanTracks;
+      } else if (rawTracks != null) {
+        hadBadEntries = true;
+        parsed['tracks'] = <String, dynamic>{};
+      }
+      return (
+        manifest: parsed,
+        wasCorrupted: hadBadEntries,
+        salvagedCount: hadBadEntries ? _extractTracksState(parsed).length : 0,
+      );
+    }
+
+    // Primary manifest is corrupted JSON: salvage entries & compare with .bak
+    final salvaged = salvageCorruptedManifest(cleaned);
+    final salvagedTracks = _extractTracksState(salvaged);
+    if (backupRaw != null && backupRaw.trim().isNotEmpty) {
+      final bakParsed = _tryParseCleanManifest(backupRaw.replaceAll('\x00', '').trim());
+      if (bakParsed != null) {
+        final bakTracks = _extractTracksState(bakParsed);
+        // Merge salvaged entries on top of backup so newest intact records win
+        final mergedTracks = <String, dynamic>{...bakTracks, ...salvagedTracks};
+        bakParsed['tracks'] = mergedTracks;
+        return (
+          manifest: bakParsed,
+          wasCorrupted: true,
+          salvagedCount: mergedTracks.length,
+        );
+      }
+    }
+    return (
+      manifest: salvaged,
+      wasCorrupted: true,
+      salvagedCount: salvagedTracks.length,
+    );
+  }
+
+  static Map<String, dynamic>? _tryParseCleanManifest(String raw) {
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) return decoded;
     } catch (_) {}
-    return {};
+    return null;
+  }
+
+  /// Attempts to recover intact metadata and track entries from a partially
+  /// corrupted or truncated `.music-sync.json` string.
+  static Map<String, dynamic> salvageCorruptedManifest(String raw) {
+    final cleaned = raw.replaceAll('\x00', '').trim();
+    if (cleaned.isEmpty) return {};
+
+    final result = <String, dynamic>{};
+    for (final field in ['target_id', 'name', 'format']) {
+      final m = RegExp('"$field"\\s*:\\s*"([^"]*)"').firstMatch(cleaned);
+      if (m != null) {
+        result[field] = m.group(1);
+      }
+    }
+
+    // Salvage playlists array or individual playlist objects
+    final playlists = <Map<String, dynamic>>[];
+    final plRegex = RegExp(
+      r'\{\s*"platformId"\s*:\s*"[^"]*"\s*,\s*"playlistId"\s*:\s*"[^"]*"\s*,\s*"title"\s*:\s*"[^"]*"\s*\}',
+    );
+    for (final m in plRegex.allMatches(cleaned)) {
+      try {
+        final decoded = jsonDecode(m.group(0)!);
+        if (decoded is Map<String, dynamic>) {
+          playlists.add(decoded);
+        }
+      } catch (_) {}
+    }
+    if (playlists.isNotEmpty) {
+      result['playlists'] = playlists;
+    }
+
+    // Salvage individual track objects: "<platform>_<id>": { ... }
+    final tracks = <String, dynamic>{};
+    final keyRegex = RegExp(r'"([a-z0-9_]+_[^"\\]+)"\s*:\s*\{');
+    for (final m in keyRegex.allMatches(cleaned)) {
+      final key = m.group(1)!;
+      if (key == 'tracks' || key == 'playlists') continue;
+      final objStart = m.end - 1;
+      var depth = 0;
+      var inString = false;
+      var escaped = false;
+      int? objEnd;
+      for (var i = objStart; i < cleaned.length; i++) {
+        final ch = cleaned.codeUnitAt(i);
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch == 0x5C /* \ */) {
+          escaped = true;
+          continue;
+        }
+        if (ch == 0x22 /* " */) {
+          inString = !inString;
+          continue;
+        }
+        if (inString) continue;
+        if (ch == 0x7B /* { */) {
+          depth++;
+        } else if (ch == 0x7D /* } */) {
+          depth--;
+          if (depth == 0) {
+            objEnd = i + 1;
+            break;
+          }
+        }
+      }
+      if (objEnd == null) continue;
+      try {
+        final decoded = jsonDecode(cleaned.substring(objStart, objEnd));
+        if (decoded is Map<String, dynamic> &&
+            decoded['filename'] != null &&
+            decoded['filename'].toString().isNotEmpty) {
+          tracks[key] = decoded;
+        }
+      } catch (_) {}
+    }
+    if (tracks.isNotEmpty) {
+      result['tracks'] = tracks;
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async {
+    final res = await _readFolderManifestWithStatus(folderPath);
+    return res.manifest;
   }
 
   Future<FolderManifestPreview?> inspectFolderManifest(String folderPath) async {
@@ -187,8 +358,10 @@ class DeviceSyncService {
       }
     }
 
-    final manifest = await _readFolderManifest(target.targetPath);
+    final manifestStatus = await _readFolderManifestWithStatus(target.targetPath);
+    final manifest = manifestStatus.manifest;
     final tracksState = _extractTracksState(manifest);
+    var recoveredCount = manifestStatus.salvagedCount;
     final safFiles = isSaf
         ? await PlatformStorageService.safListFiles(target.targetPath)
         : const <String, int>{};
@@ -268,6 +441,36 @@ class DeviceSyncService {
             continue;
           }
         }
+      } else if (manifestStatus.wasCorrupted) {
+        // Manifest was partially corrupted and lost this track's entry:
+        // try matching an unclaimed audio file in the folder by clean name.
+        final baseCandidate = track.formatFilename('{artist} - {title}', '');
+        final expectedExt = target.format == DeviceTranscodeFormat.flac
+            ? '.flac'
+            : (target.format.bitrate != null ? '.mp3' : null);
+        String? matchedName;
+        for (final entry in dirFiles.entries) {
+          if (claimedFilenames.contains(entry.key)) continue;
+          if (entry.value < AudioIntegrity.minValidBytes) continue;
+          final ext = p.extension(entry.key).toLowerCase();
+          if (expectedExt != null && ext != expectedExt) continue;
+          final stem = p.basenameWithoutExtension(entry.key);
+          if (stem == baseCandidate || stem.startsWith('$baseCandidate (')) {
+            if (!isSaf) {
+              final f = File(p.join(target.targetPath, entry.key));
+              if (!await AudioIntegrity.isValidAudioFile(f)) continue;
+            }
+            matchedName = entry.key;
+            break;
+          }
+        }
+        if (matchedName != null) {
+          claimedFilenames.add(matchedName);
+          renamedTracks[track.uniqueKey] = matchedName;
+          recoveredCount++;
+          alreadySynced++;
+          continue;
+        }
       }
       needTransfer.add(track);
     }
@@ -290,6 +493,8 @@ class DeviceSyncService {
       alreadySyncedCount: alreadySynced,
       orphanedTracks: orphaned,
       renamedTracks: renamedTracks,
+      manifestWasCorrupted: manifestStatus.wasCorrupted,
+      manifestRecoveredCount: recoveredCount,
     );
   }
 
@@ -534,8 +739,10 @@ class DeviceSyncService {
       await targetDir.create(recursive: true);
     }
 
-    final manifest = await _readFolderManifest(target.targetPath);
+    final manifestStatus = await _readFolderManifestWithStatus(target.targetPath);
+    final manifest = manifestStatus.manifest;
     final tracksState = _extractTracksState(manifest);
+    var recoveredCount = manifestStatus.salvagedCount;
 
     // 0. Re-link any files the user accidentally renamed
     var manifestDirty = false;
@@ -1046,6 +1253,11 @@ class DeviceSyncService {
       }
     } else {
       final stateFile = File(p.join(target.targetPath, folderManifestName));
+      if (await stateFile.exists()) {
+        try {
+          await stateFile.copy('${stateFile.path}.bak');
+        } catch (_) {}
+      }
       final tmpState = File('${stateFile.path}.tmp');
       await tmpState.writeAsString(manifestJson, flush: true);
       await tmpState.rename(stateFile.path);
