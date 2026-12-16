@@ -408,6 +408,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             '• 格式：${preview.format.label}\n'
             '• 歌单：${preview.playlistTitles.join('、')}\n'
             '• 已记录曲目：${preview.trackCount} 首\n\n'
+            '• 「导入该配置」：直接沿用文件夹里现有的歌单与格式设置。\n'
+            '• 「重新设置」：不导入旧歌单，由你重新选择歌单与格式（下次同步时会覆盖原配置）。\n\n'
             '提示：请勿删除文件夹内的 .music-sync.json，否则会丢失已同步记录。',
           ),
           actions: [
@@ -417,7 +419,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
             ),
             OutlinedButton(
               onPressed: () => Navigator.of(ctx).pop('new_blank'),
-              child: const Text('忽略，新建空白配置'),
+              child: const Text('重新设置'),
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop('import'),

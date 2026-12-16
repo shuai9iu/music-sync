@@ -277,6 +277,18 @@ class _AndroidDirectoryBrowserDialogState
               ),
             ),
             const SizedBox(height: 8),
+            if (_roots.length <= 1)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '提示：若插了外接 MP3 仍未显示，请检查 MP3 是否处于「MTP 模式」（第三方应用无法直接挂载 MTP，需在 MP3 设置切到「U 盘 / MSC 存储模式」或用读卡器）。',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: scheme.onSurfaceVariant,
+                    height: 1.35,
+                  ),
+                ),
+              ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
