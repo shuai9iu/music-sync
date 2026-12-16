@@ -74,12 +74,15 @@ class UsbOtgStorageHelper(private val context: Context) {
             context.registerReceiver(receiver, filter)
         }
 
+        val permIntent = Intent(ACTION_USB_PERMISSION).apply {
+            setPackage(context.packageName)
+        }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pi = PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION), flags)
+        val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
         usbManager.requestPermission(raw, pi)
     }
 
