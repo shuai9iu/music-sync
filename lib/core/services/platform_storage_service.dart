@@ -19,6 +19,38 @@ class ExternalStorageVolume {
   final bool canWriteDirectly;
 }
 
+class UsbOtgDevice {
+  const UsbOtgDevice({
+    required this.vendorId,
+    required this.productId,
+    required this.productName,
+    this.manufacturerName = '',
+    this.hasPermission = false,
+  });
+
+  final int vendorId;
+  final int productId;
+  final String productName;
+  final String manufacturerName;
+  final bool hasPermission;
+}
+
+class UsbOtgPartition {
+  const UsbOtgPartition({
+    required this.index,
+    required this.label,
+    required this.capacity,
+    required this.freeSpace,
+    required this.uri,
+  });
+
+  final int index;
+  final String label;
+  final int capacity;
+  final int freeSpace;
+  final String uri;
+}
+
 /// Cross-platform storage & Android SAF / All-Files permission helper.
 class PlatformStorageService {
   static const MethodChannel _channel =
@@ -26,6 +58,9 @@ class PlatformStorageService {
 
   static bool isSafUri(String path) =>
       path.trim().startsWith('content://');
+
+  static bool isUsbUri(String path) =>
+      path.trim().startsWith('usb://');
 
   static Future<bool> hasStoragePermission() async {
     if (kIsWeb || !Platform.isAndroid) return true;
@@ -177,6 +212,159 @@ class PlatformStorageService {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
       return await _channel.invokeMethod<bool>('openUrl', {'url': url}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<List<UsbOtgDevice>> listUsbOtgDevices() async {
+    if (kIsWeb || !Platform.isAndroid) return const [];
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>('listUsbOtgDevices');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map((m) => UsbOtgDevice(
+                vendorId: (m['vendorId'] as num?)?.toInt() ?? 0,
+                productId: (m['productId'] as num?)?.toInt() ?? 0,
+                productName: (m['productName'] ?? 'USB 存储设备').toString(),
+                manufacturerName: (m['manufacturerName'] ?? '').toString(),
+                hasPermission: m['hasPermission'] == true,
+              ))
+          .where((d) => d.vendorId != 0 && d.productId != 0)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<bool> requestUsbOtgPermission(
+    int vendorId,
+    int productId,
+  ) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('requestUsbOtgPermission', {
+            'vendorId': vendorId,
+            'productId': productId,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<List<UsbOtgPartition>> openUsbOtgPartitions(
+    int vendorId,
+    int productId,
+  ) async {
+    if (kIsWeb || !Platform.isAndroid) return const [];
+    final raw = await _channel.invokeListMethod<dynamic>(
+      'openUsbOtgPartitions',
+      {'vendorId': vendorId, 'productId': productId},
+    );
+    if (raw == null) return const [];
+    return raw
+        .whereType<Map<dynamic, dynamic>>()
+        .map((m) => UsbOtgPartition(
+              index: (m['index'] as num?)?.toInt() ?? 0,
+              label: (m['label'] ?? 'USB 分区').toString(),
+              capacity: (m['capacity'] as num?)?.toInt() ?? 0,
+              freeSpace: (m['freeSpace'] as num?)?.toInt() ?? 0,
+              uri: (m['uri'] ?? '').toString(),
+            ))
+        .where((p) => p.uri.isNotEmpty)
+        .toList();
+  }
+
+  static Future<List<String>> usbListDirectories(String usbUri) async {
+    final raw = await _channel.invokeListMethod<dynamic>(
+      'usbListDirectories',
+      {'usbUri': usbUri},
+    );
+    return raw?.map((e) => e.toString()).toList() ?? const [];
+  }
+
+  static Future<String> usbCreateDirectory(String usbUri, String name) async {
+    return await _channel.invokeMethod<String>(
+          'usbCreateDirectory',
+          {'usbUri': usbUri, 'name': name},
+        ) ??
+        '$usbUri/$name';
+  }
+
+  static Future<Map<String, int>> usbListFiles(String usbUri) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'usbListFiles',
+        {'usbUri': usbUri},
+      );
+      if (res == null) return const {};
+      return {
+        for (final entry in res.entries)
+          entry.key: (entry.value as num?)?.toInt() ?? 0,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<({bool exists, int size})> usbStat(
+    String usbUri,
+    String fileName,
+  ) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'usbStat',
+        {'usbUri': usbUri, 'fileName': fileName},
+      );
+      return (
+        exists: res?['exists'] == true,
+        size: (res?['size'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      return (exists: false, size: 0);
+    }
+  }
+
+  static Future<String?> usbReadText(String usbUri, String fileName) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'usbReadText',
+        {'usbUri': usbUri, 'fileName': fileName},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> usbWriteFile({
+    required String usbUri,
+    required String fileName,
+    required String localPath,
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'usbWriteFile',
+            {
+              'usbUri': usbUri,
+              'fileName': fileName,
+              'localPath': localPath,
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> usbDelete(String usbUri, String fileName) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'usbDelete',
+            {'usbUri': usbUri, 'fileName': fileName},
+          ) ??
           false;
     } catch (_) {
       return false;

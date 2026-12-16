@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingSafResult: MethodChannel.Result? = null
+    private val usbOtgHelper by lazy { UsbOtgStorageHelper(this) }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -37,6 +38,115 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "hasStoragePermission" -> {
                         result.success(hasStoragePermission())
+                    }
+                    "listUsbOtgDevices" -> {
+                        try {
+                            result.success(usbOtgHelper.listDevices())
+                        } catch (_: Exception) {
+                            result.success(emptyList<Map<String, Any?>>())
+                        }
+                    }
+                    "requestUsbOtgPermission" -> {
+                        val vid = call.argument<Int>("vendorId") ?: 0
+                        val pid = call.argument<Int>("productId") ?: 0
+                        usbOtgHelper.requestPermission(vid, pid) { granted ->
+                            runOnUiThread { result.success(granted) }
+                        }
+                    }
+                    "openUsbOtgPartitions" -> {
+                        val vid = call.argument<Int>("vendorId") ?: 0
+                        val pid = call.argument<Int>("productId") ?: 0
+                        Thread {
+                            try {
+                                val parts = usbOtgHelper.openPartitions(vid, pid)
+                                runOnUiThread { result.success(parts) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_open_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbListDirectories" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        Thread {
+                            try {
+                                val dirs = usbOtgHelper.listDirectories(uri)
+                                runOnUiThread { result.success(dirs) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_ls_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbCreateDirectory" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        val name = call.argument<String>("name") ?: ""
+                        Thread {
+                            try {
+                                val created = usbOtgHelper.createDirectory(uri, name)
+                                runOnUiThread { result.success(created) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_mkdir_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbListFiles" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        Thread {
+                            try {
+                                val files = usbOtgHelper.listFiles(uri)
+                                runOnUiThread { result.success(files) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_files_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbStat" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val stat = usbOtgHelper.statFile(uri, name)
+                                runOnUiThread { result.success(stat) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_stat_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbReadText" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val txt = usbOtgHelper.readText(uri, name)
+                                runOnUiThread { result.success(txt) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_read_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbWriteFile" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        val localPath = call.argument<String>("localPath") ?: ""
+                        Thread {
+                            try {
+                                val ok = usbOtgHelper.writeFile(uri, name, localPath)
+                                runOnUiThread { result.success(ok) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_write_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "usbDelete" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        val name = call.argument<String>("fileName") ?: ""
+                        Thread {
+                            try {
+                                val ok = usbOtgHelper.deleteFile(uri, name)
+                                runOnUiThread { result.success(ok) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_del_err", e.message, null) }
+                            }
+                        }.start()
                     }
                     "openUrl" -> {
                         val url = call.argument<String>("url") ?: ""
@@ -393,5 +503,10 @@ class MainActivity : FlutterActivity() {
             }
             pendingSafResult = null
         }
+    }
+
+    override fun onDestroy() {
+        usbOtgHelper.closeAll()
+        super.onDestroy()
     }
 }

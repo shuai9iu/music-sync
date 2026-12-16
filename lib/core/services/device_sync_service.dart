@@ -107,7 +107,12 @@ class DeviceSyncService {
       _readFolderManifestWithStatus(String folderPath) async {
     String? raw;
     String? backupRaw;
-    if (PlatformStorageService.isSafUri(folderPath)) {
+    if (PlatformStorageService.isUsbUri(folderPath)) {
+      raw = await PlatformStorageService.usbReadText(
+        folderPath,
+        folderManifestName,
+      );
+    } else if (PlatformStorageService.isSafUri(folderPath)) {
       raw = await PlatformStorageService.safReadText(
         folderPath,
         folderManifestName,
@@ -332,7 +337,9 @@ class DeviceSyncService {
     required SyncTarget target,
   }) async {
     final isSaf = PlatformStorageService.isSafUri(target.targetPath);
-    if (!isSaf) {
+    final isUsb = PlatformStorageService.isUsbUri(target.targetPath);
+    final isRemoteUri = isSaf || isUsb;
+    if (!isRemoteUri) {
       final targetDir = Directory(target.targetPath);
       if (!await targetDir.exists() && !await targetDir.parent.exists()) {
         throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
@@ -362,12 +369,14 @@ class DeviceSyncService {
     final manifest = manifestStatus.manifest;
     final tracksState = _extractTracksState(manifest);
     var recoveredCount = manifestStatus.salvagedCount;
-    final safFiles = isSaf
-        ? await PlatformStorageService.safListFiles(target.targetPath)
-        : const <String, int>{};
+    final remoteFiles = isUsb
+        ? await PlatformStorageService.usbListFiles(target.targetPath)
+        : isSaf
+            ? await PlatformStorageService.safListFiles(target.targetPath)
+            : const <String, int>{};
 
     final localFiles = <String, int>{};
-    if (!isSaf) {
+    if (!isRemoteUri) {
       final targetDir = Directory(target.targetPath);
       if (await targetDir.exists()) {
         await for (final entity in targetDir.list()) {
@@ -386,7 +395,7 @@ class DeviceSyncService {
       }
     }
 
-    final dirFiles = isSaf ? safFiles : localFiles;
+    final dirFiles = isRemoteUri ? remoteFiles : localFiles;
     final claimedFilenames = <String>{
       for (final v in tracksState.values)
         if (v is Map && v['filename'] != null && dirFiles.containsKey(v['filename'].toString()))
@@ -404,8 +413,8 @@ class DeviceSyncService {
           expectedName.isNotEmpty &&
           record?['format'] == target.format.id) {
         final expectedSize = (record?['size'] as num?)?.toInt();
-        if (isSaf) {
-          final actualSize = safFiles[expectedName];
+        if (isRemoteUri) {
+          final actualSize = remoteFiles[expectedName];
           final sizeOk = actualSize != null &&
               (expectedSize != null && expectedSize > 0
                   ? actualSize == expectedSize
@@ -456,7 +465,7 @@ class DeviceSyncService {
           if (expectedExt != null && ext != expectedExt) continue;
           final stem = p.basenameWithoutExtension(entry.key);
           if (stem == baseCandidate || stem.startsWith('$baseCandidate (')) {
-            if (!isSaf) {
+            if (!isRemoteUri) {
               final f = File(p.join(target.targetPath, entry.key));
               if (!await AudioIntegrity.isValidAudioFile(f)) continue;
             }
@@ -726,7 +735,9 @@ class DeviceSyncService {
       keepLocalCache: keepLocalCache,
     );
     final isSaf = PlatformStorageService.isSafUri(target.targetPath);
-    if (!isSaf) {
+    final isUsb = PlatformStorageService.isUsbUri(target.targetPath);
+    final isRemoteUri = isSaf || isUsb;
+    if (!isRemoteUri) {
       if (Platform.isAndroid &&
           !target.targetPath.contains('/Android/data/') &&
           !await PlatformStorageService.hasStoragePermission()) {
@@ -759,7 +770,12 @@ class DeviceSyncService {
     // 1. Delete orphaned files if enabled
     if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
       for (final orphan in plan.orphanedTracks) {
-        if (isSaf) {
+        if (isUsb) {
+          await PlatformStorageService.usbDelete(
+            target.targetPath,
+            orphan.filename,
+          );
+        } else if (isSaf) {
           await PlatformStorageService.safDelete(
             target.targetPath,
             orphan.filename,
@@ -1071,7 +1087,16 @@ class DeviceSyncService {
                 tracksState: tracksState,
               );
 
-              if (isSaf) {
+              if (isUsb) {
+                final ok = await PlatformStorageService.usbWriteFile(
+                  usbUri: target.targetPath,
+                  fileName: destName,
+                  localPath: artifact.path,
+                );
+                if (!ok) {
+                  throw StateError('USB 直连写入失败：$destName');
+                }
+              } else if (isSaf) {
                 final ok = await PlatformStorageService.safWriteFile(
                   treeUri: target.targetPath,
                   fileName: destName,
@@ -1091,7 +1116,12 @@ class DeviceSyncService {
               // Clean up previous format file (e.g. old .mp3 replaced by .flac)
               if (prevFilename.isNotEmpty && prevFilename != destName) {
                 try {
-                  if (isSaf) {
+                  if (isUsb) {
+                    await PlatformStorageService.usbDelete(
+                      target.targetPath,
+                      prevFilename,
+                    );
+                  } else if (isSaf) {
                     await PlatformStorageService.safDelete(
                       target.targetPath,
                       prevFilename,
@@ -1235,7 +1265,22 @@ class DeviceSyncService {
       'tracks': tracksState,
     };
     final manifestJson = const JsonEncoder.withIndent('  ').convert(newManifest);
-    if (isSaf) {
+    if (PlatformStorageService.isUsbUri(target.targetPath)) {
+      final tmpDir = await Directory.systemTemp.createTemp('music_sync_mf_');
+      try {
+        final tmpMf = File(p.join(tmpDir.path, folderManifestName));
+        await tmpMf.writeAsString(manifestJson, flush: true);
+        await PlatformStorageService.usbWriteFile(
+          usbUri: target.targetPath,
+          fileName: folderManifestName,
+          localPath: tmpMf.path,
+        );
+      } finally {
+        try {
+          await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    } else if (isSaf) {
       final tmpDir = await Directory.systemTemp.createTemp('music_sync_mf_');
       try {
         final tmpMf = File(p.join(tmpDir.path, folderManifestName));

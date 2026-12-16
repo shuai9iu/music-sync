@@ -21,7 +21,8 @@ class _AndroidDirectoryBrowserDialogState
   bool _loading = true;
   String _currentPath = '/storage/emulated/0';
   List<({String label, String path, bool isExternal})> _roots = [];
-  List<Directory> _subdirs = [];
+  List<UsbOtgDevice> _usbDevices = [];
+  List<({String name, String path})> _subdirs = [];
   String? _error;
 
   @override
@@ -33,6 +34,7 @@ class _AndroidDirectoryBrowserDialogState
   Future<void> _init() async {
     final perm = await PlatformStorageService.hasStoragePermission();
     final volumes = await PlatformStorageService.listExternalVolumes();
+    final usbDevices = await PlatformStorageService.listUsbOtgDevices();
 
     final roots = <({String label, String path, bool isExternal})>[
       (label: '内置存储', path: '/storage/emulated/0', isExternal: false),
@@ -50,7 +52,6 @@ class _AndroidDirectoryBrowserDialogState
       }
     }
 
-    // Fallback scan of /storage/ for USB OTG / SD cards not listed by StorageManager
     try {
       final storageRoot = Directory('/storage');
       if (await storageRoot.exists()) {
@@ -76,7 +77,8 @@ class _AndroidDirectoryBrowserDialogState
     if (start == null ||
         start.isEmpty ||
         PlatformStorageService.isSafUri(start) ||
-        !await Directory(start).exists()) {
+        (!PlatformStorageService.isUsbUri(start) &&
+            !await Directory(start).exists())) {
       start = roots.first.path;
     }
 
@@ -84,9 +86,68 @@ class _AndroidDirectoryBrowserDialogState
     setState(() {
       _hasPerm = perm;
       _roots = roots;
+      _usbDevices = usbDevices;
       _currentPath = start!;
     });
     await _loadDir(start);
+  }
+
+  Future<void> _openUsbDevice(UsbOtgDevice dev) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final granted = dev.hasPermission ||
+          await PlatformStorageService.requestUsbOtgPermission(
+            dev.vendorId,
+            dev.productId,
+          );
+      if (!granted) {
+        throw StateError('未获得 USB 设备访问权限，请在系统弹窗中点击确定');
+      }
+      final partitions = await PlatformStorageService.openUsbOtgPartitions(
+        dev.vendorId,
+        dev.productId,
+      );
+      if (partitions.isEmpty) {
+        throw StateError('未识别到 FAT32 分区（设备可能为空卡槽或非 FAT32 格式）');
+      }
+      var targetPartition = partitions.first;
+      if (partitions.length > 1 && mounted) {
+        final chosen = await showDialog<UsbOtgPartition>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('选择 USB 分区'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final part in partitions)
+                  ListTile(
+                    leading: const Icon(Icons.usb_rounded),
+                    title: Text(part.label),
+                    subtitle: Text(part.uri),
+                    onTap: () => Navigator.of(ctx).pop(part),
+                  ),
+              ],
+            ),
+          ),
+        );
+        if (chosen == null) {
+          if (mounted) setState(() => _loading = false);
+          return;
+        }
+        targetPartition = chosen;
+      }
+      await _loadDir(targetPartition.uri);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _subdirs = [];
+        _error = e.toString();
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _loadDir(String path) async {
@@ -96,6 +157,19 @@ class _AndroidDirectoryBrowserDialogState
       _currentPath = path;
     });
     try {
+      if (PlatformStorageService.isUsbUri(path)) {
+        final names = await PlatformStorageService.usbListDirectories(path);
+        final base = path.endsWith('/') ? path : '$path/';
+        if (!mounted) return;
+        setState(() {
+          _subdirs = [
+            for (final n in names) (name: n, path: '$base$n'),
+          ];
+          _loading = false;
+        });
+        return;
+      }
+
       final dir = Directory(path);
       if (!await dir.exists()) {
         throw StateError('目录不存在或未挂载：$path');
@@ -116,7 +190,9 @@ class _AndroidDirectoryBrowserDialogState
       );
       if (!mounted) return;
       setState(() {
-        _subdirs = list;
+        _subdirs = [
+          for (final d in list) (name: p.basename(d.path), path: d.path),
+        ];
         _loading = false;
       });
     } catch (e) {
@@ -127,6 +203,34 @@ class _AndroidDirectoryBrowserDialogState
         _loading = false;
       });
     }
+  }
+
+  bool get _canGoUp {
+    if (PlatformStorageService.isUsbUri(_currentPath)) {
+      final afterScheme = _currentPath.substring('usb://'.length);
+      final slashIdx = afterScheme.indexOf('/');
+      if (slashIdx < 0) return false;
+      final sub = afterScheme.substring(slashIdx + 1);
+      return sub.split('/').where((e) => e.isNotEmpty).isNotEmpty;
+    }
+    return _roots.every((r) => r.path != _currentPath) &&
+        p.dirname(_currentPath) != _currentPath;
+  }
+
+  void _goUp() {
+    if (PlatformStorageService.isUsbUri(_currentPath)) {
+      final trimmed = _currentPath.endsWith('/')
+          ? _currentPath.substring(0, _currentPath.length - 1)
+          : _currentPath;
+      final lastSlash = trimmed.lastIndexOf('/');
+      if (lastSlash > 'usb://'.length) {
+        final parent = trimmed.substring(0, lastSlash);
+        final afterScheme = parent.substring('usb://'.length);
+        _loadDir(afterScheme.contains('/') ? parent : '$parent/');
+      }
+      return;
+    }
+    _loadDir(p.dirname(_currentPath));
   }
 
   Future<void> _createFolder() async {
@@ -157,8 +261,16 @@ class _AndroidDirectoryBrowserDialogState
     );
     if (name == null || name.isEmpty) return;
     try {
-      final created = await Directory(p.join(_currentPath, name)).create();
-      await _loadDir(created.path);
+      if (PlatformStorageService.isUsbUri(_currentPath)) {
+        final createdPath = await PlatformStorageService.usbCreateDirectory(
+          _currentPath,
+          name,
+        );
+        await _loadDir(createdPath);
+      } else {
+        final created = await Directory(p.join(_currentPath, name)).create();
+        await _loadDir(created.path);
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -170,8 +282,7 @@ class _AndroidDirectoryBrowserDialogState
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final canGoUp = _roots.every((r) => r.path != _currentPath) &&
-        p.dirname(_currentPath) != _currentPath;
+    final isUsb = PlatformStorageService.isUsbUri(_currentPath);
 
     return AlertDialog(
       title: Row(
@@ -179,6 +290,11 @@ class _AndroidDirectoryBrowserDialogState
           const Icon(Icons.folder_copy_rounded, size: 22),
           const SizedBox(width: 8),
           const Expanded(child: Text('内置目录浏览器')),
+          IconButton(
+            onPressed: _init,
+            tooltip: '刷新设备',
+            icon: const Icon(Icons.refresh_rounded),
+          ),
           IconButton(
             onPressed: _createFolder,
             tooltip: '新建文件夹',
@@ -188,11 +304,11 @@ class _AndroidDirectoryBrowserDialogState
       ),
       content: SizedBox(
         width: 460,
-        height: 440,
+        height: 450,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!_hasPerm)
+            if (!_hasPerm && !isUsb)
               Container(
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(10),
@@ -207,7 +323,7 @@ class _AndroidDirectoryBrowserDialogState
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        '需授予「所有文件访问权限」才能直接读写外接盘',
+                        '需授予「所有文件访问权限」才能直接读写本地目录',
                         style: TextStyle(fontSize: 12),
                       ),
                     ),
@@ -232,14 +348,26 @@ class _AndroidDirectoryBrowserDialogState
                     ChoiceChip(
                       avatar: Icon(
                         r.isExternal
-                            ? Icons.usb_rounded
+                            ? Icons.sd_card_rounded
                             : Icons.phone_android_rounded,
                         size: 16,
                       ),
                       label: Text(r.label),
-                      selected: _currentPath == r.path ||
-                          _currentPath.startsWith('${r.path}/'),
+                      selected: !isUsb &&
+                          (_currentPath == r.path ||
+                              _currentPath.startsWith('${r.path}/')),
                       onSelected: (_) => _loadDir(r.path),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  for (final dev in _usbDevices) ...[
+                    ChoiceChip(
+                      avatar: const Icon(Icons.usb_rounded, size: 16),
+                      label: Text('USB 直连：${dev.productName}'),
+                      selected: _currentPath.startsWith(
+                        'usb://${dev.vendorId}:${dev.productId}:',
+                      ),
+                      onSelected: (_) => _openUsbDevice(dev),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -255,10 +383,10 @@ class _AndroidDirectoryBrowserDialogState
               ),
               child: Row(
                 children: [
-                  if (canGoUp)
+                  if (_canGoUp)
                     IconButton(
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => _loadDir(p.dirname(_currentPath)),
+                      onPressed: _goUp,
                       icon: const Icon(Icons.arrow_upward_rounded, size: 18),
                       tooltip: '上一级',
                     ),
@@ -277,11 +405,11 @@ class _AndroidDirectoryBrowserDialogState
               ),
             ),
             const SizedBox(height: 8),
-            if (_roots.length <= 1)
+            if (_roots.length <= 1 && _usbDevices.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(
-                  '提示：若插了外接 MP3 仍未显示，请检查 MP3 是否处于「MTP 模式」（第三方应用无法直接挂载 MTP，需在 MP3 设置切到「U 盘 / MSC 存储模式」或用读卡器）。',
+                  '提示：插上外接 MP3 后可点右上角刷新；支持通过 USB 直连（FAT32）或标准存储卷直接读写。',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: scheme.onSurfaceVariant,
@@ -295,7 +423,7 @@ class _AndroidDirectoryBrowserDialogState
                   : _error != null
                       ? Center(
                           child: Text(
-                            '无法读取该目录（可能需要系统 SAF 授权）：\n$_error',
+                            '无法读取该目录：\n$_error',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 12.5,
@@ -323,7 +451,7 @@ class _AndroidDirectoryBrowserDialogState
                                   leading: Icon(Icons.folder_rounded,
                                       color: scheme.primary),
                                   title: Text(
-                                    p.basename(d.path),
+                                    d.name,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),

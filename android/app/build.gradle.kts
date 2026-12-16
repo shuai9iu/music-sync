@@ -69,3 +69,7 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("me.jahnen.libaums:core:0.10.0")
+}

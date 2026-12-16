@@ -306,13 +306,15 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       if (parts.isNotEmpty) fallbackName = parts.last;
     }
 
-    final norm = PlatformStorageService.isSafUri(picked)
+    final norm = (PlatformStorageService.isSafUri(picked) ||
+            PlatformStorageService.isUsbUri(picked))
         ? picked
         : p.normalize(picked);
     final existingLocal = widget.appState.targets.cast<SyncTarget?>().firstWhere(
       (t) {
         if (t == null) return false;
-        final otherNorm = PlatformStorageService.isSafUri(t.targetPath)
+        final otherNorm = (PlatformStorageService.isSafUri(t.targetPath) ||
+                PlatformStorageService.isUsbUri(t.targetPath))
             ? t.targetPath.trim()
             : p.normalize(t.targetPath.trim());
         return otherNorm == norm;
@@ -1401,7 +1403,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     required DeviceTranscodeFormat currentFormat,
     required List<PlaylistSummary> currentPlaylists,
   }) async {
-    final norm = PlatformStorageService.isSafUri(path)
+    final norm = (PlatformStorageService.isSafUri(path) ||
+            PlatformStorageService.isUsbUri(path))
         ? path.trim()
         : p.normalize(path.trim());
 
@@ -1411,7 +1414,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     final other = widget.appState.targets.cast<SyncTarget?>().firstWhere(
       (t) {
         if (t == null || t.id == excludeTargetId) return false;
-        final otherNorm = PlatformStorageService.isSafUri(t.targetPath)
+        final otherNorm = (PlatformStorageService.isSafUri(t.targetPath) ||
+                PlatformStorageService.isUsbUri(t.targetPath))
             ? t.targetPath.trim()
             : p.normalize(t.targetPath.trim());
         return otherNorm == norm;
@@ -1598,7 +1602,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
   }
 
   Future<SyncTarget?> _ensureTargetFolderReady(SyncTarget target) async {
-    if (PlatformStorageService.isSafUri(target.targetPath)) {
+    if (PlatformStorageService.isSafUri(target.targetPath) ||
+        PlatformStorageService.isUsbUri(target.targetPath)) {
       return target;
     }
     if (await Directory(target.targetPath).exists()) {
