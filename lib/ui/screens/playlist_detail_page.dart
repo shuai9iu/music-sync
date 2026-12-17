@@ -6,6 +6,7 @@ import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/download_confirm_sheet.dart';
 import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/track_tile.dart';
 import 'player_page.dart';
@@ -134,110 +135,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         .toList();
     if (chosen.isEmpty) return;
 
-    final scheme = Theme.of(context).colorScheme;
-    final confirmed = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.62,
-          minChildSize: 0.4,
-          maxChildSize: 0.9,
-          expand: false,
-          builder: (ctx, sc) {
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: scheme.outlineVariant,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    '确认下载已选歌曲 (${chosen.length} 首)',
-                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '默认音质：${widget.appState.settings.preferredQuality.label} · '
-                    '目标歌单：${_summary?.title ?? '默认目录'}',
-                    style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
-                  ),
-                  const Divider(height: 20),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: sc,
-                      itemCount: chosen.length,
-                      itemBuilder: (_, idx) {
-                        final t = chosen[idx];
-                        return ListTile(
-                          dense: true,
-                          leading: Text(
-                            '${idx + 1}',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
-                          ),
-                          title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                            t.artistDisplay,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: t.maxQualityHint != null
-                              ? Text(
-                                  t.maxQualityHint!,
-                                  style: TextStyle(
-                                    color: scheme.primary,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                )
-                              : null,
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => Navigator.of(ctx).pop(false),
-                          child: const Text('取消'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () => Navigator.of(ctx).pop(true),
-                          icon: const Icon(Icons.download_rounded),
-                          label: const Text('开始下载'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+    final result = await showDownloadConfirmSheet(
+      context,
+      appState: widget.appState,
+      tracks: chosen,
+      playlistTitle: _summary?.title,
     );
 
-    if (confirmed == true && mounted) {
+    if (result != null && mounted) {
       widget.appState.downloadPlaylistTracks(
         chosen,
         playlistTitle: _summary?.title,
+        quality: result.quality,
+        targetDirectory: result.targetDirectory,
       );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已添加 ${chosen.length} 首歌曲到下载队列')),

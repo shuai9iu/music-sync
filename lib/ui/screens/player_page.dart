@@ -7,6 +7,7 @@ import '../../core/models/track.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/download_confirm_sheet.dart';
 import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
 
@@ -339,8 +340,18 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           const Spacer(),
           IconButton.filledTonal(
-            onPressed: () {
-              widget.appState.downloadTrack(track);
+            onPressed: () async {
+              final result = await showDownloadConfirmSheet(
+                context,
+                appState: widget.appState,
+                tracks: [track],
+              );
+              if (result == null || !mounted) return;
+              widget.appState.downloadTrack(
+                track,
+                quality: result.quality,
+                targetDirectory: result.targetDirectory,
+              );
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(content: Text('已加入下载队列：${track.title}')),
               );

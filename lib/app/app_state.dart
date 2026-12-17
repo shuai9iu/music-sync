@@ -388,10 +388,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  DownloadTask downloadTrack(Track track, {String? subfolder, AudioQuality? quality}) {
-    final dir = (subfolder != null && subfolder.isNotEmpty && _settings.autoCreatePlaylistSubfolder)
-        ? p.join(_settings.downloadDirectory, safeFileName(subfolder))
-        : _settings.downloadDirectory;
+  DownloadTask downloadTrack(
+    Track track, {
+    String? subfolder,
+    AudioQuality? quality,
+    String? targetDirectory,
+  }) {
+    final dir = (targetDirectory != null && targetDirectory.isNotEmpty)
+        ? targetDirectory
+        : (subfolder != null &&
+                subfolder.isNotEmpty &&
+                _settings.autoCreatePlaylistSubfolder)
+            ? p.join(_settings.downloadDirectory, safeFileName(subfolder))
+            : _settings.downloadDirectory;
     return _downloadManager.enqueue(
       track: track,
       targetDirectory: dir,
@@ -404,12 +413,15 @@ class AppState extends ChangeNotifier {
     List<Track> tracks, {
     String? playlistTitle,
     AudioQuality? quality,
+    String? targetDirectory,
   }) {
-    final dir = (playlistTitle != null &&
-            playlistTitle.isNotEmpty &&
-            _settings.autoCreatePlaylistSubfolder)
-        ? p.join(_settings.downloadDirectory, safeFileName(playlistTitle))
-        : _settings.downloadDirectory;
+    final dir = (targetDirectory != null && targetDirectory.isNotEmpty)
+        ? targetDirectory
+        : (playlistTitle != null &&
+                playlistTitle.isNotEmpty &&
+                _settings.autoCreatePlaylistSubfolder)
+            ? p.join(_settings.downloadDirectory, safeFileName(playlistTitle))
+            : _settings.downloadDirectory;
     return _downloadManager.enqueueBatch(
       tracks: tracks,
       targetDirectory: dir,
