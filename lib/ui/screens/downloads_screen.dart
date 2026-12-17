@@ -1,8 +1,13 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/download_task.dart';
+import '../../core/services/download_manager.dart';
+import '../../core/services/platform_storage_service.dart';
 import '../../core/utils/file_utils.dart';
 
 class DownloadsScreen extends StatelessWidget {
@@ -150,13 +155,51 @@ class DownloadsScreen extends StatelessWidget {
                                     icon: const Icon(Icons.pause_rounded),
                                     tooltip: '暂停',
                                   )
-                                else if (task.status == DownloadStatus.failed ||
-                                    task.status == DownloadStatus.paused)
+                                else ...[
+                                  if (task.status == DownloadStatus.failed ||
+                                      task.status == DownloadStatus.paused)
+                                    IconButton(
+                                      onPressed: () => dm.retry(task.id),
+                                      icon: const Icon(Icons.refresh_rounded),
+                                      tooltip: '重试',
+                                    ),
+                                  if (task.outputPath != null &&
+                                      task.outputPath!.isNotEmpty) ...[
+                                    IconButton(
+                                      onPressed: () async {
+                                        final ok = await PlatformStorageService
+                                            .openLocalFile(task.outputPath!);
+                                        if (!ok && context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text('无法打开该文件，可能已被移动或删除'),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                      icon: const Icon(
+                                          Icons.open_in_new_rounded),
+                                      tooltip: '打开方式',
+                                    ),
+                                    if (!kIsWeb && !Platform.isAndroid)
+                                      IconButton(
+                                        onPressed: () => PlatformStorageService
+                                            .openContainingFolder(
+                                                task.outputPath!),
+                                        icon: const Icon(
+                                            Icons.folder_open_rounded),
+                                        tooltip: '打开所在目录',
+                                      ),
+                                  ],
                                   IconButton(
-                                    onPressed: () => dm.retry(task.id),
-                                    icon: const Icon(Icons.refresh_rounded),
-                                    tooltip: '重试',
+                                    onPressed: () =>
+                                        _confirmDeleteTask(context, dm, task),
+                                    icon: const Icon(
+                                        Icons.delete_outline_rounded),
+                                    tooltip: '删除',
                                   ),
+                                ],
                               ],
                             ),
                           ],
@@ -168,6 +211,45 @@ class DownloadsScreen extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _confirmDeleteTask(
+    BuildContext context,
+    DownloadManager dm,
+    DownloadTask task,
+  ) async {
+    if (task.outputPath == null || task.outputPath!.isEmpty) {
+      await dm.removeTask(task.id);
+      return;
+    }
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除下载项'),
+        content: Text(
+          '要如何处理「${task.track.title}」？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(ctx).pop('record'),
+            child: const Text('仅移除记录'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop('file'),
+            child: const Text('连同文件删除'),
+          ),
+        ],
+      ),
+    );
+    if (action == 'record') {
+      await dm.removeTask(task.id, deleteFile: false);
+    } else if (action == 'file') {
+      await dm.removeTask(task.id, deleteFile: true);
+    }
   }
 
   Widget _statusChip(ColorScheme scheme, DownloadTask task) {

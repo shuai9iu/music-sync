@@ -415,14 +415,16 @@ class _FadeIndexedStackState extends State<_FadeIndexedStack>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 200),
+    duration: const Duration(milliseconds: 260),
     value: 1.0,
   );
+  int _direction = 1;
 
   @override
   void didUpdateWidget(covariant _FadeIndexedStack oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
+      _direction = widget.index >= oldWidget.index ? 1 : -1;
       _controller.forward(from: 0.0);
     }
   }
@@ -440,10 +442,16 @@ class _FadeIndexedStackState extends State<_FadeIndexedStack>
       curve: Curves.easeOutCubic,
     );
     return FadeTransition(
-      opacity: Tween<double>(begin: 0.65, end: 1.0).animate(curved),
-      child: IndexedStack(
-        index: widget.index,
-        children: widget.children,
+      opacity: Tween<double>(begin: 0.0, end: 1.0).animate(curved),
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: Offset(0, 0.025 * _direction),
+          end: Offset.zero,
+        ).animate(curved),
+        child: IndexedStack(
+          index: widget.index,
+          children: widget.children,
+        ),
       ),
     );
   }

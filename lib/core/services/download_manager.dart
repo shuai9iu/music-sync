@@ -151,6 +151,25 @@ class DownloadManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> removeTask(String taskId, {bool deleteFile = false}) async {
+    final idx = _tasks.indexWhere((t) => t.id == taskId);
+    if (idx < 0) return;
+    final task = _tasks[idx];
+    if (task.isActive) {
+      pauseOrCancel(taskId);
+    }
+    if (deleteFile && task.outputPath != null && task.outputPath!.isNotEmpty) {
+      try {
+        final f = File(task.outputPath!);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+    _tasks.removeWhere((t) => t.id == taskId);
+    notifyListeners();
+  }
+
   void _pumpQueue() {
     while (_activeWorkers < _maxConcurrent && _pending.isNotEmpty) {
       final next = _pending.removeFirst();

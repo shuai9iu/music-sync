@@ -2,6 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+import '../utils/audio_integrity.dart';
 
 class ExternalStorageVolume {
   const ExternalStorageVolume({
@@ -216,6 +219,61 @@ class PlatformStorageService {
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<bool> openLocalFile(String path) async {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.isAndroid) {
+        final mime =
+            AudioIntegrity.mimeTypeForExtension(p.extension(path).toLowerCase());
+        return await _channel.invokeMethod<bool>('openFile', {
+              'path': path,
+              'mimeType': mime,
+            }) ??
+            false;
+      }
+      if (Platform.isLinux) {
+        await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', path],
+            mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', [path], mode: ProcessStartMode.detached);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<bool> openContainingFolder(String filePath) async {
+    if (kIsWeb) return false;
+    try {
+      final dirPath = p.dirname(filePath);
+      if (Platform.isLinux) {
+        await Process.start('xdg-open', [dirPath],
+            mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isWindows) {
+        await Process.start('explorer', ['/select,$filePath'],
+            mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', ['-R', filePath],
+            mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (Platform.isAndroid) {
+        return openLocalFile(dirPath);
+      }
+    } catch (_) {}
+    return false;
   }
 
   static Future<List<UsbOtgDevice>> listUsbOtgDevices() async {
