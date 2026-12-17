@@ -164,3 +164,70 @@ class _ExpressivePolygonPlayButtonState
     );
   }
 }
+
+/// Material 3 Expressive segmented list group:
+/// outer corners 24dp, inner corners 6dp, 3dp gaps, zero hairline borders.
+class ExpressiveSegmentedGroup extends StatelessWidget {
+  const ExpressiveSegmentedGroup({
+    super.key,
+    required this.children,
+    this.outerRadius = 24.0,
+    this.innerRadius = 6.0,
+    this.gap = 3.0,
+    this.color,
+  });
+
+  final List<Widget> children;
+  final double outerRadius;
+  final double innerRadius;
+  final double gap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final bg = color ??
+        (theme.brightness == Brightness.light
+            ? scheme.surfaceContainerLowest
+            : scheme.surfaceContainerHigh);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) SizedBox(height: gap),
+          Material(
+            color: bg,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: _radiusFor(i, children.length),
+            ),
+            child: children[i],
+          ),
+        ],
+      ],
+    );
+  }
+
+  BorderRadius _radiusFor(int index, int count) {
+    if (count == 1) {
+      return BorderRadius.circular(outerRadius);
+    }
+    if (index == 0) {
+      return BorderRadius.vertical(
+        top: Radius.circular(outerRadius),
+        bottom: Radius.circular(innerRadius),
+      );
+    }
+    if (index == count - 1) {
+      return BorderRadius.vertical(
+        top: Radius.circular(innerRadius),
+        bottom: Radius.circular(outerRadius),
+      );
+    }
+    return BorderRadius.circular(innerRadius);
+  }
+}
