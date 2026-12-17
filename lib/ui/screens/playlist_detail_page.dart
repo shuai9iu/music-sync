@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
@@ -303,17 +304,31 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 },
               ),
             if (_selectionMode && _tracks.isNotEmpty)
-              TextButton(
-                onPressed: () {
-                  setState(() {
-                    if (allSelected) {
-                      _selectedIds.clear();
-                    } else {
-                      _selectedIds.addAll(_tracks.map((t) => t.uniqueKey));
-                    }
-                  });
-                },
-                child: Text(allSelected ? '取消全选' : '全选'),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ButtonM3E(
+                  style: ButtonM3EStyle.tonal,
+                  size: ButtonM3ESize.xs,
+                  toggleable: true,
+                  selected: allSelected,
+                  onPressed: null,
+                  onSelectedChange: (selectAll) {
+                    setState(() {
+                      if (selectAll) {
+                        _selectedIds.addAll(_tracks.map((t) => t.uniqueKey));
+                      } else {
+                        _selectedIds.clear();
+                      }
+                    });
+                  },
+                  icon: Icon(
+                    allSelected
+                        ? Icons.deselect_rounded
+                        : Icons.select_all_rounded,
+                    size: 18,
+                  ),
+                  label: Text(allSelected ? '取消全选' : '全选'),
+                ),
               ),
           ],
         ),

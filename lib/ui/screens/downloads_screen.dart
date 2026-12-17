@@ -188,19 +188,30 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ),
               if (tasks.isNotEmpty) ...[
                 if (_selectionMode)
-                  TextButton(
-                    onPressed: () {
+                  ButtonM3E(
+                    style: ButtonM3EStyle.tonal,
+                    size: ButtonM3ESize.xs,
+                    toggleable: true,
+                    selected: allSelected,
+                    onPressed: null,
+                    onSelectedChange: (selectAll) {
                       setState(() {
-                        if (allSelected) {
-                          _selectedIds.clear();
-                        } else {
+                        if (selectAll) {
                           _selectedIds
                             ..clear()
                             ..addAll(validIds);
+                        } else {
+                          _selectedIds.clear();
                         }
                       });
                     },
-                    child: Text(allSelected ? '全不选' : '全选'),
+                    icon: Icon(
+                      allSelected
+                          ? Icons.deselect_rounded
+                          : Icons.select_all_rounded,
+                      size: 18,
+                    ),
+                    label: Text(allSelected ? '取消全选' : '全选'),
                   ),
                 TextButton.icon(
                   onPressed: () {
