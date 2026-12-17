@@ -386,8 +386,85 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
       return;
     }
 
-    // Case 2: New folder on this machine, but already contains .music-sync.json
+    // Case 2: Different path/URI on this machine, but already contains .music-sync.json
     if (preview != null && preview.playlists.isNotEmpty) {
+      // Check if this folder actually belongs to an existing local SyncTarget
+      // (e.g. same target_id or identical bound playlists from another mount/URI)
+      final previewPlKeys = preview.playlists.map((e) => e.uniqueKey).toSet();
+      final matchedExisting = widget.appState.targets.cast<SyncTarget?>().firstWhere(
+        (t) {
+          if (t == null) return false;
+          if (preview.targetId != null && preview.targetId == t.id) {
+            return true;
+          }
+          if (t.boundPlaylists.isNotEmpty) {
+            final localPlKeys =
+                t.boundPlaylists.map((e) => e.uniqueKey).toSet();
+            if (localPlKeys.length == previewPlKeys.length &&
+                localPlKeys.containsAll(previewPlKeys)) {
+              return true;
+            }
+          }
+          return false;
+        },
+        orElse: () => null,
+      );
+
+      if (matchedExisting != null) {
+        final action = await _showAnimatedDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Row(
+              children: [
+                Icon(Icons.devices_other_rounded,
+                    color: Theme.of(ctx).colorScheme.primary),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('识别到相同歌单 / 同一台设备')),
+              ],
+            ),
+            content: Text(
+              '本机已存在相同配置「${matchedExisting.name}」：\n'
+              '• 原路径：${matchedExisting.targetPath}\n'
+              '• 新路径：$picked\n'
+              '• 歌单：${preview.playlistTitles.join('、')}（${preview.trackCount} 首）\n\n'
+              '• 「更新原配置目录」：直接把「${matchedExisting.name}」更新为新路径（推荐，避免出现两条重复配置）。\n'
+              '• 「仍新建一条」：保留原配置，额外再创建一条独立规则。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.of(ctx).pop('create_new'),
+                child: const Text('仍新建一条'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop('update_existing'),
+                child: const Text('更新原配置目录'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || action == null) return;
+        if (action == 'update_existing') {
+          final updated = matchedExisting.copyWith(
+            targetPath: picked,
+            name: preview.name ?? matchedExisting.name,
+            format: preview.format,
+            boundPlaylists: preview.playlists,
+          );
+          await widget.appState.addOrUpdateTarget(updated);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('已更新「${updated.name}」的设备目录，未重复创建')),
+            );
+          }
+          return;
+        }
+        // If 'create_new', fall through to normal import/reset editor
+      }
+
       final choice = await _showAnimatedDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
