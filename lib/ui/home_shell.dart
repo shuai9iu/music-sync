@@ -204,6 +204,7 @@ class _HomeShellState extends State<HomeShell> {
           children: [
             if (wide)
               NavigationRail(
+                backgroundColor: Colors.transparent,
                 selectedIndex: _index,
                 onDestinationSelected: _onDestinationSelected,
                 labelType: NavigationRailLabelType.all,
@@ -216,7 +217,6 @@ class _HomeShellState extends State<HomeShell> {
                     ),
                 ],
               ),
-            if (wide) const VerticalDivider(width: 1),
             Expanded(
               child: Column(
                 children: [

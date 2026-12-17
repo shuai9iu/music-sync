@@ -171,9 +171,9 @@ class ExpressiveSegmentedGroup extends StatelessWidget {
   const ExpressiveSegmentedGroup({
     super.key,
     required this.children,
-    this.outerRadius = 24.0,
+    this.outerRadius = 20.0,
     this.innerRadius = 6.0,
-    this.gap = 3.0,
+    this.gap = 2.0,
     this.color,
   });
 
