@@ -8,12 +8,15 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import me.jahnen.libaums.core.UsbMassStorageDevice
 import me.jahnen.libaums.core.fs.UsbFile
 import me.jahnen.libaums.core.fs.UsbFileInputStream
 import me.jahnen.libaums.core.fs.UsbFileOutputStream
 import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class UsbOtgStorageHelper(private val context: Context) {
     companion object {
@@ -54,15 +57,25 @@ class UsbOtgStorageHelper(private val context: Context) {
             return
         }
 
-        val receiver = object : BroadcastReceiver() {
+        val finished = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        lateinit var receiver: BroadcastReceiver
+
+        fun finish(granted: Boolean) {
+            if (!finished.compareAndSet(false, true)) return
+            mainHandler.removeCallbacksAndMessages(null)
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+            onResult(granted)
+        }
+
+        receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action != ACTION_USB_PERMISSION) return
-                try {
-                    context.unregisterReceiver(this)
-                } catch (_: Exception) {
-                }
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                onResult(granted)
+                finish(granted)
             }
         }
 
@@ -74,6 +87,11 @@ class UsbOtgStorageHelper(private val context: Context) {
             context.registerReceiver(receiver, filter)
         }
 
+        // Timeout guard so UI never hangs if ColorOS swallows the permission broadcast
+        mainHandler.postDelayed({
+            finish(usbManager.hasPermission(raw))
+        }, 15_000L)
+
         val permIntent = Intent(ACTION_USB_PERMISSION).apply {
             setPackage(context.packageName)
         }
@@ -83,7 +101,11 @@ class UsbOtgStorageHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
-        usbManager.requestPermission(raw, pi)
+        try {
+            usbManager.requestPermission(raw, pi)
+        } catch (_: Exception) {
+            finish(false)
+        }
     }
 
     private fun getOrInitDevice(vendorId: Int, productId: Int): UsbMassStorageDevice {

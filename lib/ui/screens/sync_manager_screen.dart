@@ -192,95 +192,20 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
     );
   }
 
-  Future<({String? path, String? displayName})> _pickAndroidDirectory() async {
-    final volumes = await PlatformStorageService.listExternalVolumes();
-    if (!mounted) return (path: null, displayName: null);
-
-    final choice = await _showAnimatedDialog<String>(
+  Future<({String? path, String? displayName})> _pickAndroidDirectory({
+    String? initialPath,
+  }) async {
+    final picked = await _showAnimatedDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('选择目标文件夹位置'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'ColorOS 等系统会屏蔽自带文件选择器里的外接盘，推荐优先使用「内置目录浏览器」（支持直接浏览手机存储与外接 U 盘 / 内存卡）。',
-                style: TextStyle(fontSize: 12.5, height: 1.4),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => Navigator.of(ctx).pop('builtin'),
-                icon: const Icon(Icons.folder_copy_rounded, size: 18),
-                label: const Text('内置目录浏览器（推荐）'),
-              ),
-              const SizedBox(height: 8),
-              for (final vol in volumes) ...[
-                FilledButton.tonalIcon(
-                  onPressed: () => Navigator.of(ctx).pop('vol:${vol.uuid}'),
-                  icon: const Icon(Icons.usb_rounded, size: 18),
-                  label: Text('系统 SAF 直达：${vol.description}'),
-                ),
-                const SizedBox(height: 8),
-              ],
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(ctx).pop('saf'),
-                icon: const Icon(Icons.sd_card_rounded, size: 18),
-                label: const Text('系统 SAF 选择器'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(ctx).pop('local'),
-                icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text('系统文件选择器'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-        ],
-      ),
+      builder: (_) => AndroidDirectoryBrowserDialog(initialPath: initialPath),
     );
-    if (choice == null || !mounted) return (path: null, displayName: null);
-
-    if (choice == 'builtin') {
-      final path = await _showAnimatedDialog<String>(
-        context: context,
-        builder: (_) => const AndroidDirectoryBrowserDialog(),
-      );
-      return (path: path, displayName: null);
-    }
-
-    if (choice.startsWith('vol:')) {
-      final uuid = choice.substring(4);
-      final uri = await PlatformStorageService.pickSafDirectory(
-        volumeUuid: uuid,
-        preferDocumentsUi: true,
-      );
-      if (uri != null && uri.isNotEmpty) {
-        final display = await PlatformStorageService.safDisplayName(uri);
-        return (path: uri, displayName: display);
-      }
+    if (picked == null || picked.trim().isEmpty) {
       return (path: null, displayName: null);
     }
-    if (choice == 'saf') {
-      final uri = await PlatformStorageService.pickSafDirectory(
-        preferDocumentsUi: true,
-      );
-      if (uri != null && uri.isNotEmpty) {
-        final display = await PlatformStorageService.safDisplayName(uri);
-        return (path: uri, displayName: display);
-      }
-      return (path: null, displayName: null);
+    if (PlatformStorageService.isSafUri(picked)) {
+      final display = await PlatformStorageService.safDisplayName(picked);
+      return (path: picked, displayName: display);
     }
-    final picked =
-        await FilePicker.getDirectoryPath(dialogTitle: '选择目标音乐文件夹');
     return (path: picked, displayName: null);
   }
 
