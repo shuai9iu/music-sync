@@ -131,8 +131,29 @@ class UsbOtgStorageHelper(private val context: Context) {
         return dev
     }
 
-    fun openPartitions(vendorId: Int, productId: Int): List<Map<String, Any?>> {
+    private fun invalidateDevice(vendorId: Int, productId: Int) {
+        val key = deviceKey(vendorId, productId)
+        val cached = activeDevices.remove(key)
+        try {
+            cached?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun <T> withUsbRetry(vendorId: Int, productId: Int, block: () -> T): T {
         synchronized(usbLock) {
+            try {
+                return block()
+            } catch (e: Exception) {
+                invalidateDevice(vendorId, productId)
+                return block()
+            }
+        }
+    }
+
+    fun openPartitions(vendorId: Int, productId: Int): List<Map<String, Any?>> {
+        val parsedKey = deviceKey(vendorId, productId)
+        return withUsbRetry(vendorId, productId) {
             val dev = getOrInitDevice(vendorId, productId)
             val result = ArrayList<Map<String, Any?>>()
             dev.partitions.forEachIndexed { idx, part ->
@@ -144,11 +165,11 @@ class UsbOtgStorageHelper(private val context: Context) {
                         "label" to label,
                         "capacity" to fs.capacity,
                         "freeSpace" to fs.freeSpace,
-                        "uri" to "usb://$vendorId:$productId:$idx/"
+                        "uri" to "usb://$parsedKey:$idx/"
                     )
                 )
             }
-            return result
+            result
         }
     }
 
@@ -191,11 +212,41 @@ class UsbOtgStorageHelper(private val context: Context) {
         return current
     }
 
-    fun listDirectories(usbUri: String): List<String> {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+    fun inspectDirectory(usbUri: String): Map<String, Any> {
+        val parsed = parseUri(usbUri)
+        val audioExts = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav")
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
-            return dir.listFiles()
+            val dirs = ArrayList<String>()
+            var audioCount = 0
+            var hasManifest = false
+            for (f in dir.listFiles()) {
+                val name = f.name
+                if (f.isDirectory) {
+                    if (!name.startsWith(".")) dirs.add(name)
+                } else {
+                    if (name == ".music-sync.json") {
+                        hasManifest = true
+                    } else {
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext in audioExts) audioCount++
+                    }
+                }
+            }
+            dirs.sortBy { it.lowercase() }
+            mapOf(
+                "dirs" to dirs,
+                "audioCount" to audioCount,
+                "hasManifest" to hasManifest
+            )
+        }
+    }
+
+    fun listDirectories(usbUri: String): List<String> {
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
+            val dir = resolveDirectory(parsed)
+            dir.listFiles()
                 .filter { it.isDirectory && !it.name.startsWith(".") }
                 .map { it.name }
                 .sortedBy { it.lowercase() }
@@ -203,21 +254,21 @@ class UsbOtgStorageHelper(private val context: Context) {
     }
 
     fun createDirectory(usbUri: String, name: String): String {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
             val existing = dir.listFiles().firstOrNull { it.isDirectory && it.name == name }
             if (existing == null) {
                 dir.createDirectory(name)
             }
             val base = usbUri.trimEnd('/')
-            return "$base/$name"
+            "$base/$name"
         }
     }
 
     fun listFiles(usbUri: String): Map<String, Long> {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
             val map = HashMap<String, Long>()
             for (f in dir.listFiles()) {
@@ -225,16 +276,16 @@ class UsbOtgStorageHelper(private val context: Context) {
                     map[f.name] = f.length
                 }
             }
-            return map
+            map
         }
     }
 
     fun statFile(usbUri: String, fileName: String): Map<String, Any> {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
-            return if (target != null) {
+            if (target != null) {
                 mapOf("exists" to true, "size" to target.length)
             } else {
                 mapOf("exists" to false, "size" to 0L)
@@ -243,20 +294,23 @@ class UsbOtgStorageHelper(private val context: Context) {
     }
 
     fun readText(usbUri: String, fileName: String): String? {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
-                ?: return null
-            UsbFileInputStream(target).use { input ->
-                return input.bufferedReader(Charsets.UTF_8).readText()
+            if (target == null) {
+                null
+            } else {
+                UsbFileInputStream(target).use { input ->
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                }
             }
         }
     }
 
     fun writeFile(usbUri: String, fileName: String, localPath: String): Boolean {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed, createMissing = true)
             val existing = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
             existing?.delete()
@@ -272,18 +326,21 @@ class UsbOtgStorageHelper(private val context: Context) {
                     out.flush()
                 }
             }
-            return true
+            true
         }
     }
 
     fun deleteFile(usbUri: String, fileName: String): Boolean {
-        synchronized(usbLock) {
-            val parsed = parseUri(usbUri)
+        val parsed = parseUri(usbUri)
+        return withUsbRetry(parsed.vendorId, parsed.productId) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
-                ?: return false
-            target.delete()
-            return true
+            if (target == null) {
+                false
+            } else {
+                target.delete()
+                true
+            }
         }
     }
 

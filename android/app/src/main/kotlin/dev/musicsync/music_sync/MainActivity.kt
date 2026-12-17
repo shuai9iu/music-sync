@@ -65,6 +65,17 @@ class MainActivity : FlutterActivity() {
                             }
                         }.start()
                     }
+                    "usbInspectDirectory" -> {
+                        val uri = call.argument<String>("usbUri") ?: ""
+                        Thread {
+                            try {
+                                val info = usbOtgHelper.inspectDirectory(uri)
+                                runOnUiThread { result.success(info) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("usb_ls_err", e.message, null) }
+                            }
+                        }.start()
+                    }
                     "usbListDirectories" -> {
                         val uri = call.argument<String>("usbUri") ?: ""
                         Thread {

@@ -187,21 +187,15 @@ class _AndroidDirectoryBrowserDialogState
     });
     try {
       if (PlatformStorageService.isUsbUri(path)) {
-        final names = await PlatformStorageService.usbListDirectories(path);
-        final files = await PlatformStorageService.usbListFiles(path);
-        final manifestStat =
-            await PlatformStorageService.usbStat(path, '.music-sync.json');
-        final audioCnt = files.keys
-            .where((k) => _audioExts.contains(p.extension(k).toLowerCase()))
-            .length;
+        final info = await PlatformStorageService.usbInspectDirectory(path);
         final base = path.endsWith('/') ? path : '$path/';
         if (!mounted) return;
         setState(() {
           _subdirs = [
-            for (final n in names) (name: n, path: '$base$n'),
+            for (final n in info.dirs) (name: n, path: '$base$n'),
           ];
-          _audioCount = audioCnt;
-          _hasSyncManifest = manifestStat.exists;
+          _audioCount = info.audioCount;
+          _hasSyncManifest = info.hasManifest;
           _loading = false;
         });
         return;
@@ -354,9 +348,16 @@ class _AndroidDirectoryBrowserDialogState
     return AlertDialog(
       title: Row(
         children: [
-          Icon(Icons.folder_copy_rounded, size: 22, color: scheme.primary),
+          Icon(Icons.folder_copy_rounded, size: 20, color: scheme.primary),
           const SizedBox(width: 8),
-          const Expanded(child: Text('选择同步目录')),
+          const Expanded(
+            child: Text(
+              '选择目录',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 18),
+            ),
+          ),
           IconButton(
             onPressed: _init,
             tooltip: '刷新设备',
@@ -589,6 +590,8 @@ class _AndroidDirectoryBrowserDialogState
                                 const SizedBox(height: 12),
                                 Wrap(
                                   spacing: 8,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
                                   children: [
                                     if (_lastFailedUsbDevice != null)
                                       FilledButton.tonalIcon(
@@ -598,6 +601,15 @@ class _AndroidDirectoryBrowserDialogState
                                             Icons.refresh_rounded,
                                             size: 18),
                                         label: const Text('重新授权 USB'),
+                                      )
+                                    else if (isUsb)
+                                      FilledButton.tonalIcon(
+                                        onPressed: () =>
+                                            _loadDir(_currentPath),
+                                        icon: const Icon(
+                                            Icons.refresh_rounded,
+                                            size: 18),
+                                        label: const Text('重试连接'),
                                       ),
                                     OutlinedButton.icon(
                                       onPressed: _fallbackToSaf,

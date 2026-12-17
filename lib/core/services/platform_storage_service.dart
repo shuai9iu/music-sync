@@ -278,6 +278,20 @@ class PlatformStorageService {
         .toList();
   }
 
+  static Future<({List<String> dirs, int audioCount, bool hasManifest})>
+      usbInspectDirectory(String usbUri) async {
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'usbInspectDirectory',
+      {'usbUri': usbUri},
+    );
+    final rawDirs = res?['dirs'] as List<dynamic>? ?? const [];
+    return (
+      dirs: rawDirs.map((e) => e.toString()).toList(),
+      audioCount: (res?['audioCount'] as num?)?.toInt() ?? 0,
+      hasManifest: res?['hasManifest'] == true,
+    );
+  }
+
   static Future<List<String>> usbListDirectories(String usbUri) async {
     final raw = await _channel.invokeListMethod<dynamic>(
       'usbListDirectories',
