@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/services/platform_storage_service.dart';
@@ -541,7 +542,9 @@ class _AndroidDirectoryBrowserDialogState
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const CircularProgressIndicator(),
+                          LoadingIndicatorM3E(
+                            constraints: BoxConstraints.tight(const Size(44, 44)),
+                          ),
                           if (_authorizingUsb) ...[
                             const SizedBox(height: 12),
                             const Text(

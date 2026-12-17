@@ -47,6 +47,8 @@ dependencies:
   webview_flutter: ^4.14.1
   prism_ui:
     path: third_party/prism_ui
+  m3e_collection: ^0.3.7
+  material_new_shapes: ^1.0.0
 
 dev_dependencies:
   flutter_test:

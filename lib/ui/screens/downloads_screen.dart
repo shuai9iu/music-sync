@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/download_task.dart';
@@ -122,7 +123,11 @@ class DownloadsScreen extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             if (task.isActive)
-                              LinearProgressIndicator(value: task.progress),
+                              LinearProgressIndicatorM3E(
+                                value: task.progress,
+                                size: LinearProgressM3ESize.s,
+                                shape: ProgressM3EShape.wavy,
+                              ),
                             const SizedBox(height: 6),
                             Row(
                               children: [

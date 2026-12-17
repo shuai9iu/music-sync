@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 import 'package:path/path.dart' as p;
 
 import '../../app/app_state.dart';
@@ -1963,11 +1964,12 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                             Row(
                               children: [
                                 SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
+                                  width: 24,
+                                  height: 24,
+                                  child: LoadingIndicatorM3E(
                                     color: scheme.primary,
+                                    constraints:
+                                        BoxConstraints.tight(const Size(24, 24)),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -2042,10 +2044,10 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                     : 0.0,
                               ),
                               builder: (context, value, _) {
-                                return LinearProgressIndicator(
+                                return LinearProgressIndicatorM3E(
                                   value: progress.total > 0 ? value : null,
-                                  minHeight: 6,
-                                  borderRadius: BorderRadius.circular(999),
+                                  size: LinearProgressM3ESize.m,
+                                  shape: ProgressM3EShape.wavy,
                                 );
                               },
                             ),

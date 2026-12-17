@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 
 class AppTheme {
   static const Color defaultSeed = Color(0xFF3F51B5);
@@ -8,10 +9,11 @@ class AppTheme {
       seedColor: seedColor,
       brightness: brightness,
     );
-    return ThemeData(
+    final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       progressIndicatorTheme: const ProgressIndicatorThemeData(year2023: false),
+      sliderTheme: const SliderThemeData(year2023: false),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
@@ -34,7 +36,7 @@ class AppTheme {
         ),
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(22),
           side: BorderSide(
             color: scheme.outlineVariant.withValues(
               alpha: brightness == Brightness.light ? 0.8 : 0.55,
@@ -49,17 +51,16 @@ class AppTheme {
         filled: true,
         fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide.none,
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       ),
-      navigationBarTheme: NavigationBarThemeData(
+      navigationBarTheme: const NavigationBarThemeData(
         height: 68,
-        indicatorShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        indicatorShape: StadiumBorder(),
       ),
     );
+    return withM3ETheme(base);
   }
 }

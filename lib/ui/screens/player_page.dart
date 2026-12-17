@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/track.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -509,9 +511,11 @@ class _PlayerPageState extends State<PlayerPage> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Slider(
+        SliderM3E(
           value: posMs.toDouble(),
           max: totalMs.toDouble(),
+          size: SliderM3ESize.medium,
+          shapeFamily: SliderM3EShapeFamily.round,
           onChanged: (v) => player.seek(Duration(milliseconds: v.round())),
         ),
         Padding(
@@ -586,7 +590,7 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
             ),
             SizedBox(width: spacing),
-            _Md3PlayButton(
+            ExpressivePolygonPlayButton(
               size: playSize,
               isLoading: player.isLoading,
               isPlaying: player.isPlaying,
@@ -903,57 +907,6 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                 ),
               ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Md3PlayButton extends StatelessWidget {
-  const _Md3PlayButton({
-    required this.size,
-    required this.isLoading,
-    required this.isPlaying,
-    required this.onPressed,
-  });
-
-  final double size;
-  final bool isLoading;
-  final bool isPlaying;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(isPlaying ? 20 : size / 2);
-    return Material(
-      color: scheme.primary,
-      borderRadius: radius,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: isLoading ? null : onPressed,
-        borderRadius: radius,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          width: size,
-          height: size,
-          child: Center(
-            child: isLoading
-                ? SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: scheme.onPrimary,
-                    ),
-                  )
-                : Icon(
-                    isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    size: size * 0.52,
-                    color: scheme.onPrimary,
-                  ),
-          ),
         ),
       ),
     );

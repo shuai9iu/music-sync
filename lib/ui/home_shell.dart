@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 
 import '../app/app_state.dart';
 import '../core/services/update_service.dart';
@@ -8,6 +9,7 @@ import 'screens/player_page.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sync_manager_screen.dart';
 import 'widgets/cached_cover_image.dart';
+import 'widgets/expressive_shapes.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.appState});
@@ -263,6 +265,13 @@ class _MiniPlayerBar extends StatelessWidget {
         final track = player.currentTrack;
         final scheme = Theme.of(context).colorScheme;
 
+        final totalMs = player.duration.inMilliseconds > 0
+            ? player.duration.inMilliseconds
+            : (track != null && track.durationMs > 0 ? track.durationMs : 1);
+        final progressValue = track == null
+            ? 0.0
+            : (player.position.inMilliseconds / totalMs).clamp(0.0, 1.0);
+
         return Material(
           color: scheme.surfaceContainerHigh,
           child: InkWell(
@@ -275,10 +284,22 @@ class _MiniPlayerBar extends StatelessWidget {
                       ),
                     );
                   },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                children: [
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (track != null)
+                  LinearProgressIndicatorM3E(
+                    value: progressValue,
+                    size: LinearProgressM3ESize.s,
+                    shape: player.isPlaying
+                        ? ProgressM3EShape.wavy
+                        : ProgressM3EShape.flat,
+                  ),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    children: [
                   if (track != null)
                     CachedCoverImage(
                       url: track.coverUrl,
@@ -328,10 +349,8 @@ class _MiniPlayerBar extends StatelessWidget {
                     ),
                   ),
                   if (player.isLoading)
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                    LoadingIndicatorM3E(
+                      constraints: BoxConstraints.tight(const Size(28, 28)),
                     )
                   else ...[
                     if (player.error != null)
@@ -345,14 +364,16 @@ class _MiniPlayerBar extends StatelessWidget {
                         tooltip: '上一首',
                         icon: const Icon(Icons.skip_previous_rounded),
                       ),
-                    IconButton(
+                    ExpressivePolygonPlayButton(
+                      size: 38,
+                      isPlaying: player.isPlaying,
                       onPressed: track == null ? null : player.togglePlayPause,
-                      tooltip: player.isPlaying ? '暂停' : '播放',
-                      icon: Icon(
-                        player.isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
+                      backgroundColor: track == null
+                          ? scheme.surfaceContainerHighest
+                          : scheme.primaryContainer,
+                      foregroundColor: track == null
+                          ? scheme.onSurfaceVariant
+                          : scheme.onPrimaryContainer,
                     ),
                     if (player.hasNext)
                       IconButton(
@@ -363,6 +384,8 @@ class _MiniPlayerBar extends StatelessWidget {
                   ],
                 ],
               ),
+            ),
+              ],
             ),
           ),
         );
