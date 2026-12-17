@@ -55,4 +55,53 @@ class DownloadTask {
       status == DownloadStatus.resolving ||
       status == DownloadStatus.downloading ||
       status == DownloadStatus.processing;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'track': track.toJson(),
+        'targetDirectory': targetDirectory,
+        'requestedQuality': requestedQuality.id,
+        'filenameTemplate': filenameTemplate,
+        'status': status.name,
+        'receivedBytes': receivedBytes,
+        'totalBytes': totalBytes,
+        'actualQuality': actualQuality?.id,
+        'outputPath': outputPath,
+        'errorMessage': errorMessage,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory DownloadTask.fromJson(Map<String, dynamic> json) {
+    final statusName = json['status']?.toString();
+    var status = DownloadStatus.values.firstWhere(
+      (s) => s.name == statusName,
+      orElse: () => DownloadStatus.paused,
+    );
+    // Any in-flight task from a previous run becomes paused on restore.
+    if (status == DownloadStatus.queued ||
+        status == DownloadStatus.resolving ||
+        status == DownloadStatus.downloading ||
+        status == DownloadStatus.processing) {
+      status = DownloadStatus.paused;
+    }
+    final actualQ = json['actualQuality']?.toString();
+    return DownloadTask(
+      id: (json['id'] ?? '').toString(),
+      track: Track.fromJson(
+        (json['track'] as Map?)?.cast<String, dynamic>() ?? const {},
+      ),
+      targetDirectory: (json['targetDirectory'] ?? '').toString(),
+      requestedQuality: AudioQuality.fromId(json['requestedQuality']?.toString()),
+      filenameTemplate:
+          (json['filenameTemplate'] ?? '{artist} - {title}').toString(),
+      status: status,
+      receivedBytes: (json['receivedBytes'] as num?)?.toInt() ?? 0,
+      totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
+      actualQuality:
+          actualQ != null && actualQ.isNotEmpty ? AudioQuality.fromId(actualQ) : null,
+      outputPath: json['outputPath']?.toString(),
+      errorMessage: json['errorMessage']?.toString(),
+      createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? ''),
+    );
+  }
 }

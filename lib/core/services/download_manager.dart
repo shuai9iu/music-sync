@@ -19,7 +19,9 @@ class DownloadManager extends ChangeNotifier {
     required PlatformRegistry registry,
     Dio? dio,
     int maxConcurrent = 4,
+    void Function(List<DownloadTask> tasks)? onPersistTasks,
   })  : _registry = registry,
+        _onPersistTasks = onPersistTasks,
         _maxConcurrent = maxConcurrent.clamp(1, 32),
         _dio = dio ?? _buildDefaultDio();
 
@@ -41,6 +43,7 @@ class DownloadManager extends ChangeNotifier {
 
   final PlatformRegistry _registry;
   final Dio _dio;
+  final void Function(List<DownloadTask> tasks)? _onPersistTasks;
   int _maxConcurrent;
 
   final List<DownloadTask> _tasks = [];
@@ -48,6 +51,27 @@ class DownloadManager extends ChangeNotifier {
   final Map<String, CancelToken> _cancelTokens = {};
   int _activeWorkers = 0;
   DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _persistNow() {
+    _lastPersist = DateTime.now();
+    _onPersistTasks?.call(List<DownloadTask>.unmodifiable(_tasks));
+  }
+
+  void _persistThrottled() {
+    final now = DateTime.now();
+    if (now.difference(_lastPersist).inSeconds >= 2) {
+      _persistNow();
+    }
+  }
+
+  void restoreTasks(List<DownloadTask> tasks) {
+    if (tasks.isEmpty) return;
+    _tasks
+      ..clear()
+      ..addAll(tasks);
+    notifyListeners();
+  }
 
   void _notifyProgressThrottled() {
     final now = DateTime.now();
@@ -89,6 +113,7 @@ class DownloadManager extends ChangeNotifier {
     _tasks.insert(0, task);
     _pending.add(task);
     notifyListeners();
+    _persistNow();
     _pumpQueue();
     return task;
   }
@@ -122,6 +147,7 @@ class DownloadManager extends ChangeNotifier {
       task.status = DownloadStatus.paused;
       task.speedBytesPerSec = 0;
       notifyListeners();
+      _persistNow();
     }
   }
 
@@ -137,6 +163,7 @@ class DownloadManager extends ChangeNotifier {
     task.speedBytesPerSec = 0;
     _pending.add(task);
     notifyListeners();
+    _persistNow();
     _pumpQueue();
   }
 
@@ -149,6 +176,7 @@ class DownloadManager extends ChangeNotifier {
           t.status == DownloadStatus.paused,
     );
     notifyListeners();
+    _persistNow();
   }
 
   Future<void> removeTask(String taskId, {bool deleteFile = false}) async {
@@ -168,6 +196,7 @@ class DownloadManager extends ChangeNotifier {
     }
     _tasks.removeWhere((t) => t.id == taskId);
     notifyListeners();
+    _persistNow();
   }
 
   void _pumpQueue() {
@@ -273,6 +302,7 @@ class DownloadManager extends ChangeNotifier {
       task.outputPath = finalPath;
       task.status = DownloadStatus.completed;
       notifyListeners();
+      _persistNow();
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
         task.status = DownloadStatus.paused;
@@ -282,11 +312,13 @@ class DownloadManager extends ChangeNotifier {
       }
       task.speedBytesPerSec = 0;
       notifyListeners();
+      _persistNow();
     } catch (e) {
       task.status = DownloadStatus.failed;
       task.errorMessage = e.toString();
       task.speedBytesPerSec = 0;
       notifyListeners();
+      _persistNow();
     } finally {
       _cancelTokens.remove(task.id);
       _activeWorkers--;
@@ -362,6 +394,7 @@ class DownloadManager extends ChangeNotifier {
             lastTick = now;
             lastBytes = received;
             _notifyProgressThrottled();
+            _persistThrottled();
           }
         }
         sink.flushSync();

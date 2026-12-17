@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/app_settings.dart';
+import '../models/download_task.dart';
 import '../models/playlist.dart';
 import '../models/sync_target.dart';
 
@@ -155,5 +156,30 @@ class ConfigStore {
 
   Future<void> savePlaybackState(Map<String, dynamic> state) async {
     await _writeJson('playback_state.json', state);
+  }
+
+  Future<List<DownloadTask>> loadDownloadTasks() async {
+    final base = await getBaseDirectory();
+    final file = File(p.join(base.path, 'download_tasks.json'));
+    if (!await file.exists()) return [];
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(DownloadTask.fromJson)
+          .where((t) => t.id.isNotEmpty && t.track.songId.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveDownloadTasks(List<DownloadTask> tasks) async {
+    final capped = tasks.take(300).toList();
+    await _writeJson(
+      'download_tasks.json',
+      capped.map((t) => t.toJson()).toList(),
+    );
   }
 }

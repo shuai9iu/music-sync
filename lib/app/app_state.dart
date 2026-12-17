@@ -37,7 +37,10 @@ class AppState extends ChangeNotifier {
           BodianPlatform(),
           SodaPlatform(),
         ]);
-    _downloadManager = DownloadManager(registry: _registry);
+    _downloadManager = DownloadManager(
+      registry: _registry,
+      onPersistTasks: (tasks) => _configStore.saveDownloadTasks(tasks),
+    );
     _downloadManager.addListener(notifyListeners);
     _playerService = PlayerService(
       registry: _registry,
@@ -268,6 +271,10 @@ class AppState extends ChangeNotifier {
 
     _targets = await _configStore.loadSyncTargets();
     _bookmarkedPlaylists = await _configStore.loadBookmarkedPlaylists();
+    final savedDownloads = await _configStore.loadDownloadTasks();
+    if (savedDownloads.isNotEmpty) {
+      _downloadManager.restoreTasks(savedDownloads);
+    }
     final savedPlayback = await _configStore.loadPlaybackState();
     if (savedPlayback != null) {
       _playerService.restoreState(savedPlayback);
