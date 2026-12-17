@@ -431,6 +431,13 @@ class PlatformStorageService {
     }
   }
 
+  static Future<void> usbCancelWrite() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('usbCancelWrite');
+    } catch (_) {}
+  }
+
   static Future<bool> usbDelete(String usbUri, String fileName) async {
     try {
       return await _channel.invokeMethod<bool>(

@@ -148,6 +148,10 @@ class MainActivity : FlutterActivity() {
                             }
                         }.start()
                     }
+                    "usbCancelWrite" -> {
+                        usbOtgHelper.cancelCurrentWrite()
+                        result.success(true)
+                    }
                     "usbDelete" -> {
                         val uri = call.argument<String>("usbUri") ?: ""
                         val name = call.argument<String>("fileName") ?: ""

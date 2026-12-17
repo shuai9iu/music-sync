@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,6 +15,7 @@ import '../core/platform/platform_registry.dart';
 import '../core/services/config_store.dart';
 import '../core/services/device_sync_service.dart';
 import '../core/services/download_manager.dart';
+import '../core/services/platform_storage_service.dart';
 import '../core/services/player_service.dart';
 import '../core/services/update_service.dart';
 import '../core/utils/file_utils.dart';
@@ -114,6 +117,7 @@ class AppState extends ChangeNotifier {
 
   void cancelActiveSync() {
     _syncCancelToken?.cancel();
+    unawaited(PlatformStorageService.usbCancelWrite());
     notifyListeners();
   }
 

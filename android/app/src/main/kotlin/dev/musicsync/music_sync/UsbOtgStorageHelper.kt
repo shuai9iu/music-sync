@@ -25,6 +25,11 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     private val activeDevices = ConcurrentHashMap<String, UsbMassStorageDevice>()
     private val usbLock = Any()
+    private val writeCancelled = AtomicBoolean(false)
+
+    fun cancelCurrentWrite() {
+        writeCancelled.set(true)
+    }
 
     private fun deviceKey(vid: Int, pid: Int): String = "$vid:$pid"
 
@@ -112,7 +117,9 @@ class UsbOtgStorageHelper(private val context: Context) {
         val key = deviceKey(vendorId, productId)
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val cached = activeDevices[key]
-        if (cached != null && usbManager.hasPermission(cached.usbDevice) && cached.partitions.isNotEmpty()) {
+        val stillAttached = cached != null &&
+            usbManager.deviceList.values.any { it.deviceName == cached.usbDevice.deviceName }
+        if (stillAttached && usbManager.hasPermission(cached!!.usbDevice) && cached.partitions.isNotEmpty()) {
             return cached
         }
         val dev = UsbMassStorageDevice.getMassStorageDevices(context)
@@ -140,14 +147,32 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
+    private fun isNonRetryableUsbError(e: Exception): Boolean {
+        if (e is InterruptedException || writeCancelled.get()) return true
+        val msg = e.message ?: ""
+        return msg.contains("缺少 USB 设备访问权限") || msg.contains("未找到 USB 设备")
+    }
+
     private fun <T> withUsbRetry(vendorId: Int, productId: Int, block: () -> T): T {
         synchronized(usbLock) {
-            try {
-                return block()
-            } catch (e: Exception) {
-                invalidateDevice(vendorId, productId)
-                return block()
+            var lastError: Exception? = null
+            for (attempt in 0 until 3) {
+                try {
+                    return block()
+                } catch (e: Exception) {
+                    lastError = e
+                    if (isNonRetryableUsbError(e) || attempt == 2) {
+                        throw e
+                    }
+                    invalidateDevice(vendorId, productId)
+                    try {
+                        Thread.sleep(300L * (attempt + 1))
+                    } catch (ie: InterruptedException) {
+                        throw ie
+                    }
+                }
             }
+            throw lastError ?: IllegalStateException("USB 操作失败")
         }
     }
 
@@ -309,22 +334,44 @@ class UsbOtgStorageHelper(private val context: Context) {
     }
 
     fun writeFile(usbUri: String, fileName: String, localPath: String): Boolean {
+        writeCancelled.set(false)
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId) {
+            if (writeCancelled.get()) {
+                throw InterruptedException("USB 写入已取消")
+            }
             val dir = resolveDirectory(parsed, createMissing = true)
             val existing = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
             existing?.delete()
             val outFile = dir.createFile(fileName)
-            FileInputStream(localPath).use { input ->
-                UsbFileOutputStream(outFile).use { out ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
+            val chunkSize = try {
+                val dev = getOrInitDevice(parsed.vendorId, parsed.productId)
+                val fsChunk = dev.partitions.getOrNull(parsed.partitionIndex)?.fileSystem?.chunkSize ?: 32768
+                fsChunk.coerceIn(4096, 32768)
+            } catch (_: Exception) {
+                16384
+            }
+            try {
+                FileInputStream(localPath).use { input ->
+                    UsbFileOutputStream(outFile).use { out ->
+                        val buf = ByteArray(chunkSize)
+                        while (true) {
+                            if (writeCancelled.get()) {
+                                throw InterruptedException("USB 写入已取消")
+                            }
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
                     }
-                    out.flush()
                 }
+            } catch (e: Exception) {
+                try {
+                    outFile.delete()
+                } catch (_: Exception) {
+                }
+                throw e
             }
             true
         }

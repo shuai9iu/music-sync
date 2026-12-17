@@ -1093,6 +1093,10 @@ class DeviceSyncService {
                   fileName: destName,
                   localPath: artifact.path,
                 );
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  wasCancelled = true;
+                  break;
+                }
                 if (!ok) {
                   throw StateError('USB 直连写入失败：$destName');
                 }
@@ -1103,6 +1107,10 @@ class DeviceSyncService {
                   localPath: artifact.path,
                   mimeType: AudioIntegrity.mimeTypeForExtension(finalExt),
                 );
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  wasCancelled = true;
+                  break;
+                }
                 if (!ok) {
                   throw StateError('SAF 写入失败：$destName');
                 }
@@ -1111,6 +1119,10 @@ class DeviceSyncService {
                 final tmpDest = File('${destFile.path}.sync.tmp');
                 await artifact.copy(tmpDest.path);
                 await tmpDest.rename(destFile.path);
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  wasCancelled = true;
+                  break;
+                }
               }
 
               // Clean up previous format file (e.g. old .mp3 replaced by .flac)
