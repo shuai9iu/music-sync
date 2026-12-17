@@ -287,14 +287,18 @@ class _MiniPlayerBar extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (track != null)
-                  LinearProgressIndicatorM3E(
-                    value: progressValue,
-                    size: LinearProgressM3ESize.s,
-                    shape: player.isPlaying
-                        ? ProgressM3EShape.wavy
-                        : ProgressM3EShape.flat,
-                  ),
+                SizedBox(
+                  height: 6,
+                  child: track == null
+                      ? const SizedBox.shrink()
+                      : LinearProgressIndicatorM3E(
+                          value: player.isLoading ? 0.0 : progressValue,
+                          size: LinearProgressM3ESize.s,
+                          shape: (player.isPlaying && !player.isLoading)
+                              ? ProgressM3EShape.wavy
+                              : ProgressM3EShape.flat,
+                        ),
+                ),
                 Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

@@ -177,11 +177,13 @@ class PlayerService extends ChangeNotifier {
     if (_player != null) return _player!;
     final player = AudioPlayer();
     _posSub = player.onPositionChanged.listen((d) {
+      if (_isLoading) return;
       _position = d;
       notifyListeners();
       _persistStateThrottled();
     });
     _durSub = player.onDurationChanged.listen((d) {
+      if (_isLoading) return;
       _duration = d;
       notifyListeners();
     });

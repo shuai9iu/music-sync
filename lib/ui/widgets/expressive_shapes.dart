@@ -231,3 +231,235 @@ class ExpressiveSegmentedGroup extends StatelessWidget {
     return BorderRadius.circular(innerRadius);
   }
 }
+
+/// Material 3 Expressive wavy media seek slider (animated sine-wave active track
+/// when playing, flattens when paused, vertical pill thumb, and end stop dot).
+class WavySeekSlider extends StatefulWidget {
+  const WavySeekSlider({
+    super.key,
+    required this.value,
+    required this.max,
+    required this.isPlaying,
+    required this.onChanged,
+  });
+
+  final double value;
+  final double max;
+  final bool isPlaying;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<WavySeekSlider> createState() => _WavySeekSliderState();
+}
+
+class _WavySeekSliderState extends State<WavySeekSlider>
+    with TickerProviderStateMixin {
+  late final AnimationController _phaseCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+  late final AnimationController _ampCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: widget.isPlaying ? 1.0 : 0.0,
+  );
+  bool _dragging = false;
+  double? _dragFraction;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isPlaying) {
+      _phaseCtrl.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant WavySeekSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isPlaying != oldWidget.isPlaying) {
+      if (widget.isPlaying) {
+        _ampCtrl.forward();
+        if (!_phaseCtrl.isAnimating) _phaseCtrl.repeat();
+      } else {
+        _ampCtrl.reverse();
+        _phaseCtrl.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _phaseCtrl.dispose();
+    _ampCtrl.dispose();
+    super.dispose();
+  }
+
+  void _seekFromLocalDx(double dx, double width) {
+    const pad = 10.0;
+    final usable = (width - pad * 2).clamp(1.0, double.infinity);
+    final frac = ((dx - pad) / usable).clamp(0.0, 1.0);
+    setState(() => _dragFraction = frac);
+    widget.onChanged(frac * (widget.max > 0 ? widget.max : 1.0));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final safeMax = widget.max > 0 ? widget.max : 1.0;
+    final frac = _dragFraction ?? (widget.value / safeMax).clamp(0.0, 1.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => _seekFromLocalDx(d.localPosition.dx, w),
+          onTapUp: (_) => setState(() => _dragFraction = null),
+          onHorizontalDragStart: (d) {
+            setState(() => _dragging = true);
+            _seekFromLocalDx(d.localPosition.dx, w);
+          },
+          onHorizontalDragUpdate: (d) => _seekFromLocalDx(d.localPosition.dx, w),
+          onHorizontalDragEnd: (_) {
+            setState(() {
+              _dragging = false;
+              _dragFraction = null;
+            });
+          },
+          onHorizontalDragCancel: () {
+            setState(() {
+              _dragging = false;
+              _dragFraction = null;
+            });
+          },
+          child: SizedBox(
+            height: 36,
+            width: double.infinity,
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_phaseCtrl, _ampCtrl]),
+              builder: (context, _) {
+                return CustomPaint(
+                  painter: _WavySeekPainter(
+                    fraction: frac,
+                    phase: _phaseCtrl.value * math.pi * 2,
+                    amplitude: 3.2 * Curves.easeOutCubic.transform(_ampCtrl.value),
+                    activeColor: scheme.primary,
+                    trackColor: scheme.surfaceContainerHighest,
+                    dragging: _dragging,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _WavySeekPainter extends CustomPainter {
+  _WavySeekPainter({
+    required this.fraction,
+    required this.phase,
+    required this.amplitude,
+    required this.activeColor,
+    required this.trackColor,
+    required this.dragging,
+  });
+
+  final double fraction;
+  final double phase;
+  final double amplitude;
+  final Color activeColor;
+  final Color trackColor;
+  final bool dragging;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const pad = 10.0;
+    const gap = 7.0;
+    const strokeW = 4.0;
+    final cy = size.height / 2;
+    final left = pad;
+    final right = math.max(left + 1, size.width - pad);
+    final thumbX = left + (right - left) * fraction;
+
+    // 1. Inactive flat track (after thumb gap)
+    final trackStart = thumbX + gap;
+    if (trackStart < right) {
+      final trackPaint = Paint()
+        ..color = trackColor
+        ..strokeWidth = strokeW
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(trackStart, cy), Offset(right, cy), trackPaint);
+    }
+
+    // Stop dot at right end
+    canvas.drawCircle(
+      Offset(right, cy),
+      2.2,
+      Paint()..color = activeColor,
+    );
+
+    // 2. Active wavy track (before thumb gap)
+    final activeEnd = math.max(left, thumbX - gap);
+    if (activeEnd > left + 1) {
+      final activePaint = Paint()
+        ..color = activeColor
+        ..strokeWidth = strokeW
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+
+      if (amplitude <= 0.1) {
+        canvas.drawLine(Offset(left, cy), Offset(activeEnd, cy), activePaint);
+      } else {
+        final path = Path();
+        const wavelength = 24.0;
+        const step = 2.0;
+        for (var x = left; x <= activeEnd; x += step) {
+          final dist = x - left;
+          // Taper wave smoothly at both ends
+          final edgeFade = math.min(
+            1.0,
+            math.min(dist / 8.0, (activeEnd - x) / 8.0),
+          ).clamp(0.0, 1.0);
+          final y = cy +
+              math.sin((dist / wavelength) * math.pi * 2 - phase) *
+                  amplitude *
+                  edgeFade;
+          if (x == left) {
+            path.moveTo(x, y);
+          } else {
+            path.lineTo(x, y);
+          }
+        }
+        path.lineTo(activeEnd, cy);
+        canvas.drawPath(path, activePaint);
+      }
+    }
+
+    // 3. Expressive vertical pill thumb handle
+    final thumbW = dragging ? 6.0 : 4.5;
+    final thumbH = dragging ? 26.0 : 22.0;
+    final thumbRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(thumbX, cy),
+        width: thumbW,
+        height: thumbH,
+      ),
+      Radius.circular(thumbW / 2),
+    );
+    canvas.drawRRect(thumbRect, Paint()..color = activeColor);
+  }
+
+  @override
+  bool shouldRepaint(covariant _WavySeekPainter old) =>
+      old.fraction != fraction ||
+      old.phase != phase ||
+      old.amplitude != amplitude ||
+      old.activeColor != activeColor ||
+      old.trackColor != trackColor ||
+      old.dragging != dragging;
+}

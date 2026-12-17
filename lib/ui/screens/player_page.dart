@@ -511,11 +511,10 @@ class _PlayerPageState extends State<PlayerPage> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SliderM3E(
+        WavySeekSlider(
           value: posMs.toDouble(),
           max: totalMs.toDouble(),
-          size: SliderM3ESize.medium,
-          shapeFamily: SliderM3EShapeFamily.round,
+          isPlaying: player.isPlaying && !player.isLoading,
           onChanged: (v) => player.seek(Duration(milliseconds: v.round())),
         ),
         Padding(

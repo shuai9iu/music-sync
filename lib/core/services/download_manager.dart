@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -20,11 +21,23 @@ class DownloadManager extends ChangeNotifier {
     int maxConcurrent = 4,
   })  : _registry = registry,
         _maxConcurrent = maxConcurrent.clamp(1, 8),
-        _dio = dio ??
-            Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 15),
-              receiveTimeout: const Duration(minutes: 5),
-            ));
+        _dio = dio ?? _buildDefaultDio();
+
+  static Dio _buildDefaultDio() {
+    final client = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 12),
+      receiveTimeout: const Duration(seconds: 45),
+    ));
+    if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
+      (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+        final http = HttpClient();
+        http.maxConnectionsPerHost = 16;
+        http.idleTimeout = const Duration(seconds: 15);
+        return http;
+      };
+    }
+    return client;
+  }
 
   final PlatformRegistry _registry;
   final Dio _dio;
@@ -34,6 +47,15 @@ class DownloadManager extends ChangeNotifier {
   final Queue<DownloadTask> _pending = Queue();
   final Map<String, CancelToken> _cancelTokens = {};
   int _activeWorkers = 0;
+  DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _notifyProgressThrottled() {
+    final now = DateTime.now();
+    if (now.difference(_lastProgressNotify).inMilliseconds >= 250) {
+      _lastProgressNotify = now;
+      notifyListeners();
+    }
+  }
 
   List<DownloadTask> get tasks => List.unmodifiable(_tasks);
   int get activeCount => _activeWorkers;
@@ -320,7 +342,7 @@ class DownloadManager extends ChangeNotifier {
             task.speedBytesPerSec = delta * 1000 / elapsedMs;
             lastTick = now;
             lastBytes = received;
-            notifyListeners();
+            _notifyProgressThrottled();
           }
         }
         sink.flushSync();
