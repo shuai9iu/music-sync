@@ -1894,7 +1894,7 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(
-                                    keepCache ? '本地缓存复用' : '省空间直写',
+                                    keepCache ? '电脑留缓存' : '省空间直写',
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,
@@ -1908,8 +1908,8 @@ class _SyncManagerScreenState extends State<SyncManagerScreen> {
                           const SizedBox(height: 2),
                           Text(
                             compact
-                                ? '${keepCache ? '缓存复用' : '省空间直写'} · 按歌单增量同步'
-                                : '按目录内 .music-sync.json 清单增量比对，仅补传新增歌曲（可在设置切换缓存模式）',
+                                ? '${keepCache ? '留缓存' : '直写设备'} · 只补新歌不重复拷'
+                                : '每次插上设备只补新歌，不重复拷（可在设置切换是否留缓存）',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

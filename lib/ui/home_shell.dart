@@ -223,6 +223,7 @@ class _HomeShellState extends State<HomeShell> {
                   Expanded(
                     child: _FadeIndexedStack(
                       index: _index,
+                      axis: wide ? Axis.vertical : Axis.horizontal,
                       children: pages,
                     ),
                   ),
@@ -401,10 +402,12 @@ class _MiniPlayerBar extends StatelessWidget {
 class _FadeIndexedStack extends StatefulWidget {
   const _FadeIndexedStack({
     required this.index,
+    required this.axis,
     required this.children,
   });
 
   final int index;
+  final Axis axis;
   final List<Widget> children;
 
   @override
@@ -445,7 +448,9 @@ class _FadeIndexedStackState extends State<_FadeIndexedStack>
       opacity: Tween<double>(begin: 0.0, end: 1.0).animate(curved),
       child: SlideTransition(
         position: Tween<Offset>(
-          begin: Offset(0, 0.025 * _direction),
+          begin: widget.axis == Axis.horizontal
+              ? Offset(0.04 * _direction, 0)
+              : Offset(0, 0.025 * _direction),
           end: Offset.zero,
         ).animate(curved),
         child: IndexedStack(

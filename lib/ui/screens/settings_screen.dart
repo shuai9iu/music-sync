@@ -263,8 +263,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SliderM3E(
                   value: s.maxConcurrentDownloads.toDouble(),
                   min: 1,
-                  max: 8,
-                  divisions: 7,
+                  max: 32,
+                  divisions: 31,
                   label: '${s.maxConcurrentDownloads}',
                   size: SliderM3ESize.medium,
                   shapeFamily: SliderM3EShapeFamily.round,

@@ -20,7 +20,7 @@ class DownloadManager extends ChangeNotifier {
     Dio? dio,
     int maxConcurrent = 4,
   })  : _registry = registry,
-        _maxConcurrent = maxConcurrent.clamp(1, 8),
+        _maxConcurrent = maxConcurrent.clamp(1, 32),
         _dio = dio ?? _buildDefaultDio();
 
   static Dio _buildDefaultDio() {
@@ -31,7 +31,7 @@ class DownloadManager extends ChangeNotifier {
     if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
       (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
         final http = HttpClient();
-        http.maxConnectionsPerHost = 16;
+        http.maxConnectionsPerHost = 32;
         http.idleTimeout = const Duration(seconds: 15);
         return http;
       };
@@ -62,7 +62,7 @@ class DownloadManager extends ChangeNotifier {
   int get maxConcurrent => _maxConcurrent;
 
   void setMaxConcurrent(int value) {
-    _maxConcurrent = value.clamp(1, 8);
+    _maxConcurrent = value.clamp(1, 32);
     _pumpQueue();
   }
 

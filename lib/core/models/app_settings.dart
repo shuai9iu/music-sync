@@ -89,7 +89,7 @@ class AppSettings {
       preferredQuality:
           AudioQuality.fromId(json['preferredQuality'] as String?),
       maxConcurrentDownloads:
-          ((json['maxConcurrentDownloads'] as num?)?.toInt() ?? 4).clamp(1, 8),
+          ((json['maxConcurrentDownloads'] as num?)?.toInt() ?? 4).clamp(1, 32),
       filenameTemplate:
           json['filenameTemplate'] as String? ?? '{artist} - {title}',
       themeMode: theme,
