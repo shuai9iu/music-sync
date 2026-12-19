@@ -30,9 +30,11 @@ class _Adapter implements MusicPlatformAdapter {
   String get id => 'test';
   final playlists = <String, List<Track>>{};
   final incomplete = <String>{};
+  Future<void>? playlistGate;
 
   @override
   Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
+    await playlistGate;
     final tracks = playlists[playlistId];
     if (tracks == null) throw PlatformException('需要登录');
     return PlaylistDetail(
@@ -142,6 +144,38 @@ void main() {
       ),
     );
   }
+
+  test(
+    'stopping a check returns while the online playlist is still loading',
+    () async {
+      final loading = Completer<void>();
+      adapter.playlistGate = loading.future;
+      adapter.playlists['waiting'] = [_track];
+      final checkingPlaylist = Completer<void>();
+      final token = SyncCancelToken();
+      final plan = sync.buildPlan(
+        repoRoot: temporary.path,
+        target: target(['waiting']),
+        cancelToken: token,
+        onProgress: (progress) {
+          if (progress.currentItem == 'waiting' &&
+              !checkingPlaylist.isCompleted) {
+            expect(progress.phase, SyncProgressPhase.checking);
+            checkingPlaylist.complete();
+          }
+        },
+      );
+      final stopped = expectLater(plan, throwsA(isA<SyncCancelledException>()));
+      await checkingPlaylist.future;
+      token.cancel();
+      try {
+        await stopped.timeout(const Duration(seconds: 2));
+      } finally {
+        loading.complete();
+      }
+      expect(await folder.size(DeviceManifest.filename), isNull);
+    },
+  );
 
   test('UTF-8 BOM and UTF-16 old manifests upgrade only when saved', () async {
     final json = jsonEncode({
@@ -273,7 +307,20 @@ void main() {
       expect(find.text('设备已有 1 / 1 首'), findsOneWidget);
       app.setSyncChecking('fixture', '正在检查歌单和设备文件');
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.byType(LoadingIndicatorM3E), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('停止检查'), findsOneWidget);
+      expect(
+        tester
+            .widget<ButtonM3E>(
+              find.ancestor(
+                of: find.text('切换设备'),
+                matching: find.byType(ButtonM3E),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(find.text('添加歌单'), findsNothing);
       expect(find.byIcon(Icons.manage_search_rounded), findsOneWidget);
       expect(find.textContaining('0 / 1'), findsNothing);
       app.hideSyncCheckProgress();
@@ -639,7 +686,9 @@ void main() {
       expect(plan.canFinishAtCheck(document), isTrue);
       expect(await sync.finishPlaylistCheck(plan, folder), isTrue);
       final after = await DeviceManifest.load(folder);
-      expect(after.data['tracks'], beforeTracks);
+      expect(after.data['tracks'], {
+        'test:1': {...beforeTracks['test:1'] as Map, 'metadata_complete': true},
+      });
       expect(after.data['playlists'][0]['track_ids'], ['test:1']);
       expect(after.data['ownership_verified'], isTrue);
       expect(await audioFile.readAsBytes(), taggedAudio);

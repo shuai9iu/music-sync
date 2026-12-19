@@ -420,7 +420,12 @@ class PlayerService extends ChangeNotifier {
     }
     if (request.method != 'HEAD') {
       await response.addStream(
-        audio.folder.readStream(audio.name, end + 1, offset: start),
+        audio.folder.readStream(
+          audio.name,
+          end + 1,
+          offset: start,
+          forPlayback: audio.folder.isUsb,
+        ),
       );
     }
     await response.close();

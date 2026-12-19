@@ -158,7 +158,10 @@ void main() {
   });
 
   test('UpdateService uses the Flutter build version', () {
-    expect(UpdateService.currentVersion, '0.0.6-beta.8');
+    final declaredVersion = RegExp(r'^version: ([^+\s]+)', multiLine: true)
+        .firstMatch(File('pubspec.yaml').readAsStringSync())!
+        .group(1);
+    expect(UpdateService.currentVersion, declaredVersion);
     expect(UpdateService.currentVersion, matches(RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')));
     expect(UpdateService.currentVersion, isNot('0.0.1'));
   });
@@ -168,13 +171,13 @@ void main() {
       {'tag_name': 'v0.0.4', 'name': 'Old stable', 'html_url': 'https://example.test/stable'},
       {'tag_name': 'v0.0.6-beta.4', 'name': 'Older beta', 'html_url': 'https://example.test/beta4'},
       {'tag_name': 'v0.0.6-beta.5', 'name': 'Newest beta', 'html_url': 'https://example.test/beta5'},
-      {'tag_name': 'v0.0.6-beta.9', 'name': 'Next beta', 'html_url': 'https://example.test/beta9'},
+      {'tag_name': 'v8.0.0-beta.10', 'name': 'Next beta', 'html_url': 'https://example.test/beta10'},
       {'tag_name': 'v9.0.0', 'draft': true, 'name': 'Unpublished draft'},
     ]);
 
-    expect(release?.tagName, 'v0.0.6-beta.9');
+    expect(release?.tagName, 'v8.0.0-beta.10');
     expect(release?.name, 'Next beta');
-    expect(release?.htmlUrl, 'https://example.test/beta9');
+    expect(release?.htmlUrl, 'https://example.test/beta10');
     expect(release?.hasUpdate, isTrue);
   });
 

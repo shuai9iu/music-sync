@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'audio_quality.dart';
 import 'playlist.dart';
 import 'track.dart';
@@ -77,15 +79,41 @@ class SyncTarget {
 
 class SyncCancelToken {
   bool _cancelled = false;
+  final Completer<void> _cancelledSignal = Completer<void>();
   bool get isCancelled => _cancelled;
-  void cancel() => _cancelled = true;
+  Future<void> get whenCancelled => _cancelledSignal.future;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _cancelledSignal.complete();
+  }
+
+  Future<T> waitFor<T>(Future<T> operation) => Future.any([
+    operation,
+    whenCancelled.then<T>((_) => throw const SyncCancelledException()),
+  ]);
+
+  void throwIfCancelled() {
+    if (_cancelled) throw const SyncCancelledException();
+  }
 }
+
+class SyncCancelledException implements Exception {
+  const SyncCancelledException();
+
+  @override
+  String toString() => '同步已停止';
+}
+
+enum SyncProgressPhase { checking, transferring }
 
 class SyncProgress {
   const SyncProgress({
     required this.stage,
     required this.completed,
     required this.total,
+    this.phase = SyncProgressPhase.transferring,
     this.currentItem = '',
     this.copiedCount = 0,
     this.skippedCount = 0,
@@ -102,6 +130,7 @@ class SyncProgress {
   final String stage;
   final int completed;
   final int total;
+  final SyncProgressPhase phase;
   final String currentItem;
   final int copiedCount;
   final int skippedCount;

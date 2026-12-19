@@ -497,7 +497,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   }
 
   Future<void> _scan() async {
-    if (_disconnected || _migrating) return;
+    if (_disconnected || _migrating || widget.app.isSyncing) return;
     final id = ++_scanId;
     bool current() => mounted && id == _scanId;
     setState(() {
@@ -673,7 +673,12 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         content: Text(userFacingDeviceError(text)),
         duration: const Duration(seconds: 8),
         action: reconnect
-            ? SnackBarAction(label: '重新连接', onPressed: widget.onSwitchDevice)
+            ? SnackBarAction(
+                label: '重新连接',
+                onPressed: () {
+                  if (!widget.app.isSyncing) widget.onSwitchDevice();
+                },
+              )
             : null,
       ),
     );
@@ -732,6 +737,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           : folder.relativePath.split('/').last);
 
   Future<void> _addFolder({DeviceFolder? selectedFolder}) async {
+    if (widget.app.isSyncing) return;
     final folder =
         selectedFolder ??
         await DeviceLibraryView.pickFolder(context, widget.root);
@@ -768,25 +774,31 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   }
 
   Future<void> _sync(DeviceFolder folder, DeviceManifest document) async {
-    if (widget.app.isSyncing) return;
+    if (widget.app.isSyncing || _scanning || _migrating || _disconnected)
+      return;
     final target = widget.app.syncService.targetFromManifest(
       folder.location,
       document,
     );
     widget.app.setSyncChecking(target.id, '正在检查歌单和设备文件');
+    final token = widget.app.syncCancelToken!;
+    var refresh = false;
     try {
-      final latest = await widget.app.syncService.readManifest(folder.location);
-      if (latest.revision != document.revision) throw StateError('设备配置已变化，请刷新');
+      await folder.beginWrites();
+      token.throwIfCancelled();
       final plan = await widget.app.syncService.buildPlan(
         repoRoot: widget.app.settings.repositoryDirectory,
         target: target,
         expectedManifest: document,
+        cancelToken: token,
+        onProgress: widget.app.updateSyncProgress,
       );
+      token.throwIfCancelled();
       if (!mounted) return;
       var playlistRecordsUpdated = false;
-      if (plan.canFinishAtCheck(latest)) {
+      if (plan.canFinishAtCheck(document)) {
         playlistRecordsUpdated = await widget.app.syncService
-            .finishPlaylistCheck(plan, folder);
+            .finishPlaylistCheck(plan, folder, cancelToken: token);
         if (!mounted) return;
         if (playlistRecordsUpdated) {
           final updated = await DeviceManifest.load(folder);
@@ -797,6 +809,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           );
         }
       }
+      token.throwIfCancelled();
       widget.app.hideSyncCheckProgress();
       final confirmed = await showDeviceDialog<bool>(
         context: context,
@@ -832,6 +845,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             false;
       }
       if (!mounted) return;
+      token.throwIfCancelled();
       final result = await widget.app.runSingleSync(
         target: target,
         plan: plan,
@@ -840,9 +854,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         storage: folder,
       );
       _notice(
-        '已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
+        '${result.cancelled ? '已停止同步 · ' : ''}已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
       );
-      if (mounted && result.failedTracks.isNotEmpty) {
+      if (mounted && !result.cancelled && result.failedTracks.isNotEmpty) {
         await showDeviceDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -869,12 +883,13 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           ),
         );
       }
-      if (mounted) await _scan();
+      refresh = !result.cancelled;
     } catch (error) {
-      _notice('$error');
+      _notice(token.isCancelled ? '已停止同步' : '$error');
     } finally {
       widget.app.clearSyncChecking();
     }
+    if (mounted && refresh) await _scan();
   }
 
   Future<bool?> _confirmSyncRemoval({
@@ -996,7 +1011,12 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     );
   }
 
-  Widget _playlistTile(DeviceFolder folder, DeviceManifest doc, Map row) {
+  Widget _playlistTile(
+    DeviceFolder folder,
+    DeviceManifest doc,
+    Map row, {
+    required bool enabled,
+  }) {
     final summary = PlaylistSummary.fromJson(Map<String, dynamic>.from(row));
     final orderedIds = row['track_ids'];
     final hasOrder = orderedIds is List;
@@ -1056,6 +1076,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           ),
           PopupMenuButton<String>(
             tooltip: '歌单操作',
+            enabled: enabled,
             onSelected: (_) =>
                 _removePlaylistBinding(folder, doc, summary.uniqueKey),
             itemBuilder: (_) => const [
@@ -1228,6 +1249,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     DeviceManifest document,
     String playlistKey,
   ) async {
+    if (widget.app.isSyncing) return;
     final deleteUnreferencedAudio = await _confirmSyncRemoval(
       title: '移除同步歌单？',
       description: '将从此文件夹移除此同步歌单。你可以同时删除只属于它且能确认归属的歌曲，其他歌单共用的歌曲会保留。',
@@ -1311,7 +1333,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                             variant: IconButtonM3EVariant.tonal,
                             size: IconButtonM3ESize.sm,
                             tooltip: '检查并同步',
-                            onPressed: enabled
+                            onPressed: enabled && !_scanning
                                 ? () => _sync(folder, doc)
                                 : null,
                             icon: const Icon(Icons.sync_rounded),
@@ -1324,6 +1346,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                             borderRadius: BorderRadius.circular(20),
                           ),
                           onSelected: (action) async {
+                            if (widget.app.isSyncing) return;
                             if (action == 'edit') {
                               final saved = await widget.editConfig(
                                 widget.app.syncService.targetFromManifest(
@@ -1405,7 +1428,12 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           'playlist:${folder.location}:${row['platformId']}:${row['playlistId']}',
                         ),
                         index: index,
-                        child: _playlistTile(folder, doc, row),
+                        child: _playlistTile(
+                          folder,
+                          doc,
+                          row,
+                          enabled: enabled,
+                        ),
                       ),
               ],
             ),
@@ -1484,6 +1512,49 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       child: SizedBox.square(
         dimension: 40,
         child: Icon(icon, size: 22, color: colors.onPrimaryContainer),
+      ),
+    );
+  }
+
+  Widget _syncStatus(BuildContext context, SyncProgress progress) {
+    final checking = progress.phase == SyncProgressPhase.checking;
+    final stopping = widget.app.syncCancelToken?.isCancelled == true;
+    final total = progress.total;
+    final completed = total > 0 ? progress.completed.clamp(0, total) : 0;
+    return Padding(
+      key: ValueKey(progress.phase),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Column(
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: _tonalIcon(
+              context,
+              checking ? Icons.manage_search_rounded : Icons.sync_rounded,
+            ),
+            title: Text(stopping ? '正在停止…' : progress.stage),
+            subtitle: Text(
+              [
+                if (total > 0) '$completed / $total${checking ? '' : ' 首'}',
+                if (!checking && progress.downloadBytesPerSecond > 0)
+                  '下载 ${(progress.downloadBytesPerSecond / 1024).round()} KB/s',
+                if (!checking && progress.transferBytesPerSecond > 0)
+                  '写入 ${(progress.transferBytesPerSecond / 1024).round()} KB/s',
+                if (progress.currentItem.isNotEmpty) progress.currentItem,
+              ].join(' · '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: TextButton.icon(
+              onPressed: stopping ? null : widget.app.cancelActiveSync,
+              icon: const Icon(Icons.stop_rounded),
+              label: Text(checking ? '停止检查' : '停止传输'),
+            ),
+          ),
+          LinearProgressIndicator(
+            value: stopping || total == 0 ? null : completed / total,
+          ),
+        ],
       ),
     );
   }
@@ -1609,38 +1680,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               duration: const Duration(milliseconds: 220),
               child: progress == null
                   ? const SizedBox.shrink(key: ValueKey('idle'))
-                  : widget.app.syncCancelToken == null
-                  ? ListTile(
-                      key: const ValueKey('checking'),
-                      leading: _tonalIcon(context, Icons.manage_search_rounded),
-                      title: Text(progress.stage),
-                      subtitle: const Text('正在对照歌单和设备里已有的歌曲'),
-                      trailing: const LoadingIndicatorM3E(
-                        constraints: BoxConstraints.tightFor(
-                          width: 30,
-                          height: 30,
-                        ),
-                      ),
-                    )
-                  : ListTile(
-                      key: const ValueKey('transferring'),
-                      leading: _tonalIcon(context, Icons.sync_rounded),
-                      title: Text(progress.stage),
-                      subtitle: Text(
-                        [
-                          '${progress.completed} / ${progress.total} 首',
-                          if (progress.downloadBytesPerSecond > 0)
-                            '下载 ${(progress.downloadBytesPerSecond / 1024).round()} KB/s',
-                          if (progress.transferBytesPerSecond > 0)
-                            '写入 ${(progress.transferBytesPerSecond / 1024).round()} KB/s',
-                        ].join(' · '),
-                      ),
-                      trailing: TextButton.icon(
-                        onPressed: widget.app.cancelActiveSync,
-                        icon: const Icon(Icons.stop_rounded),
-                        label: const Text('停止'),
-                      ),
-                    ),
+                  : _syncStatus(context, progress),
             ),
             Expanded(
               child: Stack(

@@ -110,26 +110,40 @@ class AppState extends ChangeNotifier {
   }
 
   void setSyncChecking(String targetId, String stage) {
+    _syncCancelToken ??= SyncCancelToken();
     _syncingTargetId = targetId;
-    _syncProgress = SyncProgress(stage: stage, completed: 0, total: 1);
+    _syncProgress = SyncProgress(
+      stage: stage,
+      completed: 0,
+      total: 0,
+      phase: SyncProgressPhase.checking,
+    );
     notifyListeners();
   }
 
   void hideSyncCheckProgress() {
-    if (_syncCancelToken != null || _syncProgress == null) return;
+    if (_syncProgress == null) return;
     _syncProgress = null;
     notifyListeners();
   }
 
   void clearSyncChecking() {
-    if (_syncCancelToken != null) return;
+    _syncCancelToken = null;
     _syncingTargetId = null;
     _syncProgress = null;
     notifyListeners();
   }
 
+  void updateSyncProgress(SyncProgress progress) {
+    if (_syncingTargetId == null) return;
+    _syncProgress = progress;
+    notifyListeners();
+  }
+
   void cancelActiveSync() {
-    _syncCancelToken?.cancel();
+    final token = _syncCancelToken;
+    if (token == null || token.isCancelled) return;
+    token.cancel();
     unawaited(PlatformStorageService.usbCancelWrite());
     notifyListeners();
   }
@@ -141,14 +155,18 @@ class AppState extends ChangeNotifier {
     bool approveLargeDeletion = false,
     DeviceFolder? storage,
   }) async {
-    final token = SyncCancelToken();
-    _syncCancelToken = token;
+    final needsSetup = _syncCancelToken == null;
+    final token = _syncCancelToken ??= SyncCancelToken();
     _syncingTargetId = target.id;
     _lastSyncSummary = null;
     _lastSyncFailedTracks = const [];
+    _syncProgress = const SyncProgress(stage: '正在准备同步', completed: 0, total: 0);
     notifyListeners();
 
     try {
+      if (needsSetup) {
+        await (storage ?? DeviceFolder(target.targetPath)).beginWrites();
+      }
       final result = await _syncService.executeSync(
         repoRoot: _settings.repositoryDirectory,
         plan: plan,
@@ -174,10 +192,7 @@ class AppState extends ChangeNotifier {
       _lastSyncSummary = '「${target.name}」同步失败：$e';
       rethrow;
     } finally {
-      _syncCancelToken = null;
-      _syncingTargetId = null;
-      _syncProgress = null;
-      notifyListeners();
+      if (needsSetup) clearSyncChecking();
     }
   }
 
@@ -194,6 +209,7 @@ class AppState extends ChangeNotifier {
     final snapshot = List<SyncTarget>.from(_targets);
     final token = SyncCancelToken();
     _syncCancelToken = token;
+    _syncingTargetId = snapshot.isEmpty ? null : snapshot.first.id;
     _lastSyncSummary = null;
     _lastSyncFailedTracks = const [];
 
@@ -215,12 +231,20 @@ class AppState extends ChangeNotifier {
           stage: '正在检查「${target.name}」…',
           completed: 0,
           total: 1,
+          phase: SyncProgressPhase.checking,
         );
         notifyListeners();
 
+        await DeviceFolder(target.targetPath).beginWrites();
+        token.throwIfCancelled();
         final plan = await _syncService.buildPlan(
           repoRoot: repoRoot,
           target: target,
+          cancelToken: token,
+          onProgress: (p) {
+            _syncProgress = p;
+            notifyListeners();
+          },
         );
         final res = await _syncService.executeSync(
           repoRoot: repoRoot,

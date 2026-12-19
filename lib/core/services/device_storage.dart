@@ -183,12 +183,19 @@ class DeviceFolder {
     }
   }
 
-  Stream<List<int>> readStream(String name, int size, {int offset = 0}) async* {
+  Stream<List<int>> readStream(
+    String name,
+    int size, {
+    int offset = 0,
+    bool forPlayback = false,
+  }) async* {
     for (var position = offset; position < size;) {
-      // The Android USB bridge accepts up to 1 MiB per range request. Larger
-      // reads cut MethodChannel and FAT lookup overhead during playback and
-      // integrity checks.
-      final count = (size - position).clamp(0, 1024 * 1024);
+      // Send the first audio bytes sooner and keep USB playback reads short
+      // enough to share the connection with a concurrent sync.
+      final limit = forPlayback
+          ? (position == offset ? 64 : 256) * 1024
+          : 1024 * 1024;
+      final count = (size - position).clamp(0, limit);
       final chunk = await readRange(name, position, count);
       if (chunk == null || chunk.isEmpty) throw StateError('设备文件读取中断');
       yield chunk;
@@ -227,7 +234,11 @@ class DeviceFolder {
   Future<void> put(String name, File source, {bool replace = false}) async {
     if (!validName(name)) throw const FormatException('无效文件名');
     await _checkMount();
-    if (!replace && await size(name) != null) throw StateError('文件已存在：$name');
+    // Remote providers already perform the existence check in their native
+    // write operation. Avoid a second directory round trip for every file.
+    if (!replace && !remote && await size(name) != null) {
+      throw StateError('文件已存在：$name');
+    }
     if (remote) {
       final method = isUsb ? 'usbWriteFile' : 'safWriteFile';
       final ok = await PlatformStorageService.deviceCall<bool>(method, {

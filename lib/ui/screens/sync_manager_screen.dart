@@ -90,7 +90,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
   }
 
   Future<void> _openDevice() async {
-    if (_opening) return;
+    if (_opening || widget.appState.isSyncing) return;
     setState(() => _opening = true);
     try {
       final selected = await widget.pickDevice(context);

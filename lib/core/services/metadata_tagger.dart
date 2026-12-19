@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/track.dart';
+import '../models/sync_target.dart';
 
 class MetadataTagger {
   static Set<String> missingMp3Fields(Uint8List bytes, Track track) {
@@ -98,6 +100,7 @@ class MetadataTagger {
     required Track track,
     String? lyrics,
     Dio? dio,
+    SyncCancelToken? cancelToken,
     bool fillMissingOnly = false,
   }) async {
     final lower = filePath.toLowerCase();
@@ -117,9 +120,18 @@ class MetadataTagger {
         (!fillMissingOnly ||
             !lower.endsWith('.mp3') ||
             missingMp3Fields(bytes, track).contains('cover'))) {
+      final requestCancellation = cancelToken == null ? null : CancelToken();
+      if (requestCancellation != null) {
+        unawaited(
+          cancelToken!.whenCancelled.then((_) => requestCancellation.cancel()),
+        );
+      }
       try {
         final client = dio ?? _directDio();
-        final resp = await client.get<List<int>>(track.coverUrl!);
+        final resp = await client.get<List<int>>(
+          track.coverUrl!,
+          cancelToken: requestCancellation,
+        );
         if (resp.data != null && resp.data!.isNotEmpty) {
           coverBytes = Uint8List.fromList(resp.data!);
           if (coverBytes.length >= 4 &&
@@ -133,6 +145,7 @@ class MetadataTagger {
       }
     }
 
+    cancelToken?.throwIfCancelled();
     Uint8List? updated;
     if (lower.endsWith('.mp3')) {
       updated = _tagMp3(
