@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -581,10 +582,9 @@ class DeviceSyncService {
             if (p.extension(expectedName).toLowerCase() == '.mp3' &&
                 record?['metadata_complete'] != true) {
               final missing = await _checkMp3Metadata(
-                folder,
-                expectedName,
                 track,
                 actualSize,
+                (count) => folder.readRange(expectedName, 0, count),
                 cancelToken: cancelToken,
               );
               checkCancelled();
@@ -610,10 +610,9 @@ class DeviceSyncService {
             if (p.extension(expectedName).toLowerCase() == '.mp3' &&
                 record?['metadata_complete'] != true) {
               final missing = await _checkMp3Metadata(
-                folder,
-                expectedName,
                 track,
                 dirFiles[expectedName]!,
+                (count) => folder.readRange(expectedName, 0, count),
                 cancelToken: cancelToken,
               );
               checkCancelled();
@@ -778,19 +777,38 @@ class DeviceSyncService {
     );
   }
 
-  static Future<bool?> _checkMp3Metadata(
-    DeviceFolder folder,
-    String filename,
+  static Future<bool?> _checkLocalMp3Metadata(
+    File file,
     Track track,
     int fileSize, {
     SyncCancelToken? cancelToken,
     bool includeCover = true,
   }) async {
-    final prefix = await folder.readRange(
-      filename,
-      0,
-      math.min(fileSize, 4096),
-    );
+    final input = await file.open();
+    try {
+      return await _checkMp3Metadata(
+        track,
+        fileSize,
+        (count) async {
+          await input.setPosition(0);
+          return input.read(count);
+        },
+        cancelToken: cancelToken,
+        includeCover: includeCover,
+      );
+    } finally {
+      await input.close();
+    }
+  }
+
+  static Future<bool?> _checkMp3Metadata(
+    Track track,
+    int fileSize,
+    Future<Uint8List?> Function(int count) readPrefix, {
+    SyncCancelToken? cancelToken,
+    bool includeCover = true,
+  }) async {
+    final prefix = await readPrefix(math.min(fileSize, 4096));
     cancelToken?.throwIfCancelled();
     if (prefix == null) return null;
     if (MetadataTagger.missingMp3Fields(
@@ -813,7 +831,7 @@ class DeviceSyncService {
     final end = math.min(fileSize, 10 + tagSize);
     if (end <= prefix.length) return true;
     if (end > 1024 * 1024) return null;
-    final tag = await folder.readRange(filename, 0, end);
+    final tag = await readPrefix(end);
     cancelToken?.throwIfCancelled();
     return tag == null
         ? null
@@ -903,7 +921,8 @@ class DeviceSyncService {
   }
 
   static String diagnoseFailure(Object error) {
-    final raw = error.toString();
+    if (isUsbTransportError(error)) return userFacingDeviceError(error);
+    final raw = error is StateError ? error.message : error.toString();
     final lower = raw.toLowerCase();
     if (lower.contains('no space left') ||
         lower.contains('enospc') ||
@@ -1652,9 +1671,8 @@ class DeviceSyncService {
                 'sha256': digest,
                 if (ext == '.mp3')
                   'metadata_complete':
-                      await _checkMp3Metadata(
-                        DeviceFolder(artifact.parent.path),
-                        p.basename(artifact.path),
+                      await _checkLocalMp3Metadata(
+                        artifact,
                         track,
                         artifactLen,
                         cancelToken: cancelToken,
@@ -1899,9 +1917,8 @@ class DeviceSyncService {
         cancelToken: cancelToken,
       );
       final updatedSize = await source.length();
-      final needsText = await _checkMp3Metadata(
-        DeviceFolder(temporary.path),
-        'audio.mp3',
+      final needsText = await _checkLocalMp3Metadata(
+        source,
         track,
         updatedSize,
         cancelToken: cancelToken,

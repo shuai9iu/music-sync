@@ -19,6 +19,7 @@ import '../../core/services/platform_storage_service.dart';
 import '../../core/services/player_service.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/device_sync_confirmation.dart';
+import '../widgets/device_sync_failure_dialog.dart';
 import '../widgets/device_dialog.dart';
 import '../widgets/md3_pill_switcher.dart';
 import 'playlist_detail_page.dart';
@@ -858,34 +859,14 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         approveLargeDeletion: cleanup,
         storage: folder,
       );
-      _notice(
-        '${result.cancelled ? '已停止同步 · ' : ''}已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
-      );
       if (mounted && !result.cancelled && result.failedTracks.isNotEmpty) {
         await showDeviceDialog<void>(
           context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('同步失败明细'),
-            content: SizedBox(
-              width: 460,
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final item in result.failedTracks)
-                    ListTile(
-                      title: Text(item.track.title),
-                      subtitle: Text(item.reason),
-                    ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('关闭'),
-              ),
-            ],
-          ),
+          builder: (_) => DeviceSyncFailureDialog(result: result),
+        );
+      } else {
+        _notice(
+          '${result.cancelled ? '已停止同步 · ' : ''}已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
         );
       }
       refresh = !result.cancelled;

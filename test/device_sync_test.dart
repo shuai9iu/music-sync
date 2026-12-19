@@ -960,6 +960,26 @@ void main() {
       sha256.convert(syncedAudio).toString(),
     );
   });
+  test('sync writes an MP3 staged under an alias of the local cache', () async {
+    final storage = await folder.createFolder('导歌');
+    final cache = await sync.mastersDir(temporary.path).create();
+    await File('${cache.path}/原始 [test_1].mp3').writeAsBytes(_audio);
+    final alias = await Link('${temporary.path}/cache-alias')
+        .create(temporary.path);
+    adapter.playlists['1'] = [_track];
+    final config = target(['1']).copyWith(targetPath: storage.location);
+    final plan = await sync.buildPlan(repoRoot: alias.path, target: config);
+    final result = await sync.executeSync(
+      repoRoot: alias.path,
+      plan: plan,
+      masterQuality: AudioQuality.standard,
+      keepLocalCache: true,
+      storage: storage,
+    );
+    expect(result.copiedCount, 1, reason: result.failedTracks.toString());
+    expect(await storage.size('歌手 - 歌.mp3'), isNotNull);
+  }, skip: Platform.isWindows);
+
   test(
     'low free space keeps existing files and reports the missing bytes',
     () async {

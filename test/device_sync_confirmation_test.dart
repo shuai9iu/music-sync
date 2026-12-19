@@ -6,6 +6,7 @@ import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/device_manifest.dart';
 import 'package:music_sync/core/services/device_sync_service.dart';
 import 'package:music_sync/ui/widgets/device_sync_confirmation.dart';
+import 'package:music_sync/ui/widgets/device_sync_failure_dialog.dart';
 
 const _target = SyncTarget(
   id: 'device-folder',
@@ -45,6 +46,43 @@ Future<void> _show(
 );
 
 void main() {
+  testWidgets('groups repeated failures in a compact narrow-screen dialog', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(340, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const reason = '设备目录指向其他位置，请重新选择随身听';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: DeviceSyncFailureDialog(
+            result: SyncProgress(
+              stage: '同步未完成',
+              completed: 40,
+              total: 40,
+              failedCount: 40,
+              failedTracks: List.filled(40, (
+                track: _track,
+                reason: 'Bad state: $reason',
+              )),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('40 首处理失败'), findsOneWidget);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text(_track.title), findsNothing);
+    expect(tester.getSize(find.byType(ExpansionTile)).height, lessThan(310));
+    await tester.tap(find.text('查看 40 首歌曲'));
+    await tester.pumpAndSettle();
+    expect(find.text(_track.title), findsWidgets);
+    expect(find.text('关闭').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('shows sync counts, output format and start action', (
     tester,
   ) async {
