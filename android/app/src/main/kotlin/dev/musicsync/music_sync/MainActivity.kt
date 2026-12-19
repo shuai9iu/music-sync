@@ -20,6 +20,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.Charset
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
@@ -37,8 +38,21 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val storageChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        storageChannel.setMethodCallHandler { call, result ->
+                val writeId = if (call.method == "usbWriteFile" || call.method == "safWriteFile")
+                    call.argument<Number>("writeId")?.toLong() else null
+                val reportBytes: ((Long) -> Unit)? = writeId?.let { id ->
+                    var lastReport = 0L
+                    val report: (Long) -> Unit = { bytes ->
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastReport >= 200) {
+                            lastReport = now
+                            runOnUiThread { storageChannel.invokeMethod("deviceWriteProgress", listOf(id, bytes)) }
+                        }
+                    }
+                    report
+                }
                 when (call.method) {
                     "openSafLocation" -> {
                         val treeUri = Uri.parse(call.argument<String>("treeUri").orEmpty())
@@ -96,7 +110,7 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                     }
-                    "deviceList", "deviceReadRange", "deviceRename", "deviceFreeSpace", "deviceStat", "deviceConnected", "deviceBeginWrites", "deviceCreateFolder", "deviceCacheSafFile", "closeUsbDevices", "closeUsbVolume" -> {
+                    "deviceList", "deviceReadRange", "deviceRename", "deviceFreeSpace", "deviceStat", "deviceConnected", "deviceBeginWrites", "deviceCreateFolder", "deviceCacheSafFile", "deviceHashSafFile", "closeUsbDevices", "closeUsbVolume" -> {
                         val folder = call.argument<String>("folder").orEmpty()
                         val name = call.argument<String>("name").orEmpty()
                         val destination = call.argument<String>("destination").orEmpty()
@@ -134,14 +148,45 @@ class MainActivity : FlutterActivity() {
                                                 DocumentsContract.Document.MIME_TYPE_DIR, name)?.toString()
                                         }
                                     }
+                                    "deviceHashSafFile" -> {
+                                        require(validFileName(name) && !isUsb)
+                                        val file = findChildDocument(Uri.parse(folder), name)
+                                        val cancellable = call.argument<Boolean>("cancellable") == true
+                                        file?.let { (uri, _) ->
+                                            val hash = MessageDigest.getInstance("SHA-256")
+                                            contentResolver.openInputStream(uri)?.use { input ->
+                                                val bytes = ByteArray(256 * 1024)
+                                                while (true) {
+                                                    if (cancellable && safWriteCancelled.get()) {
+                                                        throw InterruptedException("读取已停止")
+                                                    }
+                                                    val count = input.read(bytes)
+                                                    if (count < 0) break
+                                                    hash.update(bytes, 0, count)
+                                                }
+                                                hash.digest().joinToString("") { "%02x".format(it) }
+                                            }
+                                        }
+                                    }
                                     "deviceCacheSafFile" -> {
                                         require(validFileName(name) && !isUsb)
                                         val document = findChildDocument(Uri.parse(folder), name)
                                             ?: throw IllegalStateException("设备文件已移除")
                                         val cache = File.createTempFile("device-playback-", ".audio", cacheDir)
                                         try {
+                                            val cancellable = call.argument<Boolean>("cancellable") == true
                                             contentResolver.openInputStream(document.first)?.use { input ->
-                                                cache.outputStream().use { output -> input.copyTo(output) }
+                                                cache.outputStream().use { output ->
+                                                    val bytes = ByteArray(256 * 1024)
+                                                    while (true) {
+                                                        if (cancellable && safWriteCancelled.get()) {
+                                                            throw InterruptedException("读取已停止")
+                                                        }
+                                                        val count = input.read(bytes)
+                                                        if (count < 0) break
+                                                        output.write(bytes, 0, count)
+                                                    }
+                                                }
                                             } ?: throw IllegalStateException("无法读取设备文件")
                                             cache.absolutePath
                                         } catch (e: Exception) {
@@ -250,7 +295,7 @@ class MainActivity : FlutterActivity() {
                         Thread {
                             try {
                                 require(validFileName(name))
-                                val ok = usbOtgHelper.writeFile(uri, name, localPath, call.argument<Boolean>("replace") ?: true)
+                                val ok = usbOtgHelper.writeFile(uri, name, localPath, call.argument<Boolean>("replace") ?: true, reportBytes)
                                 runOnUiThread { result.success(ok) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("usb_write_err", e.message, null) }
@@ -485,11 +530,14 @@ class MainActivity : FlutterActivity() {
                                     contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                                         FileInputStream(File(localPath)).use { input ->
                                             val buffer = ByteArray(128 * 1024)
+                                            var written = 0L
                                             while (true) {
                                                 if (safWriteCancelled.get()) throw InterruptedException("写入已取消")
                                                 val size = input.read(buffer)
                                                 if (size < 0) break
                                                 out.write(buffer, 0, size)
+                                                written += size
+                                                reportBytes?.invoke(written)
                                             }
                                         }
                                         out.flush()
@@ -656,20 +704,19 @@ class MainActivity : FlutterActivity() {
 
     private fun readSafRange(folder: Uri, name: String, offset: Long, count: Int): ByteArray? {
         val doc = findChildDocument(folder, name) ?: return null
-        return contentResolver.openFileDescriptor(doc.first, "r")?.use { descriptor ->
-            FileInputStream(descriptor.fileDescriptor).use { input ->
-                if (offset != 0L) {
-                    input.channel.position(offset)
-                }
-                val buffer = ByteArray(count)
-                var read = 0
-                while (read < count) {
-                    val length = input.read(buffer, read, count - read)
-                    if (length <= 0) break
-                    read += length
-                }
-                buffer.copyOf(read)
+        val descriptor = contentResolver.openFileDescriptor(doc.first, "r") ?: return null
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+            if (offset != 0L) {
+                input.channel.position(offset)
             }
+            val buffer = ByteArray(count)
+            var read = 0
+            while (read < count) {
+                val length = input.read(buffer, read, count - read)
+                if (length <= 0) break
+                read += length
+            }
+            buffer.copyOf(read)
         }
     }
 

@@ -11,7 +11,11 @@ import '../models/track.dart';
 import '../models/sync_target.dart';
 
 class MetadataTagger {
-  static Set<String> missingMp3Fields(Uint8List bytes, Track track) {
+  static Set<String> missingMp3Fields(
+    Uint8List bytes,
+    Track track, {
+    bool includeCover = true,
+  }) {
     final missing = <String>{};
     if (bytes.length < 10 ||
         bytes[0] != 0x49 ||
@@ -21,7 +25,7 @@ class MetadataTagger {
         'title',
         if (track.artists.isNotEmpty) 'artist',
         if (track.album.isNotEmpty) 'album',
-        if (track.coverUrl?.isNotEmpty == true) 'cover',
+        if (includeCover && track.coverUrl?.isNotEmpty == true) 'cover',
       };
     }
     final major = bytes[3];
@@ -72,7 +76,9 @@ class MetadataTagger {
       missing.add('artist');
     if (track.album.isNotEmpty && !found.contains('album'))
       missing.add('album');
-    if (track.coverUrl?.isNotEmpty == true && !found.contains('cover'))
+    if (includeCover &&
+        track.coverUrl?.isNotEmpty == true &&
+        !found.contains('cover'))
       missing.add('cover');
     return missing;
   }
@@ -128,17 +134,25 @@ class MetadataTagger {
       }
       try {
         final client = dio ?? _directDio();
-        final resp = await client.get<List<int>>(
-          track.coverUrl!,
-          cancelToken: requestCancellation,
-        );
-        if (resp.data != null && resp.data!.isNotEmpty) {
-          coverBytes = Uint8List.fromList(resp.data!);
-          if (coverBytes.length >= 4 &&
-              coverBytes[0] == 0x89 &&
-              coverBytes[1] == 0x50) {
-            coverMime = 'image/png';
+        try {
+          final resp = await client.get<List<int>>(
+            track.coverUrl!,
+            cancelToken: requestCancellation,
+          );
+          final image = resp.data;
+          if (image != null && image.length >= 4) {
+            if (image[0] == 0xff && image[1] == 0xd8 && image[2] == 0xff) {
+              coverBytes = Uint8List.fromList(image);
+            } else if (image[0] == 0x89 &&
+                image[1] == 0x50 &&
+                image[2] == 0x4e &&
+                image[3] == 0x47) {
+              coverMime = 'image/png';
+              coverBytes = Uint8List.fromList(image);
+            }
           }
+        } finally {
+          if (dio == null) client.close();
         }
       } catch (_) {
         // Cover download is best-effort.
@@ -229,7 +243,7 @@ class MetadataTagger {
     return Uint8List.fromList([...header, ...body]);
   }
 
-  static Uint8List _tagMp3(
+  static Uint8List? _tagMp3(
     Uint8List bytes,
     Track track,
     Uint8List? cover,
@@ -289,10 +303,18 @@ class MetadataTagger {
       }
     }
 
-    final frames = BytesBuilder(copy: false);
-    for (final frame in preservedFrames) {
-      frames.add(frame);
+    if (fillMissingOnly &&
+        existingIds.contains('TIT2') &&
+        (track.artists.isEmpty || existingIds.contains('TPE1')) &&
+        (track.album.isEmpty || existingIds.contains('TALB')) &&
+        (lyrics == null ||
+            lyrics.trim().isEmpty ||
+            existingIds.contains('USLT')) &&
+        (cover == null || existingIds.contains('APIC'))) {
+      return null;
     }
+
+    final frames = BytesBuilder(copy: false);
     if (!fillMissingOnly || !existingIds.contains('TIT2')) {
       frames.add(_id3TextFrame('TIT2', track.title));
     }
@@ -313,6 +335,12 @@ class MetadataTagger {
         cover.isNotEmpty &&
         (!fillMissingOnly || !existingIds.contains('APIC'))) {
       frames.add(_id3ApicFrame(cover, coverMime));
+    }
+
+    // New text comes first so a large existing cover cannot hide it from the
+    // short device-side tag probe.
+    for (final frame in preservedFrames) {
+      frames.add(frame);
     }
 
     final frameBytes = frames.takeBytes();

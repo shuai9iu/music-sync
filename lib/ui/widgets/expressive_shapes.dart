@@ -69,7 +69,7 @@ class _ExpressivePolygonPlayButtonState
     extends State<ExpressivePolygonPlayButton>
     with TickerProviderStateMixin {
   late final Morph _morph = Morph(
-    MaterialShapes.square,
+    MaterialShapes.circle,
     MaterialShapes.cookie9Sided,
   );
   late final AnimationController _morphCtrl = AnimationController(
@@ -132,10 +132,13 @@ class _ExpressivePolygonPlayButtonState
           child: AnimatedBuilder(
             animation: Listenable.merge([_morphCtrl, _spinCtrl]),
             builder: (context, child) {
-              final t = Curves.easeOutBack
-                  .transform(_morphCtrl.value)
-                  .clamp(0.0, 1.0);
-              final rot = _spinCtrl.value * math.pi * 2;
+              final reduceMotion = MediaQuery.disableAnimationsOf(context);
+              final t = reduceMotion
+                  ? (widget.isPlaying ? 1.0 : 0.0)
+                  : Curves.easeOutBack
+                        .transform(_morphCtrl.value)
+                        .clamp(0.0, 1.0);
+              final rot = reduceMotion ? 0.0 : _spinCtrl.value * math.pi * 2;
               final shape = ExpressivePolygonShapeBorder(
                 morph: _morph,
                 progress: t,
@@ -165,18 +168,12 @@ class _ExpressivePolygonPlayButtonState
                         Size(widget.size * 0.45, widget.size * 0.45),
                       ),
                     )
-                  : AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      transitionBuilder: (child, animation) =>
-                          ScaleTransition(scale: animation, child: child),
-                      child: Icon(
-                        widget.isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        key: ValueKey(widget.isPlaying),
-                        size: widget.size * 0.50,
-                        color: fg,
-                      ),
+                  : Icon(
+                      widget.isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: widget.size * 0.50,
+                      color: fg,
                     ),
             ),
           ),

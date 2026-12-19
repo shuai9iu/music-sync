@@ -153,6 +153,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
         builder: (ctx, update) => PopScope(
           canPop: !saving,
           child: AlertDialog(
+            icon: const Icon(Icons.folder_special_outlined),
             title: const Text('同步文件夹设置'),
             content: SizedBox(
               width: 460,
@@ -170,12 +171,33 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                     const SizedBox(height: 14),
                     DropdownButtonFormField<DeviceTranscodeFormat>(
                       initialValue: format,
-                      decoration: const InputDecoration(labelText: '输出格式'),
+                      isExpanded: true,
+                      itemHeight: null,
+                      decoration: const InputDecoration(
+                        labelText: '输出格式',
+                        prefixIcon: Icon(Icons.audio_file_outlined),
+                      ),
+                      selectedItemBuilder: (_) => [
+                        for (final item in DeviceTranscodeFormat.values)
+                          Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              item.bitrate == null
+                                  ? item.label.split('（').first
+                                  : 'MP3 · ${item.bitrate} kbps',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
                       items: [
                         for (final item in DeviceTranscodeFormat.values)
                           DropdownMenuItem(
                             value: item,
-                            child: Text(item.label),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Text(item.label),
+                            ),
                           ),
                       ],
                       onChanged: saving
@@ -192,15 +214,16 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                         title: Text(
                           '新增 ${playlists.length - target.boundPlaylists.length} 个歌单',
                         ),
-                        subtitle: const Text('歌单管理可在设备歌单列表中进行'),
                       ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.auto_delete_outlined),
                       value: deleteOrphaned,
                       onChanged: saving
                           ? null
                           : (value) => update(() => deleteOrphaned = value),
-                      title: const Text('清理歌单已移除的歌曲'),
+                      title: const Text('清理已移出歌单的歌曲'),
+                      subtitle: const Text('只清理此文件夹同步过的歌曲'),
                     ),
                     if (document.schema < DeviceManifest.version &&
                         document.data.isNotEmpty)
@@ -255,7 +278,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                             });
                         }
                       },
-                child: const Text('写入随身听'),
+                child: const Text('保存设置'),
               ),
             ],
           ),

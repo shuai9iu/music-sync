@@ -362,47 +362,42 @@ class _MiniPlayerBar extends StatelessWidget {
                           ],
                         ),
                       ),
-                      if (player.isLoading)
-                        LoadingIndicatorM3E(
-                          constraints: BoxConstraints.tight(const Size(28, 28)),
-                        )
-                      else ...[
-                        if (player.error != null)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: Icon(
-                              Icons.error_outline_rounded,
-                              color: scheme.error,
-                            ),
+                      if (player.error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Icon(
+                            Icons.error_outline_rounded,
+                            color: scheme.error,
                           ),
-                        if (player.hasPrevious)
-                          IconButtonM3E(
-                            size: IconButtonM3ESize.xs,
-                            onPressed: player.playPrevious,
-                            tooltip: '上一首',
-                            icon: const Icon(Icons.skip_previous_rounded),
-                          ),
-                        ExpressivePolygonPlayButton(
-                          size: 38,
-                          isPlaying: player.isPlaying,
-                          onPressed: track == null
-                              ? null
-                              : player.togglePlayPause,
-                          backgroundColor: track == null
-                              ? scheme.surfaceContainerHighest
-                              : scheme.primaryContainer,
-                          foregroundColor: track == null
-                              ? scheme.onSurfaceVariant
-                              : scheme.onPrimaryContainer,
                         ),
-                        if (player.hasNext)
-                          IconButtonM3E(
-                            size: IconButtonM3ESize.xs,
-                            onPressed: player.playNext,
-                            tooltip: '下一首',
-                            icon: const Icon(Icons.skip_next_rounded),
-                          ),
-                      ],
+                      if (player.hasPrevious)
+                        IconButtonM3E(
+                          size: IconButtonM3ESize.xs,
+                          onPressed: player.playPrevious,
+                          tooltip: '上一首',
+                          icon: const Icon(Icons.skip_previous_rounded),
+                        ),
+                      ExpressivePolygonPlayButton(
+                        size: 38,
+                        isLoading: player.isLoading,
+                        isPlaying: player.isPlaying,
+                        onPressed: track == null
+                            ? null
+                            : player.togglePlayPause,
+                        backgroundColor: track == null
+                            ? scheme.surfaceContainerHighest
+                            : scheme.primaryContainer,
+                        foregroundColor: track == null
+                            ? scheme.onSurfaceVariant
+                            : scheme.onPrimaryContainer,
+                      ),
+                      if (player.hasNext)
+                        IconButtonM3E(
+                          size: IconButtonM3ESize.xs,
+                          onPressed: player.playNext,
+                          tooltip: '下一首',
+                          icon: const Icon(Icons.skip_next_rounded),
+                        ),
                     ],
                   ),
                 ),

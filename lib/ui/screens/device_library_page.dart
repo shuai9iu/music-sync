@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -534,7 +535,11 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           }.contains(item.name)) {
             hasManifest = true;
           }
-          if (item.size <= 0 || !_audioPattern.hasMatch(item.name)) continue;
+          if (item.size <= 0 ||
+              item.name.startsWith('.music-sync-meta-') ||
+              !_audioPattern.hasMatch(item.name)) {
+            continue;
+          }
           fileNames.add(item.name);
           final file = DeviceAudio(
             folder: folder,
@@ -1519,42 +1524,104 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   Widget _syncStatus(BuildContext context, SyncProgress progress) {
     final checking = progress.phase == SyncProgressPhase.checking;
     final stopping = widget.app.syncCancelToken?.isCancelled == true;
+    final theme = Theme.of(context);
     final total = progress.total;
     final completed = total > 0 ? progress.completed.clamp(0, total) : 0;
+    final figures = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    String rate(double bytes) => bytes >= 1024 * 1024
+        ? '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB/s'
+        : '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+
     return Padding(
-      key: ValueKey(progress.phase),
+      key: const ValueKey('sync-status'),
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      child: Column(
-        children: [
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: _tonalIcon(
-              context,
-              checking ? Icons.manage_search_rounded : Icons.sync_rounded,
-            ),
-            title: Text(stopping ? '正在停止…' : progress.stage),
-            subtitle: Text(
-              [
-                if (total > 0) '$completed / $total${checking ? '' : ' 首'}',
-                if (!checking && progress.downloadBytesPerSecond > 0)
-                  '下载 ${(progress.downloadBytesPerSecond / 1024).round()} KB/s',
-                if (!checking && progress.transferBytesPerSecond > 0)
-                  '写入 ${(progress.transferBytesPerSecond / 1024).round()} KB/s',
-                if (progress.currentItem.isNotEmpty) progress.currentItem,
-              ].join(' · '),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: TextButton.icon(
-              onPressed: stopping ? null : widget.app.cancelActiveSync,
-              icon: const Icon(Icons.stop_rounded),
-              label: Text(checking ? '停止检查' : '停止传输'),
-            ),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(22),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  _tonalIcon(
+                    context,
+                    checking ? Icons.manage_search_rounded : Icons.sync_rounded,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      stopping ? '正在停止…' : progress.stage,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButtonM3E(
+                    size: IconButtonM3ESize.sm,
+                    variant: IconButtonM3EVariant.tonal,
+                    onPressed: stopping ? null : widget.app.cancelActiveSync,
+                    tooltip: checking ? '停止检查' : '停止传输',
+                    icon: const Icon(Icons.stop_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      progress.currentItem,
+                      style: theme.textTheme.bodySmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (total > 0) ...[
+                    const SizedBox(width: 8),
+                    Text('$completed / $total', style: figures),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  minHeight: 5,
+                  value: stopping || total == 0 ? null : completed / total,
+                ),
+              ),
+              if (!checking) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '下载 ${rate(progress.downloadBytesPerSecond)}',
+                        style: figures,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        '写入 ${rate(progress.transferBytesPerSecond)}',
+                        style: figures,
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
           ),
-          LinearProgressIndicator(
-            value: stopping || total == 0 ? null : completed / total,
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -64,6 +64,34 @@ class PlatformStorageService {
   static Future<T?> deviceCall<T>(String method, Map<String, Object?> args) =>
       _channel.invokeMethod<T>(method, args);
 
+  static int _nextWriteId = 0;
+  static final _writeProgress = <int, void Function(int)>{};
+  static bool _handlingWriteProgress = false;
+
+  static Future<bool?> writeDeviceFile(
+    String method,
+    Map<String, Object?> args,
+    void Function(int)? onBytesWritten,
+  ) async {
+    if (onBytesWritten == null) return deviceCall<bool>(method, args);
+    if (!_handlingWriteProgress) {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'deviceWriteProgress' && call.arguments is List) {
+          final [int id, int bytes] = (call.arguments as List).cast<int>();
+          _writeProgress[id]?.call(bytes);
+        }
+      });
+      _handlingWriteProgress = true;
+    }
+    final id = ++_nextWriteId;
+    _writeProgress[id] = onBytesWritten;
+    try {
+      return await deviceCall<bool>(method, {...args, 'writeId': id});
+    } finally {
+      _writeProgress.remove(id);
+    }
+  }
+
   static bool isSafUri(String path) =>
       path.trim().startsWith('content://');
 

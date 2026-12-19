@@ -71,6 +71,18 @@ class _FullFolder extends DeviceFolder {
   Future<int?> freeSpace() async => 7;
 }
 
+class _RejectMetadataPublish extends DeviceFolder {
+  const _RejectMetadataPublish(super.location);
+
+  @override
+  Future<bool> rename(String from, String to, {bool replace = false}) {
+    if (from.endsWith('-stage.mp3')) {
+      throw FileSystemException('provider refused the replacement');
+    }
+    return super.rename(from, to, replace: replace);
+  }
+}
+
 PlaylistSummary _playlist(String id) =>
     PlaylistSummary(platformId: 'test', playlistId: id, title: id);
 
@@ -308,7 +320,7 @@ void main() {
       app.setSyncChecking('fixture', '正在检查歌单和设备文件');
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      expect(find.text('停止检查'), findsOneWidget);
+      expect(find.byTooltip('停止检查'), findsOneWidget);
       expect(
         tester
             .widget<ButtonM3E>(
@@ -323,6 +335,30 @@ void main() {
       expect(find.text('添加歌单'), findsNothing);
       expect(find.byIcon(Icons.manage_search_rounded), findsOneWidget);
       expect(find.textContaining('0 / 1'), findsNothing);
+      app.updateSyncProgress(
+        const SyncProgress(
+          stage: '正在写入随身听',
+          completed: 1,
+          total: 3,
+          currentItem: '短歌名',
+          downloadBytesPerSecond: 1024,
+          transferBytesPerSecond: 2048,
+        ),
+      );
+      await tester.pump();
+      final playlistTop = tester.getTopLeft(find.text('盘上歌单')).dy;
+      expect(find.text('下载 1.0 KB/s'), findsOneWidget);
+      expect(find.text('写入 2.0 KB/s'), findsOneWidget);
+      app.updateSyncProgress(
+        SyncProgress(
+          stage: '正在校验设备文件',
+          completed: 2,
+          total: 3,
+          currentItem: '非常长的歌曲名称' * 12,
+        ),
+      );
+      await tester.pump();
+      expect(tester.getTopLeft(find.text('盘上歌单')).dy, playlistTop);
       app.hideSyncCheckProgress();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
@@ -948,6 +984,81 @@ void main() {
       expect(await folder.readBytes('手动.mp3'), _audio);
     },
   );
+
+  for (final failPublish in [false, true]) {
+    test(
+      'device metadata repair ${failPublish ? 'restores the original on failure' : 'commits corrected labels once'}',
+      () async {
+        final original = Uint8List.fromList([
+          0x49,
+          0x44,
+          0x33,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          ..._audio.skip(10),
+        ]);
+        const filename = '待补标签.mp3';
+        await write(filename, original);
+        await seed(
+          tracks: {
+            _track.uniqueKey: {
+              ...trackRecord(filename),
+              'size': original.length,
+              'sha256': sha256.convert(original).toString(),
+            },
+          },
+        );
+        adapter.playlists['1'] = [_track];
+        final config = target(['1']);
+        final plan = await sync.buildPlan(
+          repoRoot: temporary.path,
+          target: config,
+        );
+        expect(plan.missingMetadataTracks.single.uniqueKey, _track.uniqueKey);
+
+        final progress = <SyncProgress>[];
+        final result = await sync.executeSync(
+          repoRoot: temporary.path,
+          plan: plan,
+          masterQuality: AudioQuality.standard,
+          storage: failPublish
+              ? _RejectMetadataPublish(folder.location)
+              : folder,
+          onProgress: progress.add,
+        );
+        expect(
+          progress.any((update) => update.transferBytesPerSecond > 0),
+          isTrue,
+        );
+        final bytes = (await folder.readBytes(filename))!;
+        if (failPublish) {
+          expect(result.failedCount, 1);
+          expect(bytes, original);
+        } else {
+          expect(result.failedCount, 0);
+          expect(result.metadataUpdatedCount, 1);
+          expect(MetadataTagger.missingMp3Fields(bytes, _track), isEmpty);
+          final next = await sync.buildPlan(
+            repoRoot: temporary.path,
+            target: config,
+          );
+          expect(next.missingMetadataTracks, isEmpty);
+          expect(next.needTransferTracks, isEmpty);
+        }
+        expect(
+          (await folder.list()).where(
+            (entry) => entry.name.startsWith('.music-sync-meta-'),
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
 
   test(
     'MP3 metadata audit detects missing tags and tagging fills them',

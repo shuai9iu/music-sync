@@ -231,7 +231,12 @@ class DeviceFolder {
         : null;
   }
 
-  Future<void> put(String name, File source, {bool replace = false}) async {
+  Future<void> put(
+    String name,
+    File source, {
+    bool replace = false,
+    void Function(int)? onBytesWritten,
+  }) async {
     if (!validName(name)) throw const FormatException('无效文件名');
     await _checkMount();
     // Remote providers already perform the existence check in their native
@@ -241,12 +246,12 @@ class DeviceFolder {
     }
     if (remote) {
       final method = isUsb ? 'usbWriteFile' : 'safWriteFile';
-      final ok = await PlatformStorageService.deviceCall<bool>(method, {
+      final ok = await PlatformStorageService.writeDeviceFile(method, {
         (isUsb ? 'usbUri' : 'treeUri'): location,
         'fileName': name,
         'localPath': source.path,
         'replace': replace,
-      });
+      }, onBytesWritten);
       if (ok != true) throw StateError('写入失败：$name');
     } else {
       final path = filePath(name);
@@ -254,7 +259,23 @@ class DeviceFolder {
           FileSystemEntityType.link) {
         throw StateError('无法写入链接：$name');
       }
-      await source.copy(path);
+      if (onBytesWritten == null) {
+        await source.copy(path);
+      } else {
+        final sink = File(path).openWrite();
+        var bytes = 0;
+        try {
+          await sink.addStream(
+            source.openRead().map((chunk) {
+              bytes += chunk.length;
+              onBytesWritten(bytes);
+              return chunk;
+            }),
+          );
+        } finally {
+          await sink.close();
+        }
+      }
     }
   }
 

@@ -511,7 +511,10 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
-    fun writeFile(usbUri: String, fileName: String, localPath: String, replace: Boolean): Boolean =
+    fun writeFile(
+        usbUri: String, fileName: String, localPath: String, replace: Boolean,
+        onBytesWritten: ((Long) -> Unit)? = null
+    ): Boolean =
         writerLock.withLock {
             val parsed = parseUri(usbUri)
             val key = deviceKey(parsed.vendorId, parsed.productId, parsed.instance)
@@ -553,6 +556,7 @@ class UsbOtgStorageHelper(private val context: Context) {
                             transfer(parsed, writing = true) { file!!.write(offset, buffer) }
                         }
                         offset += count
+                        onBytesWritten?.invoke(offset)
                     }
                     usbLock.withLock {
                         checkNotCancelled()
