@@ -185,7 +185,10 @@ class DeviceFolder {
 
   Stream<List<int>> readStream(String name, int size, {int offset = 0}) async* {
     for (var position = offset; position < size;) {
-      final count = (size - position).clamp(0, 256 * 1024);
+      // The Android USB bridge accepts up to 1 MiB per range request. Larger
+      // reads cut MethodChannel and FAT lookup overhead during playback and
+      // integrity checks.
+      final count = (size - position).clamp(0, 1024 * 1024);
       final chunk = await readRange(name, position, count);
       if (chunk == null || chunk.isEmpty) throw StateError('设备文件读取中断');
       yield chunk;
