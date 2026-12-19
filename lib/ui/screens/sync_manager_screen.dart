@@ -112,8 +112,9 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
         });
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingDeviceError(error))));
       }
     } finally {
       if (mounted) setState(() => _opening = false);
@@ -368,7 +369,8 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
               children: [
                 const Expanded(child: Text('选择要同步的歌单')),
                 if (loggedAdapters.isNotEmpty)
-                  IconButton(
+                  IconButtonM3E(
+                    size: IconButtonM3ESize.xs,
                     tooltip: '刷新歌单',
                     onPressed: () {
                       setModalState(() {

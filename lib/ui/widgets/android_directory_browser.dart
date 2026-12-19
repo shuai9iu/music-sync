@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/services/device_storage.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/utils/file_utils.dart';
 
@@ -19,7 +21,15 @@ class AndroidDirectoryBrowserDialog extends StatefulWidget {
 
 class _AndroidDirectoryBrowserDialogState
     extends State<AndroidDirectoryBrowserDialog> {
-  static const _audioExts = {'.mp3', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.wav'};
+  static const _audioExts = {
+    '.mp3',
+    '.flac',
+    '.m4a',
+    '.aac',
+    '.ogg',
+    '.opus',
+    '.wav',
+  };
 
   bool _hasPerm = true;
   bool _loading = true;
@@ -109,10 +119,12 @@ class _AndroidDirectoryBrowserDialogState
       _lastFailedUsbDevice = null;
     });
     try {
-      final granted = dev.hasPermission ||
+      final granted =
+          dev.hasPermission ||
           await PlatformStorageService.requestUsbOtgPermission(
             dev.vendorId,
             dev.productId,
+            instance: dev.instance,
           );
       if (!mounted) return;
       setState(() => _authorizingUsb = false);
@@ -124,6 +136,7 @@ class _AndroidDirectoryBrowserDialogState
       final partitions = await PlatformStorageService.openUsbOtgPartitions(
         dev.vendorId,
         dev.productId,
+        instance: dev.instance,
       );
       if (partitions.isEmpty) {
         _lastFailedUsbDevice = dev;
@@ -173,7 +186,7 @@ class _AndroidDirectoryBrowserDialogState
         _subdirs = [];
         _audioCount = 0;
         _hasSyncManifest = false;
-        _error = e.toString();
+        _error = userFacingDeviceError(e);
         _loading = false;
       });
     }
@@ -193,7 +206,8 @@ class _AndroidDirectoryBrowserDialogState
         if (!mounted) return;
         setState(() {
           _subdirs = [
-            for (final n in info.dirs) (name: n, path: '$base$n'),
+            for (final n in info.dirs)
+              if (!isSystemStorageDirectory(n)) (name: n, path: '$base$n'),
           ];
           _audioCount = info.audioCount;
           _hasSyncManifest = info.hasManifest;
@@ -212,7 +226,7 @@ class _AndroidDirectoryBrowserDialogState
       await for (final entity in dir.list(followLinks: false)) {
         final name = p.basename(entity.path);
         if (entity is Directory) {
-          if (name.startsWith('.')) continue;
+          if (name.startsWith('.') || isSystemStorageDirectory(name)) continue;
           list.add(entity);
         } else if (entity is File) {
           if (name == '.music-sync.json') {
@@ -243,7 +257,7 @@ class _AndroidDirectoryBrowserDialogState
         _subdirs = [];
         _audioCount = 0;
         _hasSyncManifest = false;
-        _error = e.toString();
+        _error = userFacingDeviceError(e);
         _loading = false;
       });
     }
@@ -327,7 +341,7 @@ class _AndroidDirectoryBrowserDialogState
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('创建失败：$e')),
+        SnackBar(content: Text('创建失败：${userFacingDeviceError(e)}')),
       );
     }
   }
@@ -343,10 +357,22 @@ class _AndroidDirectoryBrowserDialogState
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final media = MediaQuery.of(context);
     final isUsb = PlatformStorageService.isUsbUri(_currentPath);
     final usbPart = _currentUsbPartition();
+    final availableHeight =
+        media.size.height -
+        media.viewInsets.vertical -
+        media.viewPadding.vertical;
+    final browserHeight = math
+        .min(460.0, availableHeight * .46)
+        .clamp(160.0, 460.0)
+        .toDouble();
+    final browserWidth = math.min(480.0, media.size.width - 32).toDouble();
 
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      constraints: BoxConstraints(maxHeight: availableHeight * .88),
       title: Row(
         children: [
           Icon(Icons.folder_copy_rounded, size: 20, color: scheme.primary),
@@ -359,17 +385,20 @@ class _AndroidDirectoryBrowserDialogState
               style: TextStyle(fontSize: 18),
             ),
           ),
-          IconButton(
+          IconButtonM3E(
+            size: IconButtonM3ESize.xs,
             onPressed: _init,
             tooltip: '刷新设备',
             icon: const Icon(Icons.refresh_rounded),
           ),
-          IconButton(
+          IconButtonM3E(
+            size: IconButtonM3ESize.xs,
             onPressed: _createFolder,
             tooltip: '新建文件夹',
             icon: const Icon(Icons.create_new_folder_outlined),
           ),
-          IconButton(
+          IconButtonM3E(
+            size: IconButtonM3ESize.xs,
             onPressed: _fallbackToSaf,
             tooltip: '改用系统 SAF（备用）',
             icon: const Icon(Icons.sd_card_outlined),
@@ -377,8 +406,8 @@ class _AndroidDirectoryBrowserDialogState
         ],
       ),
       content: SizedBox(
-        width: 480,
-        height: 460,
+        width: browserWidth,
+        height: browserHeight,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -392,8 +421,11 @@ class _AndroidDirectoryBrowserDialogState
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.lock_outline_rounded,
-                        size: 18, color: scheme.error),
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 18,
+                      color: scheme.error,
+                    ),
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
@@ -427,7 +459,8 @@ class _AndroidDirectoryBrowserDialogState
                         size: 16,
                       ),
                       label: Text(r.label),
-                      selected: !isUsb &&
+                      selected:
+                          !isUsb &&
                           (_currentPath == r.path ||
                               _currentPath.startsWith('${r.path}/')),
                       onSelected: (_) => _loadDir(r.path),
@@ -470,11 +503,13 @@ class _AndroidDirectoryBrowserDialogState
                   Row(
                     children: [
                       if (_canGoUp)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
+                        IconButtonM3E(
+                          size: IconButtonM3ESize.xs,
                           onPressed: _goUp,
-                          icon:
-                              const Icon(Icons.arrow_upward_rounded, size: 18),
+                          icon: const Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 18,
+                          ),
                           tooltip: '上一级',
                         ),
                       Expanded(
@@ -543,7 +578,9 @@ class _AndroidDirectoryBrowserDialogState
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           LoadingIndicatorM3E(
-                            constraints: BoxConstraints.tight(const Size(44, 44)),
+                            constraints: BoxConstraints.tight(
+                              const Size(44, 44),
+                            ),
                           ),
                           if (_authorizingUsb) ...[
                             const SizedBox(height: 12),
@@ -564,100 +601,108 @@ class _AndroidDirectoryBrowserDialogState
                       ),
                     )
                   : _error != null
-                      ? Center(
-                          child: SingleChildScrollView(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
+                  ? Center(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.usb_off_rounded,
+                              size: 36,
+                              color: scheme.error,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: scheme.error,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '排查建议：\n1. 在手机「设置 → 其他设置」确认 OTG 连接已开启\n2. 拔掉 MP3 重插一次再点重试',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: scheme.onSurfaceVariant,
+                                height: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
                               children: [
-                                Icon(Icons.usb_off_rounded,
-                                    size: 36, color: scheme.error),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _error!,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: scheme.error,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '排查建议：\n1. 在手机「设置 → 其他设置」确认 OTG 连接已开启\n2. 拔掉 MP3 重插一次再点重试',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: scheme.onSurfaceVariant,
-                                    height: 1.4,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  alignment: WrapAlignment.center,
-                                  children: [
-                                    if (_lastFailedUsbDevice != null)
-                                      FilledButton.tonalIcon(
-                                        onPressed: () => _openUsbDevice(
-                                            _lastFailedUsbDevice!),
-                                        icon: const Icon(
-                                            Icons.refresh_rounded,
-                                            size: 18),
-                                        label: const Text('重新授权 USB'),
-                                      )
-                                    else if (isUsb)
-                                      FilledButton.tonalIcon(
-                                        onPressed: () =>
-                                            _loadDir(_currentPath),
-                                        icon: const Icon(
-                                            Icons.refresh_rounded,
-                                            size: 18),
-                                        label: const Text('重试连接'),
-                                      ),
-                                    OutlinedButton.icon(
-                                      onPressed: _fallbackToSaf,
-                                      icon: const Icon(Icons.sd_card_outlined,
-                                          size: 18),
-                                      label: const Text('改用系统 SAF'),
+                                if (_lastFailedUsbDevice != null)
+                                  FilledButton.tonalIcon(
+                                    onPressed: () =>
+                                        _openUsbDevice(_lastFailedUsbDevice!),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 18,
                                     ),
-                                  ],
+                                    label: const Text('重新授权 USB'),
+                                  )
+                                else if (isUsb)
+                                  FilledButton.tonalIcon(
+                                    onPressed: () => _loadDir(_currentPath),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('重试连接'),
+                                  ),
+                                OutlinedButton.icon(
+                                  onPressed: _fallbackToSaf,
+                                  icon: const Icon(
+                                    Icons.sd_card_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('改用系统 SAF'),
                                 ),
                               ],
                             ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _subdirs.isEmpty
+                  ? Center(
+                      child: Text(
+                        '该目录下没有子文件夹\n可直接点击下方「选择此目录」或右上角新建',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: _subdirs.length,
+                      itemBuilder: (_, i) {
+                        final d = _subdirs[i];
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            Icons.folder_rounded,
+                            color: scheme.primary,
                           ),
-                        )
-                      : _subdirs.isEmpty
-                          ? Center(
-                              child: Text(
-                                '该目录下没有子文件夹\n可直接点击下方「选择此目录」或右上角新建',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            )
-                          : ListView.builder(
-                              itemCount: _subdirs.length,
-                              itemBuilder: (_, i) {
-                                final d = _subdirs[i];
-                                return ListTile(
-                                  dense: true,
-                                  leading: Icon(Icons.folder_rounded,
-                                      color: scheme.primary),
-                                  title: Text(
-                                    d.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  trailing: const Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 18,
-                                  ),
-                                  onTap: () => _loadDir(d.path),
-                                );
-                              },
-                            ),
+                          title: Text(
+                            d.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                          ),
+                          onTap: () => _loadDir(d.path),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
@@ -678,12 +723,7 @@ class _AndroidDirectoryBrowserDialogState
     );
   }
 
-  Widget _metaBadge(
-    ColorScheme scheme,
-    String label,
-    Color bg,
-    Color fg,
-  ) {
+  Widget _metaBadge(ColorScheme scheme, String label, Color bg, Color fg) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
@@ -692,11 +732,7 @@ class _AndroidDirectoryBrowserDialogState
       ),
       child: Text(
         label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: fg),
       ),
     );
   }

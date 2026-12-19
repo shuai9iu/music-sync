@@ -313,7 +313,9 @@ class _PlayerPageState extends State<PlayerPage> {
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       child: Row(
         children: [
-          IconButton.filledTonal(
+          IconButtonM3E(
+            variant: IconButtonM3EVariant.tonal,
+            size: IconButtonM3ESize.sm,
             onPressed: () => Navigator.of(context).pop(),
             tooltip: '收起播放器',
             icon: const Icon(Icons.keyboard_arrow_down_rounded),
@@ -337,7 +339,9 @@ class _PlayerPageState extends State<PlayerPage> {
               }),
             ),
           const Spacer(),
-          IconButton.filledTonal(
+          IconButtonM3E(
+            variant: IconButtonM3EVariant.tonal,
+            size: IconButtonM3ESize.sm,
             onPressed: () async {
               final result = await showDownloadConfirmSheet(
                 context,
@@ -546,25 +550,23 @@ class _PlayerPageState extends State<PlayerPage> {
     ColorScheme scheme, {
     required bool isExpanded,
   }) {
-    final sideSize = isExpanded ? 46.0 : 52.0;
     final playSize = isExpanded ? 62.0 : 70.0;
     final spacing = isExpanded ? 10.0 : 12.0;
+    final transportSize = isExpanded
+        ? IconButtonM3ESize.md
+        : IconButtonM3ESize.sm;
 
     return Row(
       children: [
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
-            child: IconButton(
+            child: IconButtonM3E(
+              size: IconButtonM3ESize.sm,
+              isSelected: player.loopMode != PlayLoopMode.sequence,
               onPressed: player.cycleLoopMode,
               tooltip: player.loopMode.label,
-              icon: Icon(
-                _loopIcon(player.loopMode),
-                color: player.loopMode == PlayLoopMode.sequence
-                    ? scheme.onSurfaceVariant
-                    : scheme.primary,
-                size: 22,
-              ),
+              icon: Icon(_loopIcon(player.loopMode)),
             ),
           ),
         ),
@@ -572,19 +574,12 @@ class _PlayerPageState extends State<PlayerPage> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            IconButton.filledTonal(
+            IconButtonM3E(
+              variant: IconButtonM3EVariant.tonal,
+              size: transportSize,
               onPressed: player.hasPrevious ? player.playPrevious : null,
               tooltip: '上一首',
-              style: IconButton.styleFrom(
-                fixedSize: Size(sideSize, sideSize),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              icon: Icon(
-                Icons.skip_previous_rounded,
-                size: isExpanded ? 24 : 28,
-              ),
+              icon: const Icon(Icons.skip_previous_rounded),
             ),
             SizedBox(width: spacing),
             ExpressivePolygonPlayButton(
@@ -594,23 +589,21 @@ class _PlayerPageState extends State<PlayerPage> {
               onPressed: player.togglePlayPause,
             ),
             SizedBox(width: spacing),
-            IconButton.filledTonal(
+            IconButtonM3E(
+              variant: IconButtonM3EVariant.tonal,
+              size: transportSize,
               onPressed: player.hasNext ? player.playNext : null,
               tooltip: '下一首',
-              style: IconButton.styleFrom(
-                fixedSize: Size(sideSize, sideSize),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              icon: Icon(Icons.skip_next_rounded, size: isExpanded ? 24 : 28),
+              icon: const Icon(Icons.skip_next_rounded),
             ),
           ],
         ),
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
-            child: IconButton(
+            child: IconButtonM3E(
+              size: IconButtonM3ESize.sm,
+              isSelected: isExpanded ? _wideRightTab == 1 : _compactTab == 0,
               onPressed: () {
                 if (isExpanded) {
                   setState(() => _wideRightTab = _wideRightTab == 1 ? 0 : 1);
@@ -619,13 +612,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 }
               },
               tooltip: '播放列表',
-              icon: Icon(
-                Icons.queue_music_rounded,
-                color: (isExpanded ? _wideRightTab == 1 : _compactTab == 0)
-                    ? scheme.primary
-                    : scheme.onSurfaceVariant,
-                size: 22,
-              ),
+              icon: const Icon(Icons.queue_music_rounded),
             ),
           ),
         ),

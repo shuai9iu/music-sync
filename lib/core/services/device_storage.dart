@@ -5,6 +5,41 @@ import 'package:path/path.dart' as p;
 
 import 'platform_storage_service.dart';
 
+const _systemStorageDirectories = {
+  r'$recycle.bin',
+  'recycler',
+  'recycled',
+  'system volume information',
+  'lost.dir',
+  '.trash',
+  '.trashes',
+  '.spotlight-v100',
+  '.fseventsd',
+};
+
+bool isSystemStorageDirectory(String name) {
+  final normalized = name.trim().toLowerCase();
+  return _systemStorageDirectories.contains(normalized) ||
+      RegExp(r'^found\.\d{3}$').hasMatch(normalized);
+}
+
+bool isUsbTransportError(Object error) {
+  final message = error.toString().toLowerCase();
+  return message.contains('max_recovery_attempts') ||
+      message.contains('pipeexception');
+}
+
+String userFacingDeviceError(Object error) {
+  if (isUsbTransportError(error)) {
+    return 'USB 通信中断。请检查随身听、OTG 转接线和供电，再重新打开设备重试。';
+  }
+  final message = error.toString();
+  if (message.contains('USB 设备已断开') || message.contains('未找到 USB 设备')) {
+    return '随身听已断开，请重新连接后打开。';
+  }
+  return message;
+}
+
 class DeviceEntry {
   const DeviceEntry(this.name, this.directory, this.size, this.folder);
   final String name;

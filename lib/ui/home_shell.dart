@@ -376,7 +376,8 @@ class _MiniPlayerBar extends StatelessWidget {
                             ),
                           ),
                         if (player.hasPrevious)
-                          IconButton(
+                          IconButtonM3E(
+                            size: IconButtonM3ESize.xs,
                             onPressed: player.playPrevious,
                             tooltip: '上一首',
                             icon: const Icon(Icons.skip_previous_rounded),
@@ -395,7 +396,8 @@ class _MiniPlayerBar extends StatelessWidget {
                               : scheme.onPrimaryContainer,
                         ),
                         if (player.hasNext)
-                          IconButton(
+                          IconButtonM3E(
+                            size: IconButtonM3ESize.xs,
                             onPressed: player.playNext,
                             tooltip: '下一首',
                             icon: const Icon(Icons.skip_next_rounded),

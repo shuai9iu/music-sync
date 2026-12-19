@@ -66,7 +66,8 @@ class ExpressivePolygonPlayButton extends StatefulWidget {
 }
 
 class _ExpressivePolygonPlayButtonState
-    extends State<ExpressivePolygonPlayButton> with TickerProviderStateMixin {
+    extends State<ExpressivePolygonPlayButton>
+    with TickerProviderStateMixin {
   late final Morph _morph = Morph(
     MaterialShapes.square,
     MaterialShapes.cookie9Sided,
@@ -118,48 +119,68 @@ class _ExpressivePolygonPlayButtonState
     final scheme = Theme.of(context).colorScheme;
     final bg = widget.backgroundColor ?? scheme.primary;
     final fg = widget.foregroundColor ?? scheme.onPrimary;
+    final targetSize = math.max(widget.size, 48.0);
 
-    return AnimatedBuilder(
-      animation: Listenable.merge([_morphCtrl, _spinCtrl]),
-      builder: (context, child) {
-        final t = Curves.easeOutBack.transform(_morphCtrl.value).clamp(0.0, 1.0);
-        final rot = _spinCtrl.value * math.pi * 2;
-        final shape = ExpressivePolygonShapeBorder(
-          morph: _morph,
-          progress: t,
-          rotation: rot * t,
-        );
-        return Material(
-          color: bg,
-          shape: shape,
-          clipBehavior: Clip.antiAlias,
-          elevation: widget.isPlaying ? 2 : 0,
-          child: InkWell(
-            onTap: widget.isLoading ? null : widget.onPressed,
-            customBorder: shape,
-            child: SizedBox(
-              width: widget.size,
-              height: widget.size,
-              child: child,
+    return Semantics(
+      button: true,
+      enabled: !widget.isLoading && widget.onPressed != null,
+      label: widget.isPlaying ? '暂停' : '播放',
+      child: SizedBox(
+        width: targetSize,
+        height: targetSize,
+        child: Center(
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_morphCtrl, _spinCtrl]),
+            builder: (context, child) {
+              final t = Curves.easeOutBack
+                  .transform(_morphCtrl.value)
+                  .clamp(0.0, 1.0);
+              final rot = _spinCtrl.value * math.pi * 2;
+              final shape = ExpressivePolygonShapeBorder(
+                morph: _morph,
+                progress: t,
+                rotation: rot * t,
+              );
+              return Material(
+                color: bg,
+                shape: shape,
+                clipBehavior: Clip.antiAlias,
+                elevation: widget.isPlaying ? 2 : 0,
+                child: InkWell(
+                  onTap: widget.isLoading ? null : widget.onPressed,
+                  customBorder: shape,
+                  child: SizedBox(
+                    width: widget.size,
+                    height: widget.size,
+                    child: child,
+                  ),
+                ),
+              );
+            },
+            child: Center(
+              child: widget.isLoading
+                  ? LoadingIndicatorM3E(
+                      color: fg,
+                      constraints: BoxConstraints.tight(
+                        Size(widget.size * 0.45, widget.size * 0.45),
+                      ),
+                    )
+                  : AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      transitionBuilder: (child, animation) =>
+                          ScaleTransition(scale: animation, child: child),
+                      child: Icon(
+                        widget.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        key: ValueKey(widget.isPlaying),
+                        size: widget.size * 0.50,
+                        color: fg,
+                      ),
+                    ),
             ),
           ),
-        );
-      },
-      child: Center(
-        child: widget.isLoading
-            ? LoadingIndicatorM3E(
-                color: fg,
-                constraints: BoxConstraints.tight(
-                  Size(widget.size * 0.45, widget.size * 0.45),
-                ),
-              )
-            : Icon(
-                widget.isPlaying
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded,
-                size: widget.size * 0.50,
-                color: fg,
-              ),
+        ),
       ),
     );
   }
@@ -188,7 +209,8 @@ class ExpressiveSegmentedGroup extends StatelessWidget {
     if (children.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final bg = color ??
+    final bg =
+        color ??
         (theme.brightness == Brightness.light
             ? scheme.surfaceContainerLowest
             : scheme.surfaceContainerHigh);
@@ -320,7 +342,8 @@ class _WavySeekSliderState extends State<WavySeekSlider>
             setState(() => _dragging = true);
             _seekFromLocalDx(d.localPosition.dx, w);
           },
-          onHorizontalDragUpdate: (d) => _seekFromLocalDx(d.localPosition.dx, w),
+          onHorizontalDragUpdate: (d) =>
+              _seekFromLocalDx(d.localPosition.dx, w),
           onHorizontalDragEnd: (_) {
             setState(() {
               _dragging = false;
@@ -343,7 +366,8 @@ class _WavySeekSliderState extends State<WavySeekSlider>
                   painter: _WavySeekPainter(
                     fraction: frac,
                     phase: _phaseCtrl.value * math.pi * 2,
-                    amplitude: 3.2 * Curves.easeOutCubic.transform(_ampCtrl.value),
+                    amplitude:
+                        3.2 * Curves.easeOutCubic.transform(_ampCtrl.value),
                     activeColor: scheme.primary,
                     trackColor: scheme.surfaceContainerHighest,
                     dragging: _dragging,
@@ -397,11 +421,7 @@ class _WavySeekPainter extends CustomPainter {
     }
 
     // Stop dot at right end
-    canvas.drawCircle(
-      Offset(right, cy),
-      2.2,
-      Paint()..color = activeColor,
-    );
+    canvas.drawCircle(Offset(right, cy), 2.2, Paint()..color = activeColor);
 
     // 2. Active wavy track (before thumb gap)
     final activeEnd = math.max(left, thumbX - gap);
@@ -421,11 +441,11 @@ class _WavySeekPainter extends CustomPainter {
         for (var x = left; x <= activeEnd; x += step) {
           final dist = x - left;
           // Taper wave smoothly at both ends
-          final edgeFade = math.min(
-            1.0,
-            math.min(dist / 8.0, (activeEnd - x) / 8.0),
-          ).clamp(0.0, 1.0);
-          final y = cy +
+          final edgeFade = math
+              .min(1.0, math.min(dist / 8.0, (activeEnd - x) / 8.0))
+              .clamp(0.0, 1.0);
+          final y =
+              cy +
               math.sin((dist / wavelength) * math.pi * 2 - phase) *
                   amplitude *
                   edgeFade;

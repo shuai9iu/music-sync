@@ -209,10 +209,11 @@ class UsbOtgStorageHelper(private val context: Context) {
                     return block()
                 } catch (e: Exception) {
                     lastError = e
-                    if (isNonRetryableUsbError(e) || writerLock.isLocked || attempt == 2) {
+                    if (isNonRetryableUsbError(e) || writerLock.isLocked) {
                         throw e
                     }
                     invalidateDevice(vendorId, productId, instance)
+                    if (attempt == 2) throw e
                     try {
                         Thread.sleep(300L * (attempt + 1))
                     } catch (ie: InterruptedException) {

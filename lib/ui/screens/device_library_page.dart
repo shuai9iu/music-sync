@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -374,7 +375,8 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             onTap: _busy ? null : () => _choose(path),
-                            trailing: IconButton(
+                            trailing: IconButtonM3E(
+                              size: IconButtonM3ESize.xs,
                               tooltip: '浏览 ${_name(path)}',
                               onPressed: _busy ? null : () => _browse(path),
                               icon: const Icon(Icons.chevron_right),
@@ -520,7 +522,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         await for (final item in folder.entries()) {
           if (!current()) return;
           if (item.directory) {
-            remaining.add(item.folder);
+            if (!isSystemStorageDirectory(item.name)) {
+              remaining.add(item.folder);
+            }
             continue;
           }
           if (const {
@@ -658,8 +662,21 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   }
 
   void _notice(String text) {
-    if (mounted)
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    if (!mounted) return;
+    final reconnect =
+        isUsbTransportError(text) ||
+        text.contains('USB 设备已断开') ||
+        text.contains('未找到 USB 设备');
+    final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(userFacingDeviceError(text)),
+        duration: const Duration(seconds: 8),
+        action: reconnect
+            ? SnackBarAction(label: '重新连接', onPressed: widget.onSwitchDevice)
+            : null,
+      ),
+    );
   }
 
   Future<void> _addPlaylist() async {
@@ -1022,9 +1039,12 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
+          IconButtonM3E(
+            size: IconButtonM3ESize.xs,
+            isSelected: saved,
             tooltip: saved ? '取消收藏' : '收藏在线歌单',
-            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_outline),
+            icon: const Icon(Icons.bookmark_outline),
+            selectedIcon: const Icon(Icons.bookmark_rounded),
             onPressed: () async {
               try {
                 await widget.app.toggleBookmarkPlaylist(visibleSummary);
@@ -1056,6 +1076,10 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       onTap: () => showDeviceDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 12,
+          ),
           icon: Icon(
             audio.isEmpty
                 ? Icons.queue_music_rounded
@@ -1063,7 +1087,17 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           ),
           title: Text(summary.title),
           content: SizedBox(
-            width: 460,
+            width: math
+                .min(460.0, MediaQuery.sizeOf(ctx).width - 40)
+                .toDouble(),
+            height: audio.isEmpty
+                ? null
+                : math
+                      .min(
+                        400.0,
+                        math.max(150.0, MediaQuery.sizeOf(ctx).height * .4),
+                      )
+                      .toDouble(),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1089,8 +1123,26 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       itemCount: audio.length,
                       itemBuilder: (context, index) {
                         final file = audio[index];
+                        void playFile() {
+                          Navigator.pop(ctx);
+                          unawaited(
+                            _play(
+                              file,
+                              audio,
+                              playlistTitle: hasOrder ? summary.title : null,
+                            ),
+                          );
+                        }
+
                         return ListTile(
-                          leading: const Icon(Icons.play_arrow_rounded),
+                          dense: true,
+                          minVerticalPadding: 4,
+                          leading: IconButtonM3E(
+                            size: IconButtonM3ESize.xs,
+                            tooltip: '播放 ${file.track.title}',
+                            onPressed: playFile,
+                            icon: const Icon(Icons.play_arrow_rounded),
+                          ),
                           title: Text(
                             file.track.title,
                             maxLines: 1,
@@ -1103,16 +1155,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                                   overflow: TextOverflow.ellipsis,
                                 )
                               : null,
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            unawaited(
-                              _play(
-                                file,
-                                audio,
-                                playlistTitle: hasOrder ? summary.title : null,
-                              ),
-                            );
-                          },
+                          onTap: playFile,
                         );
                       },
                     ),
@@ -1264,7 +1307,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (!doc.readOnly)
-                          IconButton.filledTonal(
+                          IconButtonM3E(
+                            variant: IconButtonM3EVariant.tonal,
+                            size: IconButtonM3ESize.sm,
                             tooltip: '检查并同步',
                             onPressed: enabled
                                 ? () => _sync(folder, doc)
@@ -1483,7 +1528,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           onPressed: checking ? null : widget.onSwitchDevice,
                         ),
                       ),
-                      IconButton(
+                      IconButtonM3E(
+                        size: IconButtonM3ESize.sm,
                         tooltip: '随身听同步使用说明',
                         icon: const Icon(Icons.help_outline_rounded),
                         onPressed: widget.onHelp,
@@ -1521,7 +1567,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                     ),
                   ),
                   const SizedBox(width: 6),
-                  IconButton(
+                  IconButtonM3E(
+                    size: IconButtonM3ESize.sm,
+                    isSelected: _scanning,
                     tooltip: _scanning ? '停止扫描' : '重新扫描',
                     icon: Icon(
                       _scanning
@@ -1685,15 +1733,28 @@ class _DeviceFolderPicker extends StatefulWidget {
 
 class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
   late final _stack = [widget.root];
+  late Future<List<DeviceEntry>> _entries = _stack.last.list();
+
+  void _refreshEntries() {
+    _entries = _stack.last.list();
+  }
 
   Future<void> _up() async {
     if (_stack.length > 1) {
-      setState(() => _stack.removeLast());
+      setState(() {
+        _stack.removeLast();
+        _refreshEntries();
+      });
     } else if (!widget.allowCreate && !_stack.last.remote) {
       final parent = Directory(_stack.last.location).parent.path;
       try {
         final folder = await DeviceFolder.openLocal(parent);
-        if (mounted) setState(() => _stack[0] = folder);
+        if (mounted) {
+          setState(() {
+            _stack[0] = folder;
+            _refreshEntries();
+          });
+        }
       } on FileSystemException catch (error) {
         if (mounted)
           ScaffoldMessenger.of(context)
@@ -1728,7 +1789,12 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
     if (!mounted || name == null || name.isEmpty) return;
     try {
       final folder = await _stack.last.createFolder(name);
-      if (mounted) setState(() => _stack.add(folder));
+      if (mounted) {
+        setState(() {
+          _stack.add(folder);
+          _refreshEntries();
+        });
+      }
     } catch (error) {
       if (mounted)
         ScaffoldMessenger.of(context)
@@ -1739,7 +1805,19 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
   @override
   Widget build(BuildContext context) {
     final folder = _stack.last;
+    final media = MediaQuery.of(context);
+    final availableHeight =
+        media.size.height -
+        media.viewInsets.vertical -
+        media.viewPadding.vertical;
+    final listHeight = math
+        .max(120.0, math.min(300.0, availableHeight * .34))
+        .toDouble();
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      constraints: BoxConstraints(maxHeight: availableHeight * .88),
+      scrollable: true,
+      icon: const Icon(Icons.folder_open_rounded),
       title: Text(
         !widget.allowCreate
             ? folder.location
@@ -1750,16 +1828,29 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
         overflow: TextOverflow.ellipsis,
       ),
       content: SizedBox(
-        width: 420,
-        height: 300,
+        width: math.min(420.0, media.size.width - 32).toDouble(),
+        height: listHeight,
         child: FutureBuilder(
-          future: folder.list(),
+          future: _entries,
           builder: (context, snapshot) {
-            if (snapshot.hasError) return Text('无法读取目录 · ${snapshot.error}');
+            if (snapshot.hasError) {
+              return Center(
+                child: Text(
+                  '无法读取此文件夹\n${userFacingDeviceError(snapshot.error!)}',
+                  textAlign: TextAlign.center,
+                ),
+              );
+            }
             if (!snapshot.hasData)
               return const Center(child: CircularProgressIndicator());
             final folders =
-                snapshot.data!.where((entry) => entry.directory).toList()
+                snapshot.data!
+                    .where(
+                      (entry) =>
+                          entry.directory &&
+                          !isSystemStorageDirectory(entry.name),
+                    )
+                    .toList()
                   ..sort((a, b) => a.name.compareTo(b.name));
             return ListView(
               children: [
@@ -1769,15 +1860,22 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
                         Directory(folder.location).parent.path !=
                             folder.location))
                   ListTile(
+                    dense: true,
+                    minVerticalPadding: 6,
                     leading: const Icon(Icons.arrow_upward),
                     title: const Text('上一级'),
                     onTap: _up,
                   ),
                 for (final entry in folders)
                   ListTile(
+                    dense: true,
+                    minVerticalPadding: 6,
                     leading: const Icon(Icons.folder_outlined),
                     title: Text(entry.name),
-                    onTap: () => setState(() => _stack.add(entry.folder)),
+                    onTap: () => setState(() {
+                      _stack.add(entry.folder);
+                      _refreshEntries();
+                    }),
                   ),
               ],
             );
