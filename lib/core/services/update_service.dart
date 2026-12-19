@@ -25,50 +25,37 @@ class ReleaseInfo {
 }
 
 class UpdateService {
-  static const String currentVersion = '0.0.1';
+  static const String currentVersion = String.fromEnvironment(
+    'FLUTTER_BUILD_NAME',
+    defaultValue: '0.0.0',
+  );
   static const String authorName = '帅丘';
   static const String repoUrl = 'https://github.com/shuai9iu/music-sync';
   static const String releasesUrl =
       'https://github.com/shuai9iu/music-sync/releases';
-  static const String _latestReleaseApi =
-      'https://api.github.com/repos/shuai9iu/music-sync/releases/latest';
+  static const String _releasesApi =
+      'https://api.github.com/repos/shuai9iu/music-sync/releases?per_page=100';
 
   static Future<ReleaseInfo?> checkLatestRelease() async {
-    final dio = Dio(BaseOptions(
-      connectTimeout: const Duration(seconds: 8),
-      receiveTimeout: const Duration(seconds: 10),
-      validateStatus: (s) => s != null && s < 500,
-    ));
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 10),
+        validateStatus: (s) => s != null && s < 500,
+      ),
+    );
     try {
       final resp = await dio.get<dynamic>(
-        _latestReleaseApi,
-        options: Options(headers: {
-          'Accept': 'application/vnd.github+json',
-          'User-Agent': 'MusicSync/$currentVersion',
-        }),
+        _releasesApi,
+        options: Options(
+          headers: {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'MusicSync/$currentVersion',
+          },
+        ),
       );
-      if (resp.statusCode != 200 || resp.data == null) {
-        return null;
-      }
-      final map = resp.data is String
-          ? jsonDecode(resp.data as String) as Map<String, dynamic>
-          : resp.data as Map<String, dynamic>;
-      final tag = map['tag_name']?.toString().trim() ?? '';
-      if (tag.isEmpty) return null;
-      final normalized = tag.startsWith('v') || tag.startsWith('V')
-          ? tag.substring(1)
-          : tag;
-      final htmlUrl = map['html_url']?.toString().trim() ?? releasesUrl;
-      final name = map['name']?.toString().trim() ?? tag;
-      final body = map['body']?.toString().trim() ?? '';
-      return ReleaseInfo(
-        tagName: tag,
-        version: normalized,
-        name: name,
-        body: body,
-        htmlUrl: htmlUrl.isEmpty ? releasesUrl : htmlUrl,
-        hasUpdate: isNewerVersion(normalized, currentVersion),
-      );
+      if (resp.statusCode != 200 || resp.data == null) return null;
+      return latestReleaseFromPayload(resp.data);
     } catch (_) {
       return null;
     } finally {
@@ -76,25 +63,114 @@ class UpdateService {
     }
   }
 
+  static ReleaseInfo? latestReleaseFromPayload(dynamic payload) {
+    try {
+      final decoded = payload is String ? jsonDecode(payload) : payload;
+      if (decoded is! List) return null;
+
+      Map<String, dynamic>? latest;
+      String? latestVersion;
+      for (final candidate in decoded) {
+        if (candidate is! Map || candidate['draft'] == true) continue;
+        final tag = candidate['tag_name']?.toString().trim() ?? '';
+        final version = _normalizedVersion(tag);
+        if (version == null) continue;
+        if (latestVersion == null || isNewerVersion(version, latestVersion)) {
+          latest = Map<String, dynamic>.from(candidate);
+          latestVersion = version;
+        }
+      }
+      if (latest == null || latestVersion == null) return null;
+
+      final tag = latest['tag_name']?.toString().trim() ?? '';
+      final htmlUrl = latest['html_url']?.toString().trim() ?? releasesUrl;
+      final name = latest['name']?.toString().trim() ?? tag;
+      final body = latest['body']?.toString().trim() ?? '';
+      return ReleaseInfo(
+        tagName: tag,
+        version: latestVersion,
+        name: name,
+        body: body,
+        htmlUrl: htmlUrl.isEmpty ? releasesUrl : htmlUrl,
+        hasUpdate: isNewerVersion(latestVersion, currentVersion),
+      );
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  static String? _normalizedVersion(String version) {
+    final normalized = version.replaceFirst(RegExp(r'^[vV]'), '');
+    return _parseVersion(normalized) == null ? null : normalized;
+  }
+
+  static ({List<int> core, List<String> prerelease})? _parseVersion(
+    String version,
+  ) {
+    final clean = version.trim().split('+').first;
+    final separator = clean.indexOf('-');
+    final core = separator == -1 ? clean : clean.substring(0, separator);
+    final prerelease = separator == -1
+        ? const <String>[]
+        : clean.substring(separator + 1).split('.');
+    if (core.isEmpty || prerelease.any((part) => part.isEmpty)) return null;
+    final coreParts = core.split('.');
+    if (coreParts.any((part) => int.tryParse(part) == null)) return null;
+    if (prerelease.any((part) => !RegExp(r'^[0-9A-Za-z-]+$').hasMatch(part))) {
+      return null;
+    }
+    return (core: coreParts.map(int.parse).toList(), prerelease: prerelease);
+  }
+
   static bool isNewerVersion(String remote, String local) {
-    List<int> parseParts(String v) {
-      final clean = v.split('+').first.split('-').first.trim();
-      return clean
-          .split('.')
-          .map((e) => int.tryParse(e.trim()) ?? 0)
-          .toList();
+    final remoteVersion = _parseVersion(remote);
+    final localVersion = _parseVersion(local);
+    if (remoteVersion == null || localVersion == null) return false;
+
+    final coreLength = remoteVersion.core.length > localVersion.core.length
+        ? remoteVersion.core.length
+        : localVersion.core.length;
+    for (var index = 0; index < coreLength; index++) {
+      final remotePart = index < remoteVersion.core.length
+          ? remoteVersion.core[index]
+          : 0;
+      final localPart = index < localVersion.core.length
+          ? localVersion.core[index]
+          : 0;
+      if (remotePart != localPart) return remotePart > localPart;
     }
 
-    final r = parseParts(remote);
-    final l = parseParts(local);
-    final len = r.length > l.length ? r.length : l.length;
-    for (var i = 0; i < len; i++) {
-      final rv = i < r.length ? r[i] : 0;
-      final lv = i < l.length ? l[i] : 0;
-      if (rv > lv) return true;
-      if (rv < lv) return false;
+    final remotePrerelease = remoteVersion.prerelease;
+    final localPrerelease = localVersion.prerelease;
+    if (remotePrerelease.isEmpty || localPrerelease.isEmpty) {
+      return remotePrerelease.isEmpty && localPrerelease.isNotEmpty;
+    }
+    final prereleaseLength = remotePrerelease.length > localPrerelease.length
+        ? remotePrerelease.length
+        : localPrerelease.length;
+    for (var index = 0; index < prereleaseLength; index++) {
+      if (index >= remotePrerelease.length) return false;
+      if (index >= localPrerelease.length) return true;
+      final comparison = _comparePrereleaseIdentifiers(
+        remotePrerelease[index],
+        localPrerelease[index],
+      );
+      if (comparison != 0) return comparison > 0;
     }
     return false;
+  }
+
+  static int _comparePrereleaseIdentifiers(String remote, String local) {
+    final remoteNumber = int.tryParse(remote);
+    final localNumber = int.tryParse(local);
+    if (remoteNumber != null && localNumber != null) {
+      return remoteNumber.compareTo(localNumber);
+    }
+    if (remoteNumber != null) return -1;
+    if (localNumber != null) return 1;
+    return remote.compareTo(local);
   }
 
   static Future<bool> openExternalUrl(String url) async {

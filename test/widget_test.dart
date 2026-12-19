@@ -150,6 +150,37 @@ void main() {
     expect(UpdateService.isNewerVersion('1.0.0', '0.9.9'), isTrue);
     expect(UpdateService.isNewerVersion('0.0.1', '0.0.1'), isFalse);
     expect(UpdateService.isNewerVersion('0.0.1', '0.0.2'), isFalse);
+    expect(UpdateService.isNewerVersion('0.0.6-beta.5', '0.0.6-beta.4'), isTrue);
+    expect(UpdateService.isNewerVersion('0.0.6-beta.10', '0.0.6-beta.9'), isTrue);
+    expect(UpdateService.isNewerVersion('0.0.6', '0.0.6-beta.5'), isTrue);
+    expect(UpdateService.isNewerVersion('0.0.6-beta.5', '0.0.6'), isFalse);
+    expect(UpdateService.isNewerVersion('0.0.6-beta.5+10', '0.0.6-beta.5+9'), isFalse);
+  });
+
+  test('UpdateService uses the Flutter build version', () {
+    expect(UpdateService.currentVersion, '0.0.6-beta.6');
+    expect(UpdateService.currentVersion, matches(RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')));
+    expect(UpdateService.currentVersion, isNot('0.0.1'));
+  });
+
+  test('UpdateService selects the newest beta release', () {
+    final release = UpdateService.latestReleaseFromPayload([
+      {'tag_name': 'v0.0.4', 'name': 'Old stable', 'html_url': 'https://example.test/stable'},
+      {'tag_name': 'v0.0.6-beta.4', 'name': 'Older beta', 'html_url': 'https://example.test/beta4'},
+      {'tag_name': 'v0.0.6-beta.5', 'name': 'Newest beta', 'html_url': 'https://example.test/beta5'},
+      {'tag_name': 'v0.0.6-beta.7', 'name': 'Next beta', 'html_url': 'https://example.test/beta7'},
+      {'tag_name': 'v9.0.0', 'draft': true, 'name': 'Unpublished draft'},
+    ]);
+
+    expect(release?.tagName, 'v0.0.6-beta.7');
+    expect(release?.name, 'Next beta');
+    expect(release?.htmlUrl, 'https://example.test/beta7');
+    expect(release?.hasUpdate, isTrue);
+  });
+
+  test('UpdateService ignores malformed release responses', () {
+    expect(UpdateService.latestReleaseFromPayload('not-json'), isNull);
+    expect(UpdateService.latestReleaseFromPayload({'tag_name': 'v1.0.0'}), isNull);
   });
 
   test('DeviceSyncService.salvageCorruptedManifest recovers intact entries', () {
