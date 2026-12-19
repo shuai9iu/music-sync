@@ -19,6 +19,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
+import java.nio.charset.Charset
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -31,12 +33,30 @@ class MainActivity : FlutterActivity() {
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingSafResult: MethodChannel.Result? = null
     private val usbOtgHelper by lazy { UsbOtgStorageHelper(this) }
+    private val safWriteCancelled = AtomicBoolean(false)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "openSafLocation" -> {
+                        val treeUri = Uri.parse(call.argument<String>("treeUri").orEmpty())
+                        try {
+                            val documentUri = DocumentsContract.buildDocumentUriUsingTree(
+                                treeUri,
+                                folderDocumentId(treeUri)
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     "hasStoragePermission" -> {
                         result.success(hasStoragePermission())
                     }
@@ -50,19 +70,107 @@ class MainActivity : FlutterActivity() {
                     "requestUsbOtgPermission" -> {
                         val vid = call.argument<Int>("vendorId") ?: 0
                         val pid = call.argument<Int>("productId") ?: 0
-                        usbOtgHelper.requestPermission(vid, pid) { granted ->
+                        usbOtgHelper.requestPermission(vid, pid, call.argument<Int>("instance")) { granted ->
                             runOnUiThread { result.success(granted) }
                         }
                     }
                     "openUsbOtgPartitions" -> {
+                        usbOtgHelper.beginWrites()
                         val vid = call.argument<Int>("vendorId") ?: 0
                         val pid = call.argument<Int>("productId") ?: 0
                         Thread {
                             try {
-                                val parts = usbOtgHelper.openPartitions(vid, pid)
+                                val parts = usbOtgHelper.openPartitions(vid, pid, call.argument<Int>("instance"))
                                 runOnUiThread { result.success(parts) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("usb_open_err", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "decodeLegacyManifest" -> {
+                        val bytes = call.argument<ByteArray>("bytes") ?: byteArrayOf()
+                        try {
+                            result.success(Charset.forName("GB18030").newDecoder()
+                                .decode(java.nio.ByteBuffer.wrap(bytes)).toString())
+                        } catch (_: Exception) {
+                            result.success(null)
+                        }
+                    }
+                    "deviceList", "deviceReadRange", "deviceRename", "deviceFreeSpace", "deviceStat", "deviceConnected", "deviceBeginWrites", "deviceCreateFolder", "deviceCacheSafFile", "closeUsbDevices", "closeUsbVolume" -> {
+                        val folder = call.argument<String>("folder").orEmpty()
+                        val name = call.argument<String>("name").orEmpty()
+                        val destination = call.argument<String>("destination").orEmpty()
+                        val isUsb = folder.startsWith("usb://")
+                        Thread {
+                            try {
+                                val value: Any? = when (call.method) {
+                                    "closeUsbDevices" -> usbOtgHelper.closeAll().let { true }
+                                    "closeUsbVolume" -> usbOtgHelper.closeVolume(folder, call.argument<String>("keep")).let { true }
+                                    "deviceBeginWrites" -> {
+                                        if (isUsb) usbOtgHelper.beginWrites() else safWriteCancelled.set(false)
+                                        true
+                                    }
+                                    "deviceConnected" -> if (isUsb) usbOtgHelper.isAttached(folder) else {
+                                        val tree = Uri.parse(folder)
+                                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, folderDocumentId(tree))
+                                        contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                                            null, null, null)?.use { it.moveToFirst() } ?: false
+                                    }
+                                    "deviceStat" -> {
+                                        require(validFileName(name))
+                                        if (isUsb) {
+                                            val stat = usbOtgHelper.statFile(folder, name)
+                                            if (stat["exists"] == true) stat["size"] else null
+                                        } else findChildDocument(Uri.parse(folder), name)?.second
+                                    }
+                                    "deviceList" -> if (isUsb) usbOtgHelper.listEntries(folder) else listSafEntries(Uri.parse(folder))
+                                    "deviceFreeSpace" -> if (isUsb) usbOtgHelper.freeSpace(folder) else safFreeSpace(Uri.parse(folder))
+                                    "deviceCreateFolder" -> {
+                                        require(validFileName(name))
+                                        if (isUsb) usbOtgHelper.createDirectory(folder, name) else {
+                                            val tree = Uri.parse(folder)
+                                            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, folderDocumentId(tree))
+                                            DocumentsContract.createDocument(contentResolver, parent,
+                                                DocumentsContract.Document.MIME_TYPE_DIR, name)?.toString()
+                                        }
+                                    }
+                                    "deviceCacheSafFile" -> {
+                                        require(validFileName(name) && !isUsb)
+                                        val document = findChildDocument(Uri.parse(folder), name)
+                                            ?: throw IllegalStateException("设备文件已移除")
+                                        val cache = File.createTempFile("device-playback-", ".audio", cacheDir)
+                                        try {
+                                            contentResolver.openInputStream(document.first)?.use { input ->
+                                                cache.outputStream().use { output -> input.copyTo(output) }
+                                            } ?: throw IllegalStateException("无法读取设备文件")
+                                            cache.absolutePath
+                                        } catch (e: Exception) {
+                                            cache.delete()
+                                            throw e
+                                        }
+                                    }
+                                    "deviceRename" -> {
+                                        require(validFileName(name) && validFileName(destination))
+                                        if (isUsb) usbOtgHelper.renameFile(folder, name, destination)
+                                        else {
+                                            val tree = Uri.parse(folder)
+                                            val source = findChildDocument(tree, name)
+                                            source != null && findChildDocument(tree, destination) == null &&
+                                                DocumentsContract.renameDocument(contentResolver, source.first, destination) != null
+                                        }
+                                    }
+                                    else -> {
+                                        require(validFileName(name))
+                                        val offset = call.argument<Number>("offset")?.toLong() ?: 0L
+                                        val count = call.argument<Int>("count") ?: 0
+                                        require(offset >= 0 && count in 0..1048576)
+                                        if (isUsb) usbOtgHelper.readRange(folder, name, offset, count)
+                                        else readSafRange(Uri.parse(folder), name, offset, count)
+                                    }
+                                }
+                                runOnUiThread { result.success(value) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("device_io", e.message, null) }
                             }
                         }.start()
                     }
@@ -141,7 +249,8 @@ class MainActivity : FlutterActivity() {
                         val localPath = call.argument<String>("localPath") ?: ""
                         Thread {
                             try {
-                                val ok = usbOtgHelper.writeFile(uri, name, localPath)
+                                require(validFileName(name))
+                                val ok = usbOtgHelper.writeFile(uri, name, localPath, call.argument<Boolean>("replace") ?: true)
                                 runOnUiThread { result.success(ok) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("usb_write_err", e.message, null) }
@@ -150,6 +259,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "usbCancelWrite" -> {
                         usbOtgHelper.cancelCurrentWrite()
+                        safWriteCancelled.set(true)
                         result.success(true)
                     }
                     "usbDelete" -> {
@@ -304,7 +414,7 @@ class MainActivity : FlutterActivity() {
                                 val treeUri = Uri.parse(tree)
                                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
                                     treeUri,
-                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                    folderDocumentId(treeUri)
                                 )
                                 val map = HashMap<String, Long>()
                                 contentResolver.query(
@@ -362,21 +472,32 @@ class MainActivity : FlutterActivity() {
                         Thread {
                             try {
                                 val treeUri = Uri.parse(tree)
-                                val parentId = DocumentsContract.getTreeDocumentId(treeUri)
+                                val parentId = folderDocumentId(treeUri)
                                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                                require(validFileName(name))
                                 val existing = findChildDocument(treeUri, name)
-                                val targetUri = if (existing != null) {
-                                    existing.first
-                                } else {
-                                    DocumentsContract.createDocument(contentResolver, parentUri, mimeType, name)
-                                        ?: throw IllegalStateException("Failed to create SAF document: $name")
+                                check(existing == null || call.argument<Boolean>("replace") != false) { "目标文件已存在：$name" }
+                                if (safWriteCancelled.get()) throw InterruptedException("写入已取消")
+                                val targetUri = existing?.first
+                                    ?: DocumentsContract.createDocument(contentResolver, parentUri, mimeType, name)
+                                    ?: throw IllegalStateException("无法创建文件：$name")
+                                try {
+                                    contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                                        FileInputStream(File(localPath)).use { input ->
+                                            val buffer = ByteArray(128 * 1024)
+                                            while (true) {
+                                                if (safWriteCancelled.get()) throw InterruptedException("写入已取消")
+                                                val size = input.read(buffer)
+                                                if (size < 0) break
+                                                out.write(buffer, 0, size)
+                                            }
+                                        }
+                                        out.flush()
+                                    } ?: throw IllegalStateException("无法打开文件：$name")
+                                } catch (error: Exception) {
+                                    if (existing == null) runCatching { DocumentsContract.deleteDocument(contentResolver, targetUri) }
+                                    throw error
                                 }
-                                contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
-                                    FileInputStream(File(localPath)).use { input ->
-                                        input.copyTo(out)
-                                    }
-                                    out.flush()
-                                } ?: throw IllegalStateException("Failed to open SAF output stream")
                                 runOnUiThread { result.success(true) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("saf_write_err", e.message, null) }
@@ -407,7 +528,7 @@ class MainActivity : FlutterActivity() {
                                 val treeUri = Uri.parse(tree)
                                 val docUri = DocumentsContract.buildDocumentUriUsingTree(
                                     treeUri,
-                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                    folderDocumentId(treeUri)
                                 )
                                 var name: String? = null
                                 contentResolver.query(
@@ -485,10 +606,77 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
+    private fun validFileName(name: String): Boolean =
+        name.isNotEmpty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\')
+
+    private fun folderDocumentId(uri: Uri): String = try {
+        DocumentsContract.getDocumentId(uri)
+    } catch (_: IllegalArgumentException) {
+        DocumentsContract.getTreeDocumentId(uri)
+    }
+
+    private fun safFreeSpace(folder: Uri): Long? {
+        val authority = folder.authority ?: return null
+        val volume = folderDocumentId(folder).substringBefore(':')
+        return runCatching {
+            contentResolver.query(DocumentsContract.buildRootsUri(authority),
+                arrayOf(DocumentsContract.Root.COLUMN_ROOT_ID, DocumentsContract.Root.COLUMN_AVAILABLE_BYTES),
+                null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(0) == volume && !cursor.isNull(1)) return@use cursor.getLong(1)
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun listSafEntries(folder: Uri): List<Map<String, Any>> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, folderDocumentId(folder))
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        return contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0)
+                    val name = cursor.getString(1)
+                    val directory = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (validFileName(name)) add(mapOf(
+                        "name" to name, "directory" to directory,
+                        "size" to if (cursor.isNull(3)) 0L else cursor.getLong(3),
+                        "location" to DocumentsContract.buildDocumentUriUsingTree(folder, id).toString()
+                    ))
+                }
+            }
+        } ?: throw IllegalStateException("无法读取授权目录")
+    }
+
+    private fun readSafRange(folder: Uri, name: String, offset: Long, count: Int): ByteArray? {
+        val doc = findChildDocument(folder, name) ?: return null
+        return contentResolver.openFileDescriptor(doc.first, "r")?.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input ->
+                if (offset != 0L) {
+                    input.channel.position(offset)
+                }
+                val buffer = ByteArray(count)
+                var read = 0
+                while (read < count) {
+                    val length = input.read(buffer, read, count - read)
+                    if (length <= 0) break
+                    read += length
+                }
+                buffer.copyOf(read)
+            }
+        }
+    }
+
     private fun findChildDocument(treeUri: Uri, displayName: String): Pair<Uri, Long>? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,
-            DocumentsContract.getTreeDocumentId(treeUri)
+            folderDocumentId(treeUri)
         )
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -545,7 +733,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        usbOtgHelper.closeAll()
+        usbOtgHelper.dispose()
         super.onDestroy()
     }
 }

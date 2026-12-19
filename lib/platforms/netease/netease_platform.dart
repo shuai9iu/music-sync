@@ -760,7 +760,8 @@ class NeteasePlatform extends MusicPlatformAdapter {
         .whereType<int>()
         .toList();
     final tracks = await _fetchTracksByIds(trackIds);
-    return PlaylistDetail(summary: summary, tracks: tracks);
+    return PlaylistDetail(summary: summary, tracks: tracks,
+        isComplete: pl['trackCount'] is num && tracks.length == summary.trackCount);
   }
 
   Future<PlaylistDetail> _getAlbumDetail(int albumId) async {

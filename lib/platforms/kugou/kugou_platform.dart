@@ -988,6 +988,7 @@ class KugouPlatform extends MusicPlatformAdapter {
     final allTracks = <Track>[];
     var page = 1;
     var total = 0;
+    var hasTotal = false;
     const pagesize = 100;
     do {
       final res = await _request(
@@ -1009,7 +1010,8 @@ class KugouPlatform extends MusicPlatformAdapter {
       }
       final data = res['data'] as Map<String, dynamic>? ?? const {};
       final songs = data['songs'] as List<dynamic>? ?? const [];
-      total = (data['count'] as num?)?.toInt() ?? songs.length;
+      final count = int.tryParse(data['count']?.toString() ?? '');
+      if (page == 1) { hasTotal = count != null; total = count ?? songs.length; }
       allTracks.addAll(songs.whereType<Map<String, dynamic>>().map(_extractSong));
       if (songs.isEmpty) break;
       page++;
@@ -1023,6 +1025,7 @@ class KugouPlatform extends MusicPlatformAdapter {
         trackCount: allTracks.length,
       ),
       tracks: allTracks,
+      isComplete: hasTotal && allTracks.length >= total,
     );
   }
 

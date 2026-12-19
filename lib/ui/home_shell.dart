@@ -22,13 +22,15 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final _syncScreenKey = GlobalKey<SyncManagerScreenState>();
   final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkUpdateOnStartup();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (mounted) await _checkUpdateOnStartup();
     });
   }
 
@@ -44,8 +46,10 @@ class _HomeShellState extends State<HomeShell> {
       pageBuilder: (ctx, _, __) => AlertDialog(
         title: Row(
           children: [
-            Icon(Icons.system_update_rounded,
-                color: Theme.of(ctx).colorScheme.primary),
+            Icon(
+              Icons.system_update_rounded,
+              color: Theme.of(ctx).colorScheme.primary,
+            ),
             const SizedBox(width: 10),
             Expanded(child: Text('发现新版本 ${release.tagName}')),
           ],
@@ -117,8 +121,9 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final activeTasks =
-        widget.appState.downloadManager.tasks.where((t) => t.isActive).length;
+    final activeTasks = widget.appState.downloadManager.tasks
+        .where((t) => t.isActive)
+        .length;
     final wide = MediaQuery.sizeOf(context).width >= 720;
 
     final destinations = [
@@ -159,7 +164,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
       DownloadsScreen(key: const ValueKey(1), appState: widget.appState),
-      SyncManagerScreen(key: const ValueKey(2), appState: widget.appState),
+      SyncManagerScreen(key: _syncScreenKey, appState: widget.appState),
       SettingsScreen(key: const ValueKey(3), appState: widget.appState),
     ];
 
@@ -301,95 +306,104 @@ class _MiniPlayerBar extends StatelessWidget {
                         ),
                 ),
                 Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
                   child: Row(
                     children: [
-                  if (track != null)
-                    CachedCoverImage(
-                      url: track.coverUrl,
-                      width: 40,
-                      height: 40,
-                      borderRadius: 8,
-                    )
-                  else
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(
-                        Icons.music_note_rounded,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          track?.title ?? '暂无正在播放的歌曲',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          track == null
-                              ? '点击搜索结果或歌单曲目即可试听'
-                              : (player.error ?? track.artistDisplay),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: player.error != null
-                                ? scheme.error
-                                : scheme.onSurfaceVariant,
-                            fontSize: 12,
+                      if (track != null)
+                        CachedCoverImage(
+                          url: track.coverUrl,
+                          width: 40,
+                          height: 40,
+                          borderRadius: 8,
+                        )
+                      else
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            Icons.music_note_rounded,
+                            color: scheme.onSurfaceVariant,
                           ),
                         ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              track?.title ?? '暂无正在播放的歌曲',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              track == null
+                                  ? '点击搜索结果或歌单曲目即可试听'
+                                  : (player.error ?? track.artistDisplay),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: player.error != null
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (player.isLoading)
+                        LoadingIndicatorM3E(
+                          constraints: BoxConstraints.tight(const Size(28, 28)),
+                        )
+                      else ...[
+                        if (player.error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Icon(
+                              Icons.error_outline_rounded,
+                              color: scheme.error,
+                            ),
+                          ),
+                        if (player.hasPrevious)
+                          IconButton(
+                            onPressed: player.playPrevious,
+                            tooltip: '上一首',
+                            icon: const Icon(Icons.skip_previous_rounded),
+                          ),
+                        ExpressivePolygonPlayButton(
+                          size: 38,
+                          isPlaying: player.isPlaying,
+                          onPressed: track == null
+                              ? null
+                              : player.togglePlayPause,
+                          backgroundColor: track == null
+                              ? scheme.surfaceContainerHighest
+                              : scheme.primaryContainer,
+                          foregroundColor: track == null
+                              ? scheme.onSurfaceVariant
+                              : scheme.onPrimaryContainer,
+                        ),
+                        if (player.hasNext)
+                          IconButton(
+                            onPressed: player.playNext,
+                            tooltip: '下一首',
+                            icon: const Icon(Icons.skip_next_rounded),
+                          ),
                       ],
-                    ),
+                    ],
                   ),
-                  if (player.isLoading)
-                    LoadingIndicatorM3E(
-                      constraints: BoxConstraints.tight(const Size(28, 28)),
-                    )
-                  else ...[
-                    if (player.error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Icon(Icons.error_outline_rounded, color: scheme.error),
-                      ),
-                    if (player.hasPrevious)
-                      IconButton(
-                        onPressed: player.playPrevious,
-                        tooltip: '上一首',
-                        icon: const Icon(Icons.skip_previous_rounded),
-                      ),
-                    ExpressivePolygonPlayButton(
-                      size: 38,
-                      isPlaying: player.isPlaying,
-                      onPressed: track == null ? null : player.togglePlayPause,
-                      backgroundColor: track == null
-                          ? scheme.surfaceContainerHighest
-                          : scheme.primaryContainer,
-                      foregroundColor: track == null
-                          ? scheme.onSurfaceVariant
-                          : scheme.onPrimaryContainer,
-                    ),
-                    if (player.hasNext)
-                      IconButton(
-                        onPressed: player.playNext,
-                        tooltip: '下一首',
-                        icon: const Icon(Icons.skip_next_rounded),
-                      ),
-                  ],
-                ],
-              ),
-            ),
+                ),
               ],
             ),
           ),
@@ -453,10 +467,7 @@ class _FadeIndexedStackState extends State<_FadeIndexedStack>
               : Offset(0, 0.025 * _direction),
           end: Offset.zero,
         ).animate(curved),
-        child: IndexedStack(
-          index: widget.index,
-          children: widget.children,
-        ),
+        child: IndexedStack(index: widget.index, children: widget.children),
       ),
     );
   }

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
@@ -11,7 +13,10 @@ import '../models/track.dart';
 import '../platform/platform_registry.dart';
 import '../utils/audio_integrity.dart';
 import '../utils/file_utils.dart';
+import 'device_manifest.dart';
+import 'device_storage.dart';
 import 'download_manager.dart';
+import 'metadata_tagger.dart';
 import 'platform_storage_service.dart';
 
 class FolderManifestPreview {
@@ -43,6 +48,13 @@ class SyncPlan {
     this.renamedTracks = const {},
     this.manifestWasCorrupted = false,
     this.manifestRecoveredCount = 0,
+    this.failedPlaylists = const [],
+    this.playlistRecords = const [],
+    this.recoveredTracks = const {},
+    this.missingMetadataTracks = const [],
+    this.metadataFilenames = const {},
+    this.revision,
+    this.requiresDeletionConfirmation = false,
   });
 
   final SyncTarget target;
@@ -54,6 +66,50 @@ class SyncPlan {
   final bool manifestWasCorrupted;
   final int manifestRecoveredCount;
 
+  final List<String> failedPlaylists;
+  final List<Map<String, dynamic>> playlistRecords;
+  final Map<String, Map<String, dynamic>> recoveredTracks;
+  final List<Track> missingMetadataTracks;
+  final Map<String, String> metadataFilenames;
+  final String? revision;
+  final bool requiresDeletionConfirmation;
+
+  bool canFinishAtCheck(DeviceManifest document) =>
+      uniqueTracks.isNotEmpty &&
+      alreadySyncedCount == uniqueTracks.length &&
+      needTransferTracks.isEmpty &&
+      orphanedTracks.isEmpty &&
+      renamedTracks.isEmpty &&
+      recoveredTracks.isEmpty &&
+      missingMetadataTracks.isEmpty &&
+      failedPlaylists.isEmpty &&
+      !manifestWasCorrupted &&
+      !document.recovered &&
+      !document.readOnly &&
+      document.schema == DeviceManifest.version;
+
+  bool hasCurrentPlaylistOrder(DeviceManifest document) {
+    final stored = document.data['playlists'];
+    if (stored is! List || stored.length != playlistRecords.length)
+      return false;
+    for (var i = 0; i < stored.length; i++) {
+      final before = stored[i];
+      final after = playlistRecords[i];
+      if (before is! Map ||
+          before['platformId'] != after['platformId'] ||
+          before['playlistId']?.toString() != after['playlistId']?.toString() ||
+          before['track_ids'] is! List ||
+          after['track_ids'] is! List ||
+          !listEquals(
+            before['track_ids'] as List,
+            after['track_ids'] as List,
+          )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   int get needTransferCount => needTransferTracks.length;
 }
 
@@ -61,15 +117,16 @@ class DeviceSyncService {
   DeviceSyncService({
     required PlatformRegistry registry,
     required DownloadManager downloadManager,
-  })  : _registry = registry,
-        _downloadManager = downloadManager;
+  }) : _registry = registry,
+       _downloadManager = downloadManager;
 
   final PlatformRegistry _registry;
   final DownloadManager _downloadManager;
 
   static const String folderManifestName = '.music-sync.json';
 
-  Directory mastersDir(String repoRoot) => Directory(p.join(repoRoot, 'masters'));
+  Directory mastersDir(String repoRoot) =>
+      Directory(p.join(repoRoot, 'masters'));
   Directory convertedDir(String repoRoot) =>
       Directory(p.join(repoRoot, 'converted'));
 
@@ -103,201 +160,212 @@ class DeviceSyncService {
     }
   }
 
-  Future<({Map<String, dynamic> manifest, bool wasCorrupted, int salvagedCount})>
-      _readFolderManifestWithStatus(String folderPath) async {
-    String? raw;
-    String? backupRaw;
-    if (PlatformStorageService.isUsbUri(folderPath)) {
-      raw = await PlatformStorageService.usbReadText(
-        folderPath,
-        folderManifestName,
-      );
-    } else if (PlatformStorageService.isSafUri(folderPath)) {
-      raw = await PlatformStorageService.safReadText(
-        folderPath,
-        folderManifestName,
-      );
-    } else {
-      final file = File(p.join(folderPath, folderManifestName));
-      if (await file.exists()) {
-        try {
-          raw = await file.readAsString();
-        } catch (_) {}
-      }
-      final bakFile = File(p.join(folderPath, '$folderManifestName.bak'));
-      if (await bakFile.exists()) {
-        try {
-          backupRaw = await bakFile.readAsString();
-        } catch (_) {}
-      }
-    }
+  static Map<String, dynamic> salvageCorruptedManifest(String raw) =>
+      DeviceManifest.recover(raw.replaceAll('\x00', '').trim());
 
-    if (raw == null || raw.trim().isEmpty) {
-      if (backupRaw != null && backupRaw.trim().isNotEmpty) {
-        final bakParsed = _tryParseCleanManifest(backupRaw);
-        if (bakParsed != null) {
-          final tracks = _extractTracksState(bakParsed);
-          return (
-            manifest: bakParsed,
-            wasCorrupted: true,
-            salvagedCount: tracks.length,
-          );
-        }
-      }
-      return (manifest: <String, dynamic>{}, wasCorrupted: false, salvagedCount: 0);
-    }
+  Future<DeviceManifest> readManifest(String folder) =>
+      DeviceManifest.load(DeviceFolder(folder));
 
-    final cleaned = raw.replaceAll('\x00', '').trim();
-    final parsed = _tryParseCleanManifest(cleaned);
-    if (parsed != null) {
-      final rawTracks = parsed['tracks'];
-      var hadBadEntries = false;
-      if (rawTracks is Map) {
-        final cleanTracks = <String, dynamic>{};
-        for (final entry in rawTracks.entries) {
-          final key = entry.key.toString();
-          final val = entry.value;
-          if (val is Map &&
-              val['filename'] != null &&
-              val['filename'].toString().isNotEmpty) {
-            cleanTracks[key] = Map<String, dynamic>.from(val);
-          } else {
-            hadBadEntries = true;
-          }
-        }
-        parsed['tracks'] = cleanTracks;
-      } else if (rawTracks != null) {
-        hadBadEntries = true;
-        parsed['tracks'] = <String, dynamic>{};
-      }
-      return (
-        manifest: parsed,
-        wasCorrupted: hadBadEntries,
-        salvagedCount: hadBadEntries ? _extractTracksState(parsed).length : 0,
-      );
-    }
+  Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async =>
+      (await readManifest(folderPath)).data;
 
-    // Primary manifest is corrupted JSON: salvage entries & compare with .bak
-    final salvaged = salvageCorruptedManifest(cleaned);
-    final salvagedTracks = _extractTracksState(salvaged);
-    if (backupRaw != null && backupRaw.trim().isNotEmpty) {
-      final bakParsed = _tryParseCleanManifest(backupRaw.replaceAll('\x00', '').trim());
-      if (bakParsed != null) {
-        final bakTracks = _extractTracksState(bakParsed);
-        // Merge salvaged entries on top of backup so newest intact records win
-        final mergedTracks = <String, dynamic>{...bakTracks, ...salvagedTracks};
-        bakParsed['tracks'] = mergedTracks;
-        return (
-          manifest: bakParsed,
-          wasCorrupted: true,
-          salvagedCount: mergedTracks.length,
-        );
-      }
-    }
-    return (
-      manifest: salvaged,
-      wasCorrupted: true,
-      salvagedCount: salvagedTracks.length,
+  List<Map<String, dynamic>> _playlistRows(Map<String, dynamic> manifest) =>
+      (manifest['playlists'] as List? ?? const [])
+          .whereType<Map>()
+          .where(
+            (row) => row['platformId'] is String && row['playlistId'] != null,
+          )
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+
+  Map<String, Map<String, dynamic>> _playlistRowsByKey(
+    Map<String, dynamic> manifest,
+  ) => {
+    for (final row in _playlistRows(manifest))
+      '${row['platformId']}:${row['playlistId']}': row,
+  };
+
+  SyncTarget targetFromManifest(String folder, DeviceManifest document) {
+    final data = document.data;
+    return SyncTarget(
+      id:
+          data['target_id']?.toString() ??
+          sha256.convert(utf8.encode(folder)).toString(),
+      name: data['name']?.toString() ?? '同步文件夹',
+      targetPath: folder,
+      format: DeviceTranscodeFormat.fromId(data['format']?.toString()),
+      boundPlaylists: _playlistRows(data)
+          .map(PlaylistSummary.fromJson)
+          .toList(),
+      deleteOrphanedOnDevice: data['delete_orphaned'] == true,
     );
   }
 
-  static Map<String, dynamic>? _tryParseCleanManifest(String raw) {
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
-    return null;
-  }
-
-  /// Attempts to recover intact metadata and track entries from a partially
-  /// corrupted or truncated `.music-sync.json` string.
-  static Map<String, dynamic> salvageCorruptedManifest(String raw) {
-    final cleaned = raw.replaceAll('\x00', '').trim();
-    if (cleaned.isEmpty) return {};
-
-    final result = <String, dynamic>{};
-    for (final field in ['target_id', 'name', 'format']) {
-      final m = RegExp('"$field"\\s*:\\s*"([^"]*)"').firstMatch(cleaned);
-      if (m != null) {
-        result[field] = m.group(1);
-      }
-    }
-
-    // Salvage playlists array or individual playlist objects
-    final playlists = <Map<String, dynamic>>[];
-    final plRegex = RegExp(
-      r'\{\s*"platformId"\s*:\s*"[^"]*"\s*,\s*"playlistId"\s*:\s*"[^"]*"\s*,\s*"title"\s*:\s*"[^"]*"\s*\}',
+  Future<void> saveFolderConfig(
+    SyncTarget target,
+    DeviceManifest document, {
+    DeviceFolder? storage,
+  }) async {
+    if (document.readOnly) throw StateError('清单当前无法安全写入');
+    final folder = storage ?? DeviceFolder(target.targetPath);
+    if (folder.location != target.targetPath) throw ArgumentError('同步目录不一致');
+    await folder.beginWrites();
+    final oldRows = _playlistRowsByKey(document.data);
+    await _writeFolderManifest(
+      target: target,
+      folder: folder,
+      tracksState: _extractTracksState(document.data),
+      playlistRecords: [
+        for (final playlist in target.boundPlaylists)
+          {...?oldRows[playlist.uniqueKey], ...playlist.toJson()},
+      ],
+      revision: document.revision,
+      ownershipVerified:
+          document.schema == 3 &&
+          !document.recovered &&
+          document.data['ownership_verified'] == true,
     );
-    for (final m in plRegex.allMatches(cleaned)) {
-      try {
-        final decoded = jsonDecode(m.group(0)!);
-        if (decoded is Map<String, dynamic>) {
-          playlists.add(decoded);
-        }
-      } catch (_) {}
-    }
-    if (playlists.isNotEmpty) {
-      result['playlists'] = playlists;
+  }
+
+  Future<int> removeFolderSync(
+    DeviceFolder folder,
+    DeviceManifest confirmed, {
+    required bool deleteAudio,
+  }) async {
+    if (confirmed.readOnly) throw StateError('清单当前无法安全删除');
+    if (!await folder.connected()) throw StateError('随身听已经断开，请重新打开');
+    final current = await DeviceManifest.load(folder);
+    if (current.revision != confirmed.revision) {
+      throw StateError('设备配置已变化，请刷新后重试');
     }
 
-    // Salvage individual track objects: "<platform>_<id>": { ... }
-    final tracks = <String, dynamic>{};
-    final keyRegex = RegExp(r'"([a-z0-9_]+_[^"\\]+)"\s*:\s*\{');
-    for (final m in keyRegex.allMatches(cleaned)) {
-      final key = m.group(1)!;
-      if (key == 'tracks' || key == 'playlists') continue;
-      final objStart = m.end - 1;
-      var depth = 0;
-      var inString = false;
-      var escaped = false;
-      int? objEnd;
-      for (var i = objStart; i < cleaned.length; i++) {
-        final ch = cleaned.codeUnitAt(i);
-        if (escaped) {
-          escaped = false;
-          continue;
+    final tracks = _extractTracksState(current.data);
+    final files = <({String name, Map record})>[];
+    if (deleteAudio) {
+      for (final value in tracks.values) {
+        if (value is! Map) continue;
+        final name = value['filename']?.toString();
+        if (name == null || !DeviceFolder.validName(name)) continue;
+        final size = await folder.size(name);
+        if (size == null) continue;
+        if (current.data['ownership_verified'] != true || current.recovered) {
+          throw StateError('暂时无法确认哪些歌曲可以删除。请重新打开删除菜单，选择「保留歌曲」。');
         }
-        if (ch == 0x5C /* \ */) {
-          escaped = true;
-          continue;
+        if (!await _matchesFile(folder, name, value, actualSize: size)) {
+          throw StateError('设备歌曲「$name」与同步记录不一致，已停止删除');
         }
-        if (ch == 0x22 /* " */) {
-          inString = !inString;
-          continue;
-        }
-        if (inString) continue;
-        if (ch == 0x7B /* { */) {
-          depth++;
-        } else if (ch == 0x7D /* } */) {
-          depth--;
-          if (depth == 0) {
-            objEnd = i + 1;
-            break;
-          }
-        }
+        files.add((name: name, record: value));
       }
-      if (objEnd == null) continue;
-      try {
-        final decoded = jsonDecode(cleaned.substring(objStart, objEnd));
-        if (decoded is Map<String, dynamic> &&
-            decoded['filename'] != null &&
-            decoded['filename'].toString().isNotEmpty) {
-          tracks[key] = decoded;
+    }
+
+    var deleted = 0;
+    for (final file in files) {
+      if (await folder.delete(file.name)) {
+        deleted++;
+      } else if (await folder.size(file.name) != null) {
+        throw StateError('删除设备歌曲失败：${file.name}，同步配置仍保留');
+      }
+    }
+
+    final entries = await folder.list();
+    for (final entry in entries) {
+      if (entry.name == DeviceManifest.filename ||
+          entry.name.startsWith('${DeviceManifest.filename}.') ||
+          entry.name.startsWith('.music-sync-pending-')) {
+        await folder.delete(entry.name);
+      }
+    }
+    return deleted;
+  }
+
+  Future<void> removePlaylistBinding(
+    DeviceFolder folder,
+    DeviceManifest confirmed,
+    String playlistKey, {
+    required bool deleteUnreferencedAudio,
+  }) async {
+    if (confirmed.readOnly) throw StateError('清单当前无法安全编辑');
+    if (!await folder.connected()) throw StateError('随身听已经断开，请重新打开');
+    final current = await DeviceManifest.load(folder);
+    if (current.revision != confirmed.revision) {
+      throw StateError('设备配置已变化，请刷新后重试');
+    }
+    final rows = _playlistRows(current.data);
+    final removed = rows
+        .where(
+          (row) => '${row['platformId']}:${row['playlistId']}' == playlistKey,
+        )
+        .toList();
+    if (removed.isEmpty) return;
+    final retained = rows
+        .where(
+          (row) => '${row['platformId']}:${row['playlistId']}' != playlistKey,
+        )
+        .toList();
+    final retainedKeys = <String>{
+      for (final row in retained)
+        if (row['track_ids'] is List)
+          ...(row['track_ids'] as List).map((id) => id.toString()),
+    };
+    final removedKeys = <String>{
+      for (final row in removed)
+        if (row['track_ids'] is List)
+          ...(row['track_ids'] as List).map((id) => id.toString()),
+    }..removeAll(retainedKeys);
+    final tracks = _extractTracksState(current.data);
+    final deleting = <String, String>{};
+    if (deleteUnreferencedAudio) {
+      final removedOrderUnknown = removed.any(
+        (row) => row['track_ids'] is! List,
+      );
+      final retainedOrderUnknown = retained.any(
+        (row) => row['track_ids'] is! List,
+      );
+      final candidates = removedOrderUnknown ? tracks.keys : removedKeys;
+      for (final key in candidates) {
+        final record = tracks[key];
+        if (record is! Map) continue;
+        final filename = record['filename']?.toString();
+        if (filename == null || !DeviceFolder.validName(filename)) continue;
+        final size = await folder.size(filename);
+        if (size == null) continue;
+        if (removedOrderUnknown ||
+            retainedOrderUnknown ||
+            current.data['ownership_verified'] != true ||
+            current.recovered) {
+          throw StateError('暂时无法确认哪些歌曲可以删除。请重新打开删除菜单，选择「保留歌曲」。');
         }
-      } catch (_) {}
+        if (!await _matchesFile(folder, filename, record, actualSize: size)) {
+          throw StateError('设备歌曲「$filename」与同步记录不一致，已停止删除');
+        }
+        deleting[key] = filename;
+      }
     }
-    if (tracks.isNotEmpty) {
-      result['tracks'] = tracks;
+    for (final entry in deleting.entries) {
+      if (!await folder.delete(entry.value) &&
+          await folder.size(entry.value) != null) {
+        throw StateError('删除设备歌曲失败：${entry.value}');
+      }
+      tracks.remove(entry.key);
     }
-    return result;
+    final target = targetFromManifest(folder.location, current).copyWith(
+      boundPlaylists: [
+        for (final row in retained) PlaylistSummary.fromJson(row),
+      ],
+    );
+    await _writeFolderManifest(
+      target: target,
+      folder: folder,
+      tracksState: tracks,
+      playlistRecords: retained,
+      revision: current.revision,
+      ownershipVerified: current.data['ownership_verified'] == true,
+    );
   }
 
-  Future<Map<String, dynamic>> _readFolderManifest(String folderPath) async {
-    final res = await _readFolderManifestWithStatus(folderPath);
-    return res.manifest;
-  }
-
-  Future<FolderManifestPreview?> inspectFolderManifest(String folderPath) async {
+  Future<FolderManifestPreview?> inspectFolderManifest(
+    String folderPath,
+  ) async {
     final manifest = await _readFolderManifest(folderPath);
     if (manifest.isEmpty) return null;
     final tracks = _extractTracksState(manifest);
@@ -335,13 +403,14 @@ class DeviceSyncService {
   Future<SyncPlan> buildPlan({
     required String repoRoot,
     required SyncTarget target,
+    DeviceManifest? expectedManifest,
   }) async {
     final isSaf = PlatformStorageService.isSafUri(target.targetPath);
     final isUsb = PlatformStorageService.isUsbUri(target.targetPath);
     final isRemoteUri = isSaf || isUsb;
     if (!isRemoteUri) {
       final targetDir = Directory(target.targetPath);
-      if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+      if (!await targetDir.exists()) {
         throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
       }
     }
@@ -349,98 +418,159 @@ class DeviceSyncService {
       throw StateError('该文件夹尚未绑定云端歌单，请先在规则中绑定歌单。');
     }
 
+    final folder = DeviceFolder(target.targetPath);
+    final document = await readManifest(target.targetPath);
+    if (document.readOnly) throw StateError('清单当前无法安全写入');
+    if (expectedManifest != null &&
+        document.revision != expectedManifest.revision) {
+      throw StateError('随身听配置已变化，请刷新后重试');
+    }
+    final manifest = document.data;
+    final previousRows = _playlistRowsByKey(manifest);
+    final playlistRecords = <Map<String, dynamic>>[];
+    final failedPlaylists = <String>[];
     final uniqueByKey = <String, Track>{};
-    final seenContentSigs = <String>{};
+    final wantedKeys = <String>{};
+    final sharedTracks = <String, String>{};
+
+    String addTrack(Track track) {
+      wantedKeys.add(track.uniqueKey);
+      final title = track.title.trim().toLowerCase().replaceAll(
+        RegExp(r'\s+'),
+        ' ',
+      );
+      final artist = track.artistDisplay.trim().toLowerCase();
+      final key = title.isEmpty || track.artists.isEmpty
+          ? track.uniqueKey
+          : sharedTracks.putIfAbsent('$title|$artist', () => track.uniqueKey);
+      uniqueByKey.putIfAbsent(key, () => track);
+      return key;
+    }
+
+    var successfulPlaylists = 0;
     for (final pl in target.boundPlaylists) {
-      final adapter = _registry.byId(pl.platformId);
-      if (adapter == null) continue;
-      final detail = await adapter.getPlaylistDetail(pl.playlistId);
-      for (final track in detail.tracks) {
-        if (uniqueByKey.containsKey(track.uniqueKey)) continue;
-        final sig = _normalizeTrackSignature(track);
-        if (sig.isNotEmpty && !seenContentSigs.add(sig)) {
-          continue;
-        }
-        uniqueByKey[track.uniqueKey] = track;
-      }
-    }
-
-    final manifestStatus = await _readFolderManifestWithStatus(target.targetPath);
-    final manifest = manifestStatus.manifest;
-    final tracksState = _extractTracksState(manifest);
-    var recoveredCount = manifestStatus.salvagedCount;
-    final remoteFiles = isUsb
-        ? await PlatformStorageService.usbListFiles(target.targetPath)
-        : isSaf
-            ? await PlatformStorageService.safListFiles(target.targetPath)
-            : const <String, int>{};
-
-    final localFiles = <String, int>{};
-    if (!isRemoteUri) {
-      final targetDir = Directory(target.targetPath);
-      if (await targetDir.exists()) {
-        await for (final entity in targetDir.list()) {
-          if (entity is File) {
-            final base = p.basename(entity.path);
-            if (base.startsWith('.') ||
-                base.endsWith('.tmp') ||
-                base.endsWith('.part')) {
-              continue;
-            }
-            try {
-              localFiles[base] = await entity.length();
-            } catch (_) {}
+      final row = <String, dynamic>{
+        ...?previousRows[pl.uniqueKey],
+        ...pl.toJson(),
+      };
+      playlistRecords.add(row);
+      try {
+        final adapter = _registry.byId(pl.platformId);
+        if (adapter == null) throw StateError('当前版本不支持此平台');
+        final detail = await adapter.getPlaylistDetail(pl.playlistId);
+        final expected = detail.summary.trackCount;
+        if (!detail.isComplete || expected > detail.tracks.length) {
+          for (final track in detail.tracks) {
+            addTrack(track);
           }
+          throw StateError('歌单列表未完整读取，已取得 ${detail.tracks.length} 首');
         }
+        successfulPlaylists++;
+        row['track_ids'] = detail.tracks.map(addTrack).toList();
+        row['trackCount'] = detail.tracks.length;
+        row['fetched_at'] = DateTime.now().toUtc().toIso8601String();
+      } catch (error) {
+        failedPlaylists.add('${pl.title} · $error');
       }
     }
+    if (successfulPlaylists == 0 && uniqueByKey.isEmpty) {
+      throw StateError('没有成功读取任何歌单，设备文件保持原样。\n${failedPlaylists.join('\n')}');
+    }
 
-    final dirFiles = isRemoteUri ? remoteFiles : localFiles;
+    final tracksState = _extractTracksState(manifest);
+    var recoveredCount = document.recovered ? tracksState.length : 0;
+    final entries = await folder.list();
+    final dirFiles = {
+      for (final entry in entries)
+        if (!entry.directory) entry.name: entry.size,
+    };
+    final recoveredTracks = await _readTransferJournal(
+      folder,
+      dirFiles,
+      wantedKeys,
+    );
+    tracksState.addAll(recoveredTracks);
     final claimedFilenames = <String>{
       for (final v in tracksState.values)
-        if (v is Map && v['filename'] != null && dirFiles.containsKey(v['filename'].toString()))
+        if (v is Map &&
+            v['filename'] != null &&
+            dirFiles.containsKey(v['filename'].toString()))
           v['filename'].toString(),
     };
 
     final needTransfer = <Track>[];
+    final missingMetadataTracks = <Track>[];
+    final metadataFilenames = <String, String>{};
     final renamedTracks = <String, String>{};
     var alreadySynced = 0;
 
     for (final track in uniqueByKey.values) {
       final record = tracksState[track.uniqueKey] as Map<String, dynamic>?;
-      final expectedName = record?['filename'] as String?;
+      final expectedName = record?['filename']?.toString();
       if (expectedName != null &&
-          expectedName.isNotEmpty &&
+          DeviceFolder.validName(expectedName) &&
           record?['format'] == target.format.id) {
         final expectedSize = (record?['size'] as num?)?.toInt();
         if (isRemoteUri) {
-          final actualSize = remoteFiles[expectedName];
-          final sizeOk = actualSize != null &&
+          final actualSize = dirFiles[expectedName];
+          final sizeOk =
+              actualSize != null &&
               (expectedSize != null && expectedSize > 0
                   ? actualSize == expectedSize
                   : actualSize >= AudioIntegrity.minValidBytes);
           if (sizeOk) {
+            if (p.extension(expectedName).toLowerCase() == '.mp3') {
+              final prefix = await folder.readRange(
+                expectedName,
+                0,
+                actualSize.clamp(0, 1024 * 1024),
+              );
+              if (prefix != null &&
+                  MetadataTagger.missingMp3Fields(prefix, track).isNotEmpty) {
+                missingMetadataTracks.add(track);
+                metadataFilenames[track.uniqueKey] = expectedName;
+              }
+            }
             alreadySynced++;
             continue;
           }
         } else {
           final destFile = File(p.join(target.targetPath, expectedName));
-          if (await AudioIntegrity.isValidAudioFile(destFile)) {
+          if (dirFiles.containsKey(expectedName) &&
+              (expectedSize == null ||
+                  dirFiles[expectedName] == expectedSize) &&
+              await AudioIntegrity.isValidAudioFile(destFile)) {
+            if (p.extension(expectedName).toLowerCase() == '.mp3') {
+              final prefix = await folder.readRange(
+                expectedName,
+                0,
+                dirFiles[expectedName]!.clamp(0, 1024 * 1024),
+              );
+              if (prefix != null &&
+                  MetadataTagger.missingMp3Fields(prefix, track).isNotEmpty) {
+                missingMetadataTracks.add(track);
+                metadataFilenames[track.uniqueKey] = expectedName;
+              }
+            }
             alreadySynced++;
             continue;
           }
         }
 
         // Check if the user accidentally renamed this file in the target folder
-        if (expectedSize != null && expectedSize > AudioIntegrity.minValidBytes) {
+        if (expectedSize != null &&
+            expectedSize > AudioIntegrity.minValidBytes) {
           final expectedExt = p.extension(expectedName).toLowerCase();
           String? renamedMatch;
           for (final entry in dirFiles.entries) {
             if (claimedFilenames.contains(entry.key)) continue;
             if (entry.value == expectedSize &&
                 p.extension(entry.key).toLowerCase() == expectedExt) {
+              if (renamedMatch != null) {
+                renamedMatch = null;
+                break;
+              }
               renamedMatch = entry.key;
-              break;
             }
           }
           if (renamedMatch != null) {
@@ -450,7 +580,7 @@ class DeviceSyncService {
             continue;
           }
         }
-      } else if (manifestStatus.wasCorrupted) {
+      } else if (document.recovered) {
         // Manifest was partially corrupted and lost this track's entry:
         // try matching an unclaimed audio file in the folder by clean name.
         final baseCandidate = track.formatFilename('{artist} - {title}', '');
@@ -469,8 +599,11 @@ class DeviceSyncService {
               final f = File(p.join(target.targetPath, entry.key));
               if (!await AudioIntegrity.isValidAudioFile(f)) continue;
             }
+            if (matchedName != null) {
+              matchedName = null;
+              break;
+            }
             matchedName = entry.key;
-            break;
           }
         }
         if (matchedName != null) {
@@ -485,12 +618,44 @@ class DeviceSyncService {
     }
 
     final orphaned = <({String key, String filename})>[];
-    for (final entry in tracksState.entries) {
-      if (!uniqueByKey.containsKey(entry.key) &&
-          entry.value is Map<String, dynamic>) {
-        final fname = entry.value['filename']?.toString() ?? '';
-        if (fname.isNotEmpty) {
-          orphaned.add((key: entry.key, filename: fname));
+    final existingManaged = tracksState.values
+        .where(
+          (value) =>
+              value is Map &&
+              value['sha256'] != null &&
+              dirFiles.containsKey(value['filename']),
+        )
+        .length;
+    if (target.deleteOrphanedOnDevice &&
+        failedPlaylists.isEmpty &&
+        !document.recovered &&
+        manifest['ownership_verified'] == true) {
+      final retainedNames = <String>{
+        for (final key in wantedKeys)
+          if (tracksState[key] is Map && tracksState[key]['filename'] is String)
+            (tracksState[key]['filename'] as String).toLowerCase(),
+        ...renamedTracks.values.map((name) => name.toLowerCase()),
+      };
+      final references = <String, int>{};
+      for (final value in tracksState.values.whereType<Map>()) {
+        final name = value['filename']?.toString().toLowerCase();
+        if (name != null)
+          references.update(name, (n) => n + 1, ifAbsent: () => 1);
+      }
+      for (final entry in tracksState.entries) {
+        final record = entry.value;
+        if (wantedKeys.contains(entry.key) || record is! Map) continue;
+        final name = record['filename']?.toString() ?? '';
+        if (DeviceFolder.validName(name) &&
+            !retainedNames.contains(name.toLowerCase()) &&
+            references[name.toLowerCase()] == 1 &&
+            await _matchesFile(
+              folder,
+              name,
+              record,
+              actualSize: dirFiles[name],
+            )) {
+          orphaned.add((key: entry.key, filename: name));
         }
       }
     }
@@ -502,24 +667,75 @@ class DeviceSyncService {
       alreadySyncedCount: alreadySynced,
       orphanedTracks: orphaned,
       renamedTracks: renamedTracks,
-      manifestWasCorrupted: manifestStatus.wasCorrupted,
+      manifestWasCorrupted: document.recovered,
       manifestRecoveredCount: recoveredCount,
+      failedPlaylists: failedPlaylists,
+      playlistRecords: playlistRecords,
+      recoveredTracks: recoveredTracks,
+      missingMetadataTracks: missingMetadataTracks,
+      metadataFilenames: metadataFilenames,
+      revision: document.revision,
+      requiresDeletionConfirmation:
+          orphaned.isNotEmpty &&
+          (orphaned.length >= 100 || orphaned.length * 4 >= existingManaged),
     );
   }
 
-  static String _normalizeTrackSignature(Track track) {
-    final normTitle = track.title
-        .toLowerCase()
-        .replaceAll('（', '(')
-        .replaceAll('）', ')')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    if (normTitle.isEmpty) return '';
-    final normArtists = track.artists
-        .map((a) => a.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim())
-        .where((a) => a.isNotEmpty)
-        .join(',');
-    return '$normTitle|$normArtists';
+  static Future<bool> _matchesFile(
+    DeviceFolder folder,
+    String name,
+    Map record, {
+    int? actualSize,
+    bool Function()? isCancelled,
+  }) async {
+    final expected = record['size'];
+    final digest = record['sha256'];
+    if (expected is! int ||
+        expected <= 0 ||
+        digest is! String ||
+        actualSize != expected)
+      return false;
+    final chunks = folder.readStream(name, expected);
+    final hash = await sha256
+        .bind(
+          isCancelled == null
+              ? chunks
+              : chunks.takeWhile((_) => !isCancelled()),
+        )
+        .first;
+    if (isCancelled?.call() == true) return false;
+    return hash.toString() == digest;
+  }
+
+  static String _journalName(String key) =>
+      '.music-sync-pending-${sha256.convert(utf8.encode(key))}.json';
+
+  static Future<Map<String, Map<String, dynamic>>> _readTransferJournal(
+    DeviceFolder folder,
+    Map<String, int> files,
+    Set<String> keys,
+  ) async {
+    final result = <String, Map<String, dynamic>>{};
+    for (final key in keys) {
+      final journal = _journalName(key);
+      if (!files.containsKey(journal)) continue;
+      try {
+        final bytes = await folder.readBytes(journal);
+        if (bytes == null) continue;
+        final record = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        final name = record['filename'];
+        if (name is String &&
+            DeviceFolder.validName(name) &&
+            await _matchesFile(folder, name, record, actualSize: files[name])) {
+          result[key] = record;
+        }
+      } on FormatException {
+        // Ignore incomplete journal records. They do not establish ownership.
+      } on TypeError {
+        continue;
+      }
+    }
+    return result;
   }
 
   static String diagnoseFailure(Object error) {
@@ -690,34 +906,40 @@ class DeviceSyncService {
     return outFile;
   }
 
-  String _pickCleanFilename({
-    required Track track,
-    required String ext,
-    required Map<String, dynamic> tracksState,
-  }) {
-    final existing = tracksState[track.uniqueKey] as Map<String, dynamic>?;
-    final existingName = existing?['filename']?.toString() ?? '';
-    if (existingName.isNotEmpty &&
-        p.extension(existingName).toLowerCase() == ext.toLowerCase()) {
-      return existingName;
-    }
-
-    final usedByOthers = <String>{};
-    for (final e in tracksState.entries) {
-      if (e.key != track.uniqueKey && e.value is Map) {
-        final fn = e.value['filename']?.toString() ?? '';
-        if (fn.isNotEmpty) usedByOthers.add(fn.toLowerCase());
-      }
-    }
-
+  String _pickCleanFilename(Track track, String ext, Set<String> occupied) {
     final base = safeFileName('${track.artistDisplay} - ${track.title}');
     var candidate = '$base$ext';
     var n = 2;
-    while (usedByOthers.contains(candidate.toLowerCase())) {
+    while (occupied.contains(candidate.toLowerCase())) {
       candidate = '$base ($n)$ext';
       n++;
     }
     return candidate;
+  }
+
+  /// Saves the playlist index found during a fully successful, zero-transfer
+  /// check. Song files and track records stay unchanged.
+  Future<bool> finishPlaylistCheck(SyncPlan plan, DeviceFolder folder) async {
+    if (folder.location != plan.target.targetPath)
+      throw ArgumentError('同步目录不一致');
+    final document = await DeviceManifest.load(folder);
+    if (document.revision != plan.revision ||
+        !plan.canFinishAtCheck(document)) {
+      throw StateError('设备配置已变化，请重新检查');
+    }
+    if (plan.hasCurrentPlaylistOrder(document) &&
+        document.data['ownership_verified'] == true)
+      return false;
+    await folder.beginWrites();
+    await _writeFolderManifest(
+      target: plan.target,
+      folder: folder,
+      tracksState: _extractTracksState(document.data),
+      playlistRecords: plan.playlistRecords,
+      revision: document.revision,
+      ownershipVerified: true,
+    );
+    return true;
   }
 
   Future<SyncProgress> executeSync({
@@ -726,6 +948,8 @@ class DeviceSyncService {
     required AudioQuality masterQuality,
     bool keepLocalCache = false,
     SyncCancelToken? cancelToken,
+    bool approveLargeDeletion = false,
+    DeviceFolder? storage,
     void Function(SyncProgress progress)? onProgress,
   }) async {
     final target = plan.target;
@@ -744,77 +968,148 @@ class DeviceSyncService {
         throw StateError('缺少 Android 存储写入权限，请在「设置 → 存储权限」中授权，或使用 SAF 选择外接目录');
       }
       final targetDir = Directory(target.targetPath);
-      if (!await targetDir.exists() && !await targetDir.parent.exists()) {
+      if (!await targetDir.exists()) {
         throw StateError('目标文件夹不存在或设备未挂载：${target.targetPath}');
       }
-      await targetDir.create(recursive: true);
     }
 
-    final manifestStatus = await _readFolderManifestWithStatus(target.targetPath);
-    final manifest = manifestStatus.manifest;
-    final tracksState = _extractTracksState(manifest);
-    var recoveredCount = manifestStatus.salvagedCount;
-
-    // 0. Re-link any files the user accidentally renamed
-    var manifestDirty = false;
-    if (plan.renamedTracks.isNotEmpty) {
-      for (final entry in plan.renamedTracks.entries) {
-        final existingRec = tracksState[entry.key];
-        if (existingRec is Map<String, dynamic>) {
-          existingRec['filename'] = entry.value;
-          manifestDirty = true;
-        }
-      }
+    final folder = storage ?? DeviceFolder(target.targetPath);
+    if (folder.location != target.targetPath) throw ArgumentError('同步目录不一致');
+    final document = await readManifest(target.targetPath);
+    if (document.readOnly || document.revision != plan.revision) {
+      throw StateError('随身听配置已变化，请刷新后重试');
     }
+    await folder.beginWrites();
+    final tracksState = _extractTracksState(document.data)
+      ..addAll(plan.recoveredTracks);
+    final occupied = {
+      for (final item in await folder.list()) item.name.toLowerCase(),
+    };
+    final journals = plan.recoveredTracks.keys.toSet();
+    var revision = document.revision;
+    final ownershipVerified =
+        plan.failedPlaylists.isEmpty && !document.recovered;
 
-    // 1. Delete orphaned files if enabled
-    if (target.deleteOrphanedOnDevice && plan.orphanedTracks.isNotEmpty) {
-      for (final orphan in plan.orphanedTracks) {
-        if (isUsb) {
-          await PlatformStorageService.usbDelete(
-            target.targetPath,
-            orphan.filename,
-          );
-        } else if (isSaf) {
-          await PlatformStorageService.safDelete(
-            target.targetPath,
-            orphan.filename,
-          );
-        } else {
-          final f = File(p.join(target.targetPath, orphan.filename));
-          if (await f.exists()) {
-            await f.delete();
-          }
-        }
-        tracksState.remove(orphan.key);
-        manifestDirty = true;
-      }
-      if (manifestDirty) {
-        await _writeFolderManifest(
-          target: target,
-          tracksState: tracksState,
-          isSaf: isSaf,
-        );
-        manifestDirty = false;
-      }
-    } else if (manifestDirty) {
-      await _writeFolderManifest(
+    Future<void> saveProgress() async {
+      revision = await _writeFolderManifest(
         target: target,
+        folder: folder,
         tracksState: tracksState,
-        isSaf: isSaf,
+        playlistRecords: plan.playlistRecords,
+        revision: revision,
+        ownershipVerified: ownershipVerified,
       );
-      manifestDirty = false;
+      for (final key in journals.toList()) {
+        try {
+          if (await folder.delete(_journalName(key))) journals.remove(key);
+        } catch (_) {}
+      }
     }
 
-    final totalOps = plan.needTransferTracks.length;
+    for (final track in plan.uniqueTracks) {
+      final existing = tracksState[track.uniqueKey] as Map? ?? {};
+      final renamed = plan.renamedTracks[track.uniqueKey];
+      tracksState[track.uniqueKey] = <String, dynamic>{
+        ...existing,
+        'title': track.title,
+        'artist': track.artistDisplay,
+        'album': track.album,
+        'coverUrl': track.coverUrl,
+        'durationMs': track.durationMs,
+        'platformId': track.platformId,
+        'songId': track.songId,
+        if (renamed != null) ...{
+          'filename': renamed,
+          'format': target.format.id,
+          'size': await folder.size(renamed),
+          'sha256':
+              await _matchesFile(
+                folder,
+                renamed,
+                existing,
+                actualSize: await folder.size(renamed),
+              )
+              ? existing['sha256']
+              : null,
+        },
+      };
+    }
+
+    final totalOps =
+        plan.needTransferTracks.length + plan.missingMetadataTracks.length;
     var completed = 0;
     var copied = 0;
+    var metadataUpdated = 0;
     final skipped = plan.alreadySyncedCount;
     var failed = 0;
     final failedTracks = <({Track track, String reason})>[];
     var wasCancelled = false;
 
-    if (totalOps > 0) {
+    var pendingMetadataWrites = 0;
+    for (final track in plan.missingMetadataTracks) {
+      if (cancelToken?.isCancelled == true) {
+        wasCancelled = true;
+        break;
+      }
+      final filename = plan.metadataFilenames[track.uniqueKey];
+      final rawRecord = tracksState[track.uniqueKey];
+      if (filename == null || rawRecord is! Map) continue;
+      completed++;
+      onProgress?.call(
+        SyncProgress(
+          stage: '正在补全设备歌曲信息',
+          completed: completed - 1,
+          total: totalOps,
+          currentItem: track.title,
+          skippedCount: skipped,
+          metadataUpdatedCount: metadataUpdated,
+        ),
+      );
+      try {
+        final record = Map<String, dynamic>.from(rawRecord);
+        await _repairMetadata(
+          folder: folder,
+          filename: filename,
+          track: track,
+          record: record,
+        );
+        tracksState[track.uniqueKey] = record;
+        metadataUpdated++;
+        journals.add(track.uniqueKey);
+        pendingMetadataWrites++;
+      } catch (error) {
+        failed++;
+        failedTracks.add((track: track, reason: diagnoseFailure(error)));
+      }
+      if (pendingMetadataWrites >= 12) {
+        await saveProgress();
+        pendingMetadataWrites = 0;
+      }
+      onProgress?.call(
+        SyncProgress(
+          stage: '正在补全设备歌曲信息',
+          completed: completed,
+          total: totalOps,
+          currentItem: track.title,
+          copiedCount: copied,
+          skippedCount: skipped,
+          failedCount: failed,
+          metadataUpdatedCount: metadataUpdated,
+          failedTracks: List.unmodifiable(failedTracks),
+        ),
+      );
+    }
+
+    if (pendingMetadataWrites > 0) {
+      if (cancelToken?.isCancelled == true) {
+        wasCancelled = true;
+        await folder.beginWrites();
+      }
+      await saveProgress();
+    }
+
+    if (plan.needTransferTracks.isNotEmpty && !wasCancelled) {
+      final transferCount = plan.needTransferTracks.length;
       final ffmpegReady = await hasFfmpeg();
       final maxInFlight = (_downloadManager.maxConcurrent + 2).clamp(4, 10);
       const maxBufferedWrites = 12;
@@ -826,24 +1121,26 @@ class DeviceSyncService {
           await mastersDir(repoRoot).create(recursive: true);
           downloadDir = mastersDir(repoRoot).path;
         } else {
-          tempStageDir =
-              await Directory.systemTemp.createTemp('music_sync_stage_');
+          tempStageDir = await Directory.systemTemp.createTemp(
+            'music_sync_stage_',
+          );
           downloadDir = tempStageDir.path;
         }
 
-        final transcodeQueue = <({
-          Track track,
-          File? sourceFile,
-          String? quality,
-          String? error,
-        })>[];
-        final copyQueue = <({
-          Track track,
-          File? sourceFile,
-          File? artifact,
-          String? quality,
-          String? error,
-        })>[];
+        final transcodeQueue =
+            <
+              ({Track track, File? sourceFile, String? quality, String? error})
+            >[];
+        final copyQueue =
+            <
+              ({
+                Track track,
+                File? sourceFile,
+                File? artifact,
+                String? quality,
+                String? error,
+              })
+            >[];
         var producerDone = false;
         var transcodersDone = false;
         var activeDownloads = <DownloadTask>[];
@@ -854,7 +1151,7 @@ class DeviceSyncService {
           final pending = <DownloadTask>[];
           var nextIdx = 0;
           try {
-            while (nextIdx < totalOps || pending.isNotEmpty) {
+            while (nextIdx < transferCount || pending.isNotEmpty) {
               if (cancelToken?.isCancelled == true || wasCancelled) {
                 for (final t in pending) {
                   if (t.isActive) {
@@ -866,7 +1163,7 @@ class DeviceSyncService {
               }
 
               // Top up sliding window continuously without waiting for a whole batch
-              while (nextIdx < totalOps &&
+              while (nextIdx < transferCount &&
                   pending.length < maxInFlight &&
                   (transcodeQueue.length + copyQueue.length) <
                       maxBufferedWrites) {
@@ -917,8 +1214,8 @@ class DeviceSyncService {
                     quality: null,
                     error:
                         (t.errorMessage != null && t.errorMessage!.isNotEmpty)
-                            ? t.errorMessage!
-                            : '下载失败',
+                        ? t.errorMessage!
+                        : '下载失败',
                   ));
                 }
               }
@@ -932,20 +1229,22 @@ class DeviceSyncService {
                   0,
                   (sum, t) => sum + t.speedBytesPerSec,
                 );
-                onProgress?.call(SyncProgress(
-                  stage: '正在下载并写入「${target.name}」',
-                  completed: completed,
-                  total: totalOps,
-                  currentItem: activeTask.track.title,
-                  copiedCount: copied,
-                  skippedCount: skipped,
-                  failedCount: failed,
-                  bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
-                  downloadBytesPerSecond: currentDownloadSpeed,
-                  transferBytesPerSecond: currentTransferSpeed,
-                  itemProgress: activeTask.progress,
-                  failedTracks: List.unmodifiable(failedTracks),
-                ));
+                onProgress?.call(
+                  SyncProgress(
+                    stage: '正在下载并写入「${target.name}」',
+                    completed: completed,
+                    total: totalOps,
+                    currentItem: activeTask.track.title,
+                    copiedCount: copied,
+                    skippedCount: skipped,
+                    failedCount: failed,
+                    bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
+                    downloadBytesPerSecond: currentDownloadSpeed,
+                    transferBytesPerSecond: currentTransferSpeed,
+                    itemProgress: activeTask.progress,
+                    failedTracks: List.unmodifiable(failedTracks),
+                  ),
+                );
               } else {
                 currentDownloadSpeed = 0.0;
               }
@@ -962,8 +1261,8 @@ class DeviceSyncService {
         Future<void> transcodePool() async {
           final workerCount =
               (target.format != DeviceTranscodeFormat.original && ffmpegReady)
-                  ? 2
-                  : 1;
+              ? 2
+              : 1;
 
           Future<void> worker() async {
             while (!producerDone || transcodeQueue.isNotEmpty) {
@@ -989,10 +1288,9 @@ class DeviceSyncService {
               }
               try {
                 final transcodeOutDir = keepLocalCache
-                    ? Directory(p.join(
-                        convertedDir(repoRoot).path,
-                        target.format.id,
-                      ))
+                    ? Directory(
+                        p.join(convertedDir(repoRoot).path, target.format.id),
+                      )
                     : Directory(p.join(tempStageDir!.path, 'out'));
                 final artifact = await _transcodeIfNeeded(
                   sourceFile: item.sourceFile!,
@@ -1002,6 +1300,33 @@ class DeviceSyncService {
                   outputDir: transcodeOutDir,
                   actualQualityId: item.quality,
                 );
+                final extension = p.extension(artifact.path).toLowerCase();
+                var needsMetadata = artifact.path != item.sourceFile!.path;
+                if (extension == '.mp3') {
+                  final handle = await artifact.open();
+                  final prefix = await handle.read(1024 * 1024);
+                  await handle.close();
+                  needsMetadata = MetadataTagger.missingMp3Fields(
+                    prefix,
+                    item.track,
+                  ).isNotEmpty;
+                }
+                if (needsMetadata) {
+                  final lyrics = await _registry
+                      .byId(item.track.platformId)
+                      ?.fetchLyrics(item.track)
+                      .timeout(
+                        const Duration(seconds: 5),
+                        onTimeout: () => null,
+                      )
+                      .catchError((_) => null);
+                  await MetadataTagger.embedMetadata(
+                    filePath: artifact.path,
+                    track: item.track,
+                    lyrics: lyrics,
+                    fillMissingOnly: extension == '.mp3',
+                  );
+                }
                 copyQueue.add((
                   track: item.track,
                   sourceFile: item.sourceFile,
@@ -1022,14 +1347,13 @@ class DeviceSyncService {
           }
 
           try {
-            await Future.wait(
-              List.generate(workerCount, (_) => worker()),
-            );
+            await Future.wait(List.generate(workerCount, (_) => worker()));
           } finally {
             transcodersDone = true;
           }
         }
 
+        Object? checkpointFailure;
         Future<void> copyWorker() async {
           var unsavedWrites = 0;
           while (!transcodersDone || copyQueue.isNotEmpty) {
@@ -1046,21 +1370,23 @@ class DeviceSyncService {
             final track = item.track;
             completed++;
             final downloadingNow = activeDownloads.any((t) => t.isActive);
-            onProgress?.call(SyncProgress(
-              stage: downloadingNow
-                  ? '正在下载并写入「${target.name}」'
-                  : '正在写入「${target.name}」',
-              completed: completed,
-              total: totalOps,
-              currentItem: track.title,
-              copiedCount: copied,
-              skippedCount: skipped,
-              failedCount: failed,
-              bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
-              downloadBytesPerSecond: currentDownloadSpeed,
-              transferBytesPerSecond: currentTransferSpeed,
-              failedTracks: List.unmodifiable(failedTracks),
-            ));
+            onProgress?.call(
+              SyncProgress(
+                stage: downloadingNow
+                    ? '正在下载并写入「${target.name}」'
+                    : '正在写入「${target.name}」',
+                completed: completed,
+                total: totalOps,
+                currentItem: track.title,
+                copiedCount: copied,
+                skippedCount: skipped,
+                failedCount: failed,
+                bytesPerSecond: currentDownloadSpeed + currentTransferSpeed,
+                downloadBytesPerSecond: currentDownloadSpeed,
+                transferBytesPerSecond: currentTransferSpeed,
+                failedTracks: List.unmodifiable(failedTracks),
+              ),
+            );
 
             final sourceFile = item.sourceFile;
             final artifact = item.artifact;
@@ -1077,126 +1403,141 @@ class DeviceSyncService {
               final copyStart = DateTime.now();
               final ext = p.extension(artifact.path).toLowerCase();
               final finalExt = ext.isEmpty ? '.mp3' : ext;
-              final prevFilename =
-                  (tracksState[track.uniqueKey] as Map?)?['filename']
-                          ?.toString() ??
-                      '';
-              final destName = _pickCleanFilename(
-                track: track,
-                ext: finalExt,
-                tracksState: tracksState,
-              );
-
-              if (isUsb) {
-                final ok = await PlatformStorageService.usbWriteFile(
-                  usbUri: target.targetPath,
-                  fileName: destName,
-                  localPath: artifact.path,
-                );
-                if (cancelToken?.isCancelled == true || wasCancelled) {
-                  wasCancelled = true;
-                  break;
-                }
-                if (!ok) {
-                  throw StateError('USB 直连写入失败：$destName');
-                }
-              } else if (isSaf) {
-                final ok = await PlatformStorageService.safWriteFile(
-                  treeUri: target.targetPath,
-                  fileName: destName,
-                  localPath: artifact.path,
-                  mimeType: AudioIntegrity.mimeTypeForExtension(finalExt),
-                );
-                if (cancelToken?.isCancelled == true || wasCancelled) {
-                  wasCancelled = true;
-                  break;
-                }
-                if (!ok) {
-                  throw StateError('SAF 写入失败：$destName');
-                }
-              } else {
-                final destFile = File(p.join(target.targetPath, destName));
-                final tmpDest = File('${destFile.path}.sync.tmp');
-                await artifact.copy(tmpDest.path);
-                await tmpDest.rename(destFile.path);
-                if (cancelToken?.isCancelled == true || wasCancelled) {
-                  wasCancelled = true;
-                  break;
-                }
-              }
-
-              // Clean up previous format file (e.g. old .mp3 replaced by .flac)
-              if (prevFilename.isNotEmpty && prevFilename != destName) {
-                try {
-                  if (isUsb) {
-                    await PlatformStorageService.usbDelete(
-                      target.targetPath,
-                      prevFilename,
-                    );
-                  } else if (isSaf) {
-                    await PlatformStorageService.safDelete(
-                      target.targetPath,
-                      prevFilename,
-                    );
-                  } else {
-                    final oldFile = File(p.join(target.targetPath, prevFilename));
-                    if (await oldFile.exists()) {
-                      await oldFile.delete();
-                    }
-                  }
-                } catch (_) {}
-              }
-
+              final destName = _pickCleanFilename(track, finalExt, occupied);
               final artifactLen = await artifact.length();
-              final elapsedMs =
-                  DateTime.now().difference(copyStart).inMilliseconds;
+              final available = await folder.freeSpace();
+              if (available != null && available < artifactLen) {
+                throw StateError('设备空间不足，还差 ${artifactLen - available} 字节');
+              }
+              final digest = (await sha256.bind(artifact.openRead()).first)
+                  .toString();
+              final record = <String, dynamic>{
+                'filename': destName,
+                'title': track.title,
+                'artist': track.artistDisplay,
+                'album': track.album,
+                'coverUrl': track.coverUrl,
+                'durationMs': track.durationMs,
+                'platformId': track.platformId,
+                'songId': track.songId,
+                'format': target.format.id,
+                'actual_quality': item.quality ?? downloadQuality.id,
+                'size': artifactLen,
+                'sha256': digest,
+                'synced_at': DateTime.now().toUtc().toIso8601String(),
+              };
+              final transaction = await Directory.systemTemp.createTemp(
+                'music_sync_transfer_',
+              );
+              final staged = '.music-sync-${p.basename(transaction.path)}.tmp';
+              try {
+                await folder.put(staged, artifact);
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  wasCancelled = true;
+                  break;
+                }
+                if (!await _matchesFile(
+                  folder,
+                  staged,
+                  record,
+                  actualSize: await folder.size(staged),
+                  isCancelled: () => cancelToken?.isCancelled == true,
+                )) {
+                  if (cancelToken?.isCancelled == true) {
+                    wasCancelled = true;
+                    break;
+                  }
+                  throw StateError('写入校验失败：$destName');
+                }
+                final journal = await File(
+                  p.join(transaction.path, 'record.json'),
+                ).writeAsString(jsonEncode(record), flush: true);
+                final journalName = _journalName(track.uniqueKey);
+                await folder.put(journalName, journal, replace: true);
+                if (utf8.decode(await folder.readBytes(journalName) ?? []) !=
+                    jsonEncode(record)) {
+                  throw StateError('传输记录校验失败');
+                }
+                if (cancelToken?.isCancelled == true || wasCancelled) {
+                  wasCancelled = true;
+                  break;
+                }
+                final renamed = await folder.rename(staged, destName);
+                if (!renamed) {
+                  await folder.delete(staged);
+                  await folder.put(destName, artifact);
+                }
+                final sizeOnDevice = await folder.size(destName);
+                // A rename keeps the already verified staging file. Providers
+                // that require a second copy must also verify its contents.
+                final valid = renamed
+                    ? sizeOnDevice == artifactLen
+                    : await _matchesFile(
+                        folder,
+                        destName,
+                        record,
+                        actualSize: sizeOnDevice,
+                        isCancelled: () => cancelToken?.isCancelled == true,
+                      );
+                if (!valid) {
+                  if (cancelToken?.isCancelled == true) {
+                    wasCancelled = true;
+                    break;
+                  }
+                  throw StateError('目标文件校验失败：$destName');
+                }
+                occupied.add(destName.toLowerCase());
+                tracksState[track.uniqueKey] = record;
+                journals.add(track.uniqueKey);
+              } finally {
+                try {
+                  await folder.delete(staged);
+                } catch (_) {}
+                await transaction.delete(recursive: true);
+              }
+
+              final elapsedMs = DateTime.now()
+                  .difference(copyStart)
+                  .inMilliseconds;
               final writeSpeed = elapsedMs > 0
                   ? artifactLen * 1000.0 / elapsedMs
                   : 0.0;
               currentTransferSpeed = writeSpeed;
 
-              tracksState[track.uniqueKey] = {
-                'filename': destName,
-                'title': track.title,
-                'artist': track.artistDisplay,
-                'format': target.format.id,
-                'actual_quality': item.quality ?? downloadQuality.id,
-                'size': artifactLen,
-                'synced_at': DateTime.now().toIso8601String(),
-              };
               copied++;
               unsavedWrites++;
-              onProgress?.call(SyncProgress(
-                stage: downloadingNow
-                    ? '正在下载并写入「${target.name}」'
-                    : '正在写入「${target.name}」',
-                completed: completed,
-                total: totalOps,
-                currentItem: track.title,
-                copiedCount: copied,
-                skippedCount: skipped,
-                failedCount: failed,
-                bytesPerSecond: writeSpeed + currentDownloadSpeed,
-                downloadBytesPerSecond: currentDownloadSpeed,
-                transferBytesPerSecond: writeSpeed,
-                itemProgress: 1.0,
-                failedTracks: List.unmodifiable(failedTracks),
-              ));
+              onProgress?.call(
+                SyncProgress(
+                  stage: downloadingNow
+                      ? '正在下载并写入「${target.name}」'
+                      : '正在写入「${target.name}」',
+                  completed: completed,
+                  total: totalOps,
+                  currentItem: track.title,
+                  copiedCount: copied,
+                  skippedCount: skipped,
+                  failedCount: failed,
+                  bytesPerSecond: writeSpeed + currentDownloadSpeed,
+                  downloadBytesPerSecond: currentDownloadSpeed,
+                  transferBytesPerSecond: writeSpeed,
+                  itemProgress: 1.0,
+                  failedTracks: List.unmodifiable(failedTracks),
+                ),
+              );
 
               if (unsavedWrites >= 6) {
-                await _writeFolderManifest(
-                  target: target,
-                  tracksState: tracksState,
-                  isSaf: isSaf,
-                );
-                unsavedWrites = 0;
+                try {
+                  await saveProgress();
+                  unsavedWrites = 0;
+                } catch (error) {
+                  checkpointFailure = error;
+                  wasCancelled = true;
+                  break;
+                }
               }
             } catch (e) {
               failed++;
-              failedTracks.add((
-                track: track,
-                reason: diagnoseFailure(e),
-              ));
+              failedTracks.add((track: track, reason: diagnoseFailure(e)));
             } finally {
               if (!keepLocalCache) {
                 try {
@@ -1214,16 +1555,15 @@ class DeviceSyncService {
             }
           }
 
-          if (unsavedWrites > 0) {
-            await _writeFolderManifest(
-              target: target,
-              tracksState: tracksState,
-              isSaf: isSaf,
-            );
+          if (unsavedWrites > 0 && checkpointFailure == null) {
+            if (wasCancelled || cancelToken?.isCancelled == true)
+              await folder.beginWrites();
+            await saveProgress();
           }
         }
 
         await Future.wait([producerLoop(), transcodePool(), copyWorker()]);
+        if (checkpointFailure != null) throw checkpointFailure!;
       } finally {
         if (tempStageDir != null && await tempStageDir.exists()) {
           try {
@@ -1233,14 +1573,40 @@ class DeviceSyncService {
       }
     }
 
-    // Ensure manifest is written at least once (even when 0 new tracks needed)
-    if (manifest.isEmpty || copied == 0) {
-      await _writeFolderManifest(
-        target: target,
-        tracksState: tracksState,
-        isSaf: isSaf,
-      );
+    if (!wasCancelled && cancelToken?.isCancelled != true) {
+      await saveProgress();
+      if (failed == 0 &&
+          target.deleteOrphanedOnDevice &&
+          plan.failedPlaylists.isEmpty &&
+          (!plan.requiresDeletionConfirmation || approveLargeDeletion)) {
+        var removed = false;
+        for (final orphan in plan.orphanedTracks) {
+          if (cancelToken?.isCancelled == true) break;
+          if (DeviceManifest.revisionOf(
+                await folder.readBytes(folderManifestName),
+              ) !=
+              revision) {
+            throw StateError('随身听配置已变化，已停止清理');
+          }
+          final record = tracksState[orphan.key];
+          if (record is Map &&
+              await _matchesFile(
+                folder,
+                orphan.filename,
+                record,
+                actualSize: await folder.size(orphan.filename),
+                isCancelled: () => cancelToken?.isCancelled == true,
+              ) &&
+              cancelToken?.isCancelled != true &&
+              await folder.delete(orphan.filename)) {
+            tracksState.remove(orphan.key);
+            removed = true;
+          }
+        }
+        if (removed) await saveProgress();
+      }
     }
+    wasCancelled = wasCancelled || cancelToken?.isCancelled == true;
 
     final finalProgress = SyncProgress(
       stage: wasCancelled ? '已取消同步' : '同步完成',
@@ -1249,6 +1615,7 @@ class DeviceSyncService {
       copiedCount: copied,
       skippedCount: skipped,
       failedCount: failed,
+      metadataUpdatedCount: metadataUpdated,
       cancelled: wasCancelled,
       failedTracks: List.unmodifiable(failedTracks),
     );
@@ -1256,68 +1623,100 @@ class DeviceSyncService {
     return finalProgress;
   }
 
-  Future<void> _writeFolderManifest({
-    required SyncTarget target,
-    required Map<String, dynamic> tracksState,
-    required bool isSaf,
+  Future<void> _repairMetadata({
+    required DeviceFolder folder,
+    required String filename,
+    required Track track,
+    required Map<String, dynamic> record,
   }) async {
-    final newManifest = <String, dynamic>{
-      'version': 2,
-      'target_id': target.id,
-      'name': target.name,
-      'updated_at': DateTime.now().toIso8601String(),
-      'format': target.format.id,
-      'playlists': target.boundPlaylists
-          .map((pl) => {
-                'platformId': pl.platformId,
-                'playlistId': pl.playlistId,
-                'title': pl.title,
-              })
-          .toList(),
-      'tracks': tracksState,
-    };
-    final manifestJson = const JsonEncoder.withIndent('  ').convert(newManifest);
-    if (PlatformStorageService.isUsbUri(target.targetPath)) {
-      final tmpDir = await Directory.systemTemp.createTemp('music_sync_mf_');
+    final size = await folder.size(filename);
+    if (size == null) throw StateError('设备歌曲已不存在：$filename');
+    final temporary = await Directory.systemTemp.createTemp('music_sync_tags_');
+    final source = File(p.join(temporary.path, p.basename(filename)));
+    try {
+      final sink = source.openWrite();
+      await sink.addStream(folder.readStream(filename, size));
+      await sink.close();
+      await MetadataTagger.embedMetadata(
+        filePath: source.path,
+        track: track,
+        fillMissingOnly: true,
+      );
+      if (!await AudioIntegrity.isValidAudioFile(source)) {
+        throw StateError('补全标签后音频校验失败：$filename');
+      }
+
+      final digest = (await sha256.bind(source.openRead()).first).toString();
+      final updated = <String, dynamic>{
+        ...record,
+        'title': track.title,
+        'artist': track.artistDisplay,
+        'album': track.album,
+        'coverUrl': track.coverUrl,
+        'durationMs': track.durationMs,
+        'platformId': track.platformId,
+        'songId': track.songId,
+        'filename': filename,
+        'size': await source.length(),
+        'sha256': digest,
+        'metadata_checked_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      final suffix = sha256.convert(utf8.encode(track.uniqueKey)).toString();
+      final staged = '.music-sync-meta-$suffix.tmp';
+      final backup = '.music-sync-meta-$suffix.bak';
+      await folder.put(staged, source);
       try {
-        final tmpMf = File(p.join(tmpDir.path, folderManifestName));
-        await tmpMf.writeAsString(manifestJson, flush: true);
-        await PlatformStorageService.usbWriteFile(
-          usbUri: target.targetPath,
-          fileName: folderManifestName,
-          localPath: tmpMf.path,
-        );
+        final journal = await File(p.join(temporary.path, 'repair-record.json'))
+            .writeAsString(jsonEncode(updated), flush: true);
+        await folder.put(_journalName(track.uniqueKey), journal, replace: true);
+        if (!await folder.rename(filename, backup)) {
+          throw StateError('无法安全备份设备歌曲：$filename');
+        }
+        if (!await folder.rename(staged, filename)) {
+          await folder.rename(backup, filename);
+          throw StateError('无法替换设备歌曲：$filename');
+        }
+        final actualSize = await folder.size(filename);
+        if (!await _matchesFile(
+          folder,
+          filename,
+          updated,
+          actualSize: actualSize,
+        )) {
+          await folder.delete(filename);
+          await folder.rename(backup, filename);
+          throw StateError('设备歌曲标签写入校验失败：$filename');
+        }
+        await folder.delete(backup);
+        record
+          ..clear()
+          ..addAll(updated);
       } finally {
         try {
-          await tmpDir.delete(recursive: true);
+          await folder.delete(staged);
         } catch (_) {}
       }
-    } else if (isSaf) {
-      final tmpDir = await Directory.systemTemp.createTemp('music_sync_mf_');
-      try {
-        final tmpMf = File(p.join(tmpDir.path, folderManifestName));
-        await tmpMf.writeAsString(manifestJson, flush: true);
-        await PlatformStorageService.safWriteFile(
-          treeUri: target.targetPath,
-          fileName: folderManifestName,
-          localPath: tmpMf.path,
-          mimeType: 'application/json',
-        );
-      } finally {
-        try {
-          await tmpDir.delete(recursive: true);
-        } catch (_) {}
-      }
-    } else {
-      final stateFile = File(p.join(target.targetPath, folderManifestName));
-      if (await stateFile.exists()) {
-        try {
-          await stateFile.copy('${stateFile.path}.bak');
-        } catch (_) {}
-      }
-      final tmpState = File('${stateFile.path}.tmp');
-      await tmpState.writeAsString(manifestJson, flush: true);
-      await tmpState.rename(stateFile.path);
+    } finally {
+      await temporary.delete(recursive: true);
     }
   }
+
+  Future<String> _writeFolderManifest({
+    required SyncTarget target,
+    required DeviceFolder folder,
+    required Map<String, dynamic> tracksState,
+    required List<Map<String, dynamic>> playlistRecords,
+    required String? revision,
+    required bool ownershipVerified,
+  }) => DeviceManifest.save(folder, {
+    'version': DeviceManifest.version,
+    'target_id': target.id,
+    'name': target.name,
+    'updated_at': DateTime.now().toUtc().toIso8601String(),
+    'format': target.format.id,
+    'delete_orphaned': target.deleteOrphanedOnDevice,
+    'ownership_verified': ownershipVerified,
+    'playlists': playlistRecords,
+    'tracks': tracksState,
+  }, revision);
 }

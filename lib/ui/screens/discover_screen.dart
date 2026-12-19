@@ -128,9 +128,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       setState(() => _loading = false);
       if (bookmark) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('已收藏歌单「${detail.summary.title}」'),
-          ),
+          SnackBar(content: Text('已收藏歌单「${detail.summary.title}」')),
         );
       }
       await Navigator.of(context).push(
@@ -156,14 +154,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final ok = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => QrLoginDialog(appState: widget.appState, adapter: platform),
+      builder: (_) =>
+          QrLoginDialog(appState: widget.appState, adapter: platform),
     );
     if (ok == true && mounted) {
       setState(() => _error = null);
       if (_section == 1) _loadMyPlaylists();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已登录 ${platform.displayName}')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已登录 ${platform.displayName}')));
     }
   }
 
@@ -194,10 +192,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             onPointerSignal: (event) {
               if (event is PointerScrollEvent &&
                   _platformScrollCtrl.hasClients) {
-                final next = (_platformScrollCtrl.offset +
-                        event.scrollDelta.dy +
-                        event.scrollDelta.dx)
-                    .clamp(0.0, _platformScrollCtrl.position.maxScrollExtent);
+                final next =
+                    (_platformScrollCtrl.offset +
+                            event.scrollDelta.dy +
+                            event.scrollDelta.dx)
+                        .clamp(
+                          0.0,
+                          _platformScrollCtrl.position.maxScrollExtent,
+                        );
                 _platformScrollCtrl.jumpTo(next);
               }
             },
@@ -206,36 +208,39 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
               itemCount: adapters.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final adapter = adapters[index];
-              final selected = adapter.id == platform.id;
-              return ChoiceChip(
-                showCheckmark: false,
-                avatar: Icon(
-                  adapter.icon,
-                  size: 18,
-                  color: selected
-                      ? scheme.onSecondaryContainer
-                      : adapter.accentColor,
-                ),
-                label: Text(compact ? adapter.shortName : adapter.displayName),
-                selected: selected,
-                onSelected: (_) {
-                  widget.appState.setActivePlatform(adapter.id);
-                  setState(() {
-                    _error = null;
-                    _searchResults = [];
-                    if (_section == 0 && !adapter.capabilities.supportsSearch) {
-                      _section = 1;
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final adapter = adapters[index];
+                final selected = adapter.id == platform.id;
+                return ChoiceChip(
+                  showCheckmark: false,
+                  avatar: Icon(
+                    adapter.icon,
+                    size: 18,
+                    color: selected
+                        ? scheme.onSecondaryContainer
+                        : adapter.accentColor,
+                  ),
+                  label: Text(
+                    compact ? adapter.shortName : adapter.displayName,
+                  ),
+                  selected: selected,
+                  onSelected: (_) {
+                    widget.appState.setActivePlatform(adapter.id);
+                    setState(() {
+                      _error = null;
+                      _searchResults = [];
+                      if (_section == 0 &&
+                          !adapter.capabilities.supportsSearch) {
+                        _section = 1;
+                      }
+                    });
+                    if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
+                      _loadMyPlaylists();
                     }
-                  });
-                  if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
-                    _loadMyPlaylists();
-                  }
-                },
-              );
-            },
+                  },
+                );
+              },
             ),
           ),
         ),
@@ -285,7 +290,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
                     Icon(
@@ -366,7 +374,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: SearchBar(
             controller: _searchCtrl,
             elevation: const WidgetStatePropertyAll(0),
-            backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+            backgroundColor: WidgetStatePropertyAll(
+              scheme.surfaceContainerHigh,
+            ),
             padding: const WidgetStatePropertyAll(
               EdgeInsets.symmetric(horizontal: 14),
             ),
@@ -409,9 +419,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               ? Center(
                   child: Text(
                     platform.capabilities.supportsSearch
-                        ? (compact
-                            ? '输入歌名或歌手开始搜索'
-                            : '输入关键词开始搜索，支持最高音质下载')
+                        ? (compact ? '输入歌名或歌手开始搜索' : '输入关键词开始搜索，支持最高音质下载')
                         : '${platform.shortName} 暂不支持搜索',
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
@@ -426,11 +434,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       return TrackTile(
                         track: track,
                         onPlay: () {
-                          widget.appState.playerService
-                              .playTrack(track, queue: _searchResults);
+                          widget.appState.playerService.playTrack(
+                            track,
+                            queue: _searchResults,
+                            sourceLabel: '搜索结果',
+                          );
                           Navigator.of(context, rootNavigator: true).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => PlayerPage(appState: widget.appState),
+                              builder: (_) =>
+                                  PlayerPage(appState: widget.appState),
                             ),
                           );
                         },
@@ -555,32 +567,33 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   compact
                       ? '解析 ${platform.shortName} 链接'
                       : '解析 ${platform.displayName} 歌单 / 专辑 / 单曲链接',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   compact
                       ? '粘贴分享链接、文案或歌单 ID'
                       : '支持粘贴官方分享文案、短链接或纯数字 ID，收藏后可直接用于随身听同步或收听。',
-                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 13,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _linkCtrl,
                   maxLines: compact ? 2 : 3,
-                  decoration: const InputDecoration(
-                    hintText: '粘贴分享链接或 ID…',
-                  ),
+                  decoration: const InputDecoration(hintText: '粘贴分享链接或 ID…'),
                 ),
                 const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     OutlinedButton.icon(
-                      onPressed:
-                          _loading ? null : () => _resolveLink(bookmark: true),
+                      onPressed: _loading
+                          ? null
+                          : () => _resolveLink(bookmark: true),
                       icon: const Icon(Icons.bookmark_add_outlined),
                       label: const Text('解析并收藏'),
                     ),
@@ -605,9 +618,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               const SizedBox(width: 8),
               Text(
                 '已收藏的链接歌单 (${bookmarked.length})',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.bold),
               ),
             ],
           ),
@@ -620,64 +632,63 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               padding: const EdgeInsets.all(16),
               child: Text(
                 '暂无收藏的链接歌单。点击上方“解析并收藏”，或在任意歌单详情页右上角点击书签图标即可收藏。',
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontSize: 13,
-                ),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
               ),
             ),
           )
         else
           for (final pl in bookmarked)
-            Builder(builder: (context) {
-              final adapter = widget.appState.registry.byId(pl.platformId);
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ListTile(
-                  leading: CachedCoverImage(
-                    url: pl.coverUrl,
-                    width: 48,
-                    height: 48,
-                    borderRadius: 10,
-                    fallbackIcon: Icons.queue_music_rounded,
-                  ),
-                  title: Text(
-                    pl.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    '${adapter?.shortName ?? pl.platformId} · ${pl.trackCount} 首歌曲'
-                    '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: IconButton(
-                    tooltip: '取消收藏',
-                    onPressed: () =>
-                        widget.appState.removeBookmarkPlaylist(pl.uniqueKey),
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      color: scheme.onSurfaceVariant,
+            Builder(
+              builder: (context) {
+                final adapter = widget.appState.registry.byId(pl.platformId);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: ListTile(
+                    leading: CachedCoverImage(
+                      url: pl.coverUrl,
+                      width: 48,
+                      height: 48,
+                      borderRadius: 10,
+                      fallbackIcon: Icons.queue_music_rounded,
                     ),
-                  ),
-                  onTap: () {
-                    if (adapter == null) return;
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PlaylistDetailPage(
-                          appState: widget.appState,
-                          adapter: adapter,
-                          initialSummary: pl,
-                          playlistId: pl.playlistId,
-                        ),
+                    title: Text(
+                      pl.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      '${adapter?.shortName ?? pl.platformId} · ${pl.trackCount} 首歌曲'
+                      '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      tooltip: '取消收藏',
+                      onPressed: () =>
+                          widget.appState.removeBookmarkPlaylist(pl.uniqueKey),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: scheme.onSurfaceVariant,
                       ),
-                    );
-                  },
-                ),
-              );
-            }),
+                    ),
+                    onTap: () {
+                      if (adapter == null) return;
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PlaylistDetailPage(
+                            appState: widget.appState,
+                            adapter: adapter,
+                            initialSummary: pl,
+                            playlistId: pl.playlistId,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
       ],
     );
   }

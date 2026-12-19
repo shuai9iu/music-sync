@@ -22,14 +22,14 @@ class PlaylistSummary {
   String get uniqueKey => '$platformId:$playlistId';
 
   Map<String, dynamic> toJson() => {
-        'platformId': platformId,
-        'playlistId': playlistId,
-        'title': title,
-        'coverUrl': coverUrl,
-        'trackCount': trackCount,
-        'creatorName': creatorName,
-        'description': description,
-      };
+    'platformId': platformId,
+    'playlistId': playlistId,
+    'title': title,
+    'coverUrl': coverUrl,
+    'trackCount': trackCount,
+    'creatorName': creatorName,
+    'description': description,
+  };
 
   factory PlaylistSummary.fromJson(Map<String, dynamic> json) {
     return PlaylistSummary(
@@ -48,8 +48,10 @@ class PlaylistDetail {
   const PlaylistDetail({
     required this.summary,
     required this.tracks,
+    this.isComplete = true,
   });
 
   final PlaylistSummary summary;
   final List<Track> tracks;
+  final bool isComplete;
 }

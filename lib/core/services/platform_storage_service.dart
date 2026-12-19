@@ -27,10 +27,12 @@ class UsbOtgDevice {
     required this.vendorId,
     required this.productId,
     required this.productName,
+    this.instance,
     this.manufacturerName = '',
     this.hasPermission = false,
   });
 
+  final int? instance;
   final int vendorId;
   final int productId;
   final String productName;
@@ -58,6 +60,9 @@ class UsbOtgPartition {
 class PlatformStorageService {
   static const MethodChannel _channel =
       MethodChannel('dev.musicsync.music_sync/storage');
+
+  static Future<T?> deviceCall<T>(String method, Map<String, Object?> args) =>
+      _channel.invokeMethod<T>(method, args);
 
   static bool isSafUri(String path) =>
       path.trim().startsWith('content://');
@@ -284,6 +289,7 @@ class PlatformStorageService {
       return raw
           .whereType<Map<dynamic, dynamic>>()
           .map((m) => UsbOtgDevice(
+                instance: (m['instance'] as num?)?.toInt(),
                 vendorId: (m['vendorId'] as num?)?.toInt() ?? 0,
                 productId: (m['productId'] as num?)?.toInt() ?? 0,
                 productName: (m['productName'] ?? 'USB 存储设备').toString(),
@@ -299,13 +305,15 @@ class PlatformStorageService {
 
   static Future<bool> requestUsbOtgPermission(
     int vendorId,
-    int productId,
-  ) async {
+    int productId, {
+    int? instance,
+  }) async {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
       return await _channel.invokeMethod<bool>('requestUsbOtgPermission', {
             'vendorId': vendorId,
             'productId': productId,
+            'instance': instance,
           }) ??
           false;
     } catch (_) {
@@ -315,12 +323,13 @@ class PlatformStorageService {
 
   static Future<List<UsbOtgPartition>> openUsbOtgPartitions(
     int vendorId,
-    int productId,
-  ) async {
+    int productId, {
+    int? instance,
+  }) async {
     if (kIsWeb || !Platform.isAndroid) return const [];
     final raw = await _channel.invokeListMethod<dynamic>(
       'openUsbOtgPartitions',
-      {'vendorId': vendorId, 'productId': productId},
+      {'vendorId': vendorId, 'productId': productId, 'instance': instance},
     );
     if (raw == null) return const [];
     return raw

@@ -14,6 +14,8 @@ import '../core/platform/music_platform.dart';
 import '../core/platform/platform_registry.dart';
 import '../core/services/config_store.dart';
 import '../core/services/device_sync_service.dart';
+import '../core/services/device_manifest.dart';
+import '../core/services/device_storage.dart';
 import '../core/services/download_manager.dart';
 import '../core/services/platform_storage_service.dart';
 import '../core/services/player_service.dart';
@@ -26,12 +28,17 @@ import '../platforms/netease/netease_platform.dart';
 import '../platforms/qq/qq_platform.dart';
 import '../platforms/soda/soda_platform.dart';
 
+class LegacyMigrationResult {
+  const LegacyMigrationResult(this.migrated, this.remaining);
+  final List<({String name, DeviceFolder folder})> migrated;
+  final List<String> remaining;
+}
+
 class AppState extends ChangeNotifier {
-  AppState({
-    ConfigStore? configStore,
-    PlatformRegistry? registry,
-  }) : _configStore = configStore ?? ConfigStore() {
-    _registry = registry ??
+  AppState({ConfigStore? configStore, PlatformRegistry? registry})
+    : _configStore = configStore ?? ConfigStore() {
+    _registry =
+        registry ??
         PlatformRegistry([
           NeteasePlatform(),
           QqPlatform(),
@@ -108,6 +115,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void hideSyncCheckProgress() {
+    if (_syncCancelToken != null || _syncProgress == null) return;
+    _syncProgress = null;
+    notifyListeners();
+  }
+
   void clearSyncChecking() {
     if (_syncCancelToken != null) return;
     _syncingTargetId = null;
@@ -124,6 +137,9 @@ class AppState extends ChangeNotifier {
   Future<SyncProgress> runSingleSync({
     required SyncTarget target,
     required SyncPlan plan,
+    bool persistTarget = true,
+    bool approveLargeDeletion = false,
+    DeviceFolder? storage,
   }) async {
     final token = SyncCancelToken();
     _syncCancelToken = token;
@@ -139,12 +155,16 @@ class AppState extends ChangeNotifier {
         masterQuality: _settings.preferredQuality,
         keepLocalCache: _settings.keepSyncLocalCache,
         cancelToken: token,
+        approveLargeDeletion: approveLargeDeletion,
+        storage: storage,
         onProgress: (p) {
           _syncProgress = p;
           notifyListeners();
         },
       );
-      await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
+      if (persistTarget) {
+        await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
+      }
       _lastSyncFailedTracks = result.failedTracks;
       _lastSyncSummary = result.cancelled
           ? '已停止「${target.name}」同步（已完成 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首）'
@@ -161,8 +181,16 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<({int copied, int skipped, int failed, bool cancelled, List<({Track track, String reason})> failedTracks})>
-      runAllSyncs() async {
+  Future<
+    ({
+      int copied,
+      int skipped,
+      int failed,
+      bool cancelled,
+      List<({Track track, String reason})> failedTracks,
+    })
+  >
+  runAllSyncs() async {
     final snapshot = List<SyncTarget>.from(_targets);
     final token = SyncCancelToken();
     _syncCancelToken = token;
@@ -289,10 +317,13 @@ class AppState extends ChangeNotifier {
     // Background refresh of logged-in accounts
     for (final adapter in _registry.all) {
       if (adapter.isLoggedIn) {
-        adapter.refreshAccount().then((_) async {
-          await persistSessions();
-          notifyListeners();
-        }).catchError((_) {});
+        adapter
+            .refreshAccount()
+            .then((_) async {
+              await persistSessions();
+              notifyListeners();
+            })
+            .catchError((_) {});
       }
     }
   }
@@ -306,10 +337,7 @@ class AppState extends ChangeNotifier {
   void _applyPlatformSettings(AppSettings s) {
     final soda = _registry.byId('soda');
     if (soda is SodaPlatform) {
-      soda.configureSigner(
-        url: s.sodaSignerUrl,
-        token: s.sodaSignerToken,
-      );
+      soda.configureSigner(url: s.sodaSignerUrl, token: s.sodaSignerToken);
     }
   }
 
@@ -386,9 +414,149 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _legacyMigrationQueue = Future<void>.value();
+
+  Future<LegacyMigrationResult> autoMigrateLegacyTargets({
+    Map<DeviceFolder, DeviceManifest> folders = const {},
+  }) {
+    final work = _legacyMigrationQueue.then(
+      (_) => _autoMigrateLegacyTargets(folders),
+    );
+    _legacyMigrationQueue = work.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return work;
+  }
+
+  Future<LegacyMigrationResult> _autoMigrateLegacyTargets(
+    Map<DeviceFolder, DeviceManifest> folders,
+  ) async {
+    final migrated = <({String name, DeviceFolder folder})>[];
+    if (isSyncing || _targets.isEmpty || folders.isEmpty)
+      return LegacyMigrationResult(migrated, const []);
+    final claimedLocations = <String>{};
+    for (final legacy in targets) {
+      try {
+        final exact = folders.entries
+            .where(
+              (entry) =>
+                  entry.key.location == legacy.targetPath ||
+                  (!entry.key.remote &&
+                      p.isAbsolute(legacy.targetPath) &&
+                      p.equals(
+                        p.normalize(entry.key.location),
+                        p.normalize(legacy.targetPath),
+                      )),
+            )
+            .firstOrNull;
+        final sameId = folders.entries
+            .where(
+              (entry) =>
+                  entry.value.data['target_id'] == legacy.id &&
+                  matchesLegacyTarget(legacy, entry.value, entry.key),
+            )
+            .toList();
+        final compatible = folders.entries
+            .where(
+              (entry) =>
+                  matchesLegacyTarget(legacy, entry.value, entry.key) &&
+                  _targets
+                          .where(
+                            (candidate) => matchesLegacyTarget(
+                              candidate,
+                              entry.value,
+                              entry.key,
+                            ),
+                          )
+                          .length ==
+                      1,
+            )
+            .toList();
+        final match = sameId.length == 1
+            ? sameId.single
+            : sameId.isNotEmpty
+            ? null
+            : exact ?? (compatible.length == 1 ? compatible.single : null);
+        if (sameId.length > 1) continue;
+        final folder = match?.key;
+        if (folder == null || claimedLocations.contains(folder.location))
+          continue;
+        final current = await DeviceManifest.load(folder);
+        await migrateLegacyTarget(legacy, folder, current);
+        claimedLocations.add(folder.location);
+        migrated.add((name: legacy.name, folder: folder));
+      } on Object {
+        // An unavailable, ambiguous or unrelated destination leaves its old
+        // rule in the queue. It can be picked up when that device is opened.
+      }
+    }
+    return LegacyMigrationResult(
+      migrated,
+      _targets.map((t) => t.name).toList(),
+    );
+  }
+
+  bool matchesLegacyTarget(
+    SyncTarget legacy,
+    DeviceManifest document,
+    DeviceFolder folder,
+  ) {
+    if (document.data.isEmpty || document.readOnly || document.recovered)
+      return false;
+    if (document.data['target_id'] == legacy.id) return true;
+    final device = _syncService.targetFromManifest(folder.location, document);
+    final legacyKeys = legacy.boundPlaylists
+        .map((playlist) => playlist.uniqueKey)
+        .toSet();
+    final deviceKeys = device.boundPlaylists
+        .map((playlist) => playlist.uniqueKey)
+        .toSet();
+    return legacyKeys.isNotEmpty &&
+        device.format == legacy.format &&
+        setEquals(legacyKeys, deviceKeys);
+  }
+
+  Future<void> migrateLegacyTarget(
+    SyncTarget legacy,
+    DeviceFolder folder,
+    DeviceManifest confirmed,
+  ) async {
+    if (!_targets.any((target) => target.id == legacy.id)) return;
+    if (!await folder.connected()) throw StateError('随身听已经断开，请重新打开');
+    final current = await DeviceManifest.load(folder);
+    if (current.revision != confirmed.revision ||
+        current.data.isEmpty != confirmed.data.isEmpty) {
+      throw StateError('设备上的同步规则已变化，请重新选择');
+    }
+    if (current.readOnly) throw StateError('这份设备配置暂时无法安全写入');
+    if (current.data.isEmpty) {
+      await _syncService.saveFolderConfig(
+        legacy.copyWith(targetPath: folder.location),
+        current,
+        storage: folder,
+      );
+    } else {
+      if (!matchesLegacyTarget(legacy, current, folder)) {
+        throw StateError('该文件夹已有其他规则，请选择与旧规则对应的位置，或选择空文件夹');
+      }
+      if (current.schema < DeviceManifest.version) {
+        final device = _syncService.targetFromManifest(
+          folder.location,
+          current,
+        );
+        await _syncService.saveFolderConfig(device, current, storage: folder);
+      }
+    }
+    await removeTarget(legacy.id);
+  }
+
   Future<void> removeTarget(String targetId) async {
-    _targets.removeWhere((t) => t.id == targetId);
-    await _configStore.saveSyncTargets(_targets);
+    final remaining = _targets
+        .where((target) => target.id != targetId)
+        .toList();
+    await _configStore.saveSyncTargets(remaining);
+    _targets = remaining;
     notifyListeners();
   }
 
@@ -401,10 +569,10 @@ class AppState extends ChangeNotifier {
     final dir = (targetDirectory != null && targetDirectory.isNotEmpty)
         ? targetDirectory
         : (subfolder != null &&
-                subfolder.isNotEmpty &&
-                _settings.autoCreatePlaylistSubfolder)
-            ? p.join(_settings.downloadDirectory, safeFileName(subfolder))
-            : _settings.downloadDirectory;
+              subfolder.isNotEmpty &&
+              _settings.autoCreatePlaylistSubfolder)
+        ? p.join(_settings.downloadDirectory, safeFileName(subfolder))
+        : _settings.downloadDirectory;
     return _downloadManager.enqueue(
       track: track,
       targetDirectory: dir,
@@ -422,10 +590,10 @@ class AppState extends ChangeNotifier {
     final dir = (targetDirectory != null && targetDirectory.isNotEmpty)
         ? targetDirectory
         : (playlistTitle != null &&
-                playlistTitle.isNotEmpty &&
-                _settings.autoCreatePlaylistSubfolder)
-            ? p.join(_settings.downloadDirectory, safeFileName(playlistTitle))
-            : _settings.downloadDirectory;
+              playlistTitle.isNotEmpty &&
+              _settings.autoCreatePlaylistSubfolder)
+        ? p.join(_settings.downloadDirectory, safeFileName(playlistTitle))
+        : _settings.downloadDirectory;
     return _downloadManager.enqueueBatch(
       tracks: tracks,
       targetDirectory: dir,
@@ -439,8 +607,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> toggleBookmarkPlaylist(PlaylistSummary summary) async {
-    final idx =
-        _bookmarkedPlaylists.indexWhere((p) => p.uniqueKey == summary.uniqueKey);
+    final idx = _bookmarkedPlaylists.indexWhere(
+      (p) => p.uniqueKey == summary.uniqueKey,
+    );
     final added = idx < 0;
     if (added) {
       _bookmarkedPlaylists.insert(0, summary);
@@ -453,8 +622,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> addBookmarkPlaylist(PlaylistSummary summary) async {
-    final idx =
-        _bookmarkedPlaylists.indexWhere((p) => p.uniqueKey == summary.uniqueKey);
+    final idx = _bookmarkedPlaylists.indexWhere(
+      (p) => p.uniqueKey == summary.uniqueKey,
+    );
     if (idx >= 0) {
       _bookmarkedPlaylists[idx] = summary;
     } else {

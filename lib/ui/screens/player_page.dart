@@ -37,7 +37,9 @@ class _PlayerPageState extends State<PlayerPage> {
     super.dispose();
   }
 
-  List<({int ms, String text, String? translation})> _parseTimedLyrics(String raw) {
+  List<({int ms, String text, String? translation})> _parseTimedLyrics(
+    String raw,
+  ) {
     final entries = <({int ms, String text})>[];
     final reg = RegExp(r'\[(\d{2}):(\d{2})[.:](\d{2,3})\](.*)');
     for (final line in raw.split('\n')) {
@@ -193,11 +195,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       const SizedBox(height: 14),
                       _buildProgressBar(player, track, scheme),
                       const SizedBox(height: 14),
-                      _buildMainControls(
-                        player,
-                        scheme,
-                        isExpanded: true,
-                      ),
+                      _buildMainControls(player, scheme, isExpanded: true),
                       const Spacer(),
                     ],
                   ),
@@ -352,9 +350,9 @@ class _PlayerPageState extends State<PlayerPage> {
                 quality: result.quality,
                 targetDirectory: result.targetDirectory,
               );
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('已加入下载队列：${track.title}')),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('已加入下载队列：${track.title}')));
             },
             tooltip: '下载该歌曲',
             icon: const Icon(Icons.download_rounded),
@@ -394,11 +392,7 @@ class _PlayerPageState extends State<PlayerPage> {
           icon: Icons.queue_music_rounded,
           tooltip: '播放列表',
         ),
-        Md3PillSegment<int>(
-          value: 1,
-          icon: Icons.album_rounded,
-          tooltip: '封面',
-        ),
+        Md3PillSegment<int>(value: 1, icon: Icons.album_rounded, tooltip: '封面'),
         Md3PillSegment<int>(
           value: 2,
           icon: Icons.lyrics_rounded,
@@ -444,7 +438,9 @@ class _PlayerPageState extends State<PlayerPage> {
     ColorScheme scheme, {
     bool centered = false,
   }) {
-    final align = centered ? CrossAxisAlignment.center : CrossAxisAlignment.start;
+    final align = centered
+        ? CrossAxisAlignment.center
+        : CrossAxisAlignment.start;
     final textAlign = centered ? TextAlign.center : TextAlign.left;
     final textTheme = Theme.of(context).textTheme;
     return SizedBox(
@@ -499,10 +495,7 @@ class _PlayerPageState extends State<PlayerPage> {
           Flexible(
             child: Text(
               message,
-              style: TextStyle(
-                color: scheme.onErrorContainer,
-                fontSize: 12.5,
-              ),
+              style: TextStyle(color: scheme.onErrorContainer, fontSize: 12.5),
             ),
           ),
         ],
@@ -535,17 +528,11 @@ class _PlayerPageState extends State<PlayerPage> {
             children: [
               Text(
                 formatDuration(posMs),
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
               ),
               Text(
                 formatDuration(totalMs),
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
               ),
             ],
           ),
@@ -616,10 +603,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              icon: Icon(
-                Icons.skip_next_rounded,
-                size: isExpanded ? 24 : 28,
-              ),
+              icon: Icon(Icons.skip_next_rounded, size: isExpanded ? 24 : 28),
             ),
           ],
         ),
@@ -721,14 +705,27 @@ class _PlayerPageState extends State<PlayerPage> {
       clipBehavior: Clip.antiAlias,
       child: ListView.builder(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        itemCount: queue.length,
-        itemBuilder: (context, i) {
+        itemCount: queue.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return ListTile(
+              leading: Icon(Icons.queue_music_rounded, color: scheme.primary),
+              title: const Text('播放来源'),
+              subtitle: Text(
+                player.queueSource ?? '当前播放',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            );
+          }
+          final i = index - 1;
           final item = queue[i];
           final active = i == player.queueIndex;
           return ListTile(
             selected: active,
-            selectedTileColor:
-                scheme.secondaryContainer.withValues(alpha: 0.65),
+            selectedTileColor: scheme.secondaryContainer.withValues(
+              alpha: 0.65,
+            ),
             onTap: () => player.playAt(i),
             leading: CachedCoverImage(
               url: item.coverUrl,
@@ -800,7 +797,8 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
   @override
   void didUpdateWidget(covariant _TimedLyricsList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final linesChanged = widget.lines.length != oldWidget.lines.length ||
+    final linesChanged =
+        widget.lines.length != oldWidget.lines.length ||
         (widget.lines.isNotEmpty &&
             oldWidget.lines.isNotEmpty &&
             widget.lines.first.text != oldWidget.lines.first.text);
@@ -878,8 +876,9 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                         style: TextStyle(
                           color: i == widget.activeIdx
                               ? widget.scheme.primary
-                              : widget.scheme.onSurfaceVariant
-                                  .withValues(alpha: 0.78),
+                              : widget.scheme.onSurfaceVariant.withValues(
+                                  alpha: 0.78,
+                                ),
                           fontSize: i == widget.activeIdx ? 18 : 15,
                           fontWeight: i == widget.activeIdx
                               ? FontWeight.w700
@@ -898,8 +897,9 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                           style: TextStyle(
                             color: i == widget.activeIdx
                                 ? widget.scheme.primary.withValues(alpha: 0.84)
-                                : widget.scheme.onSurfaceVariant
-                                    .withValues(alpha: 0.56),
+                                : widget.scheme.onSurfaceVariant.withValues(
+                                    alpha: 0.56,
+                                  ),
                             fontSize: i == widget.activeIdx ? 14 : 12.5,
                             fontWeight: i == widget.activeIdx
                                 ? FontWeight.w500

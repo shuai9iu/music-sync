@@ -446,6 +446,8 @@ class BodianPlatform extends MusicPlatformAdapter {
     final tracks = <Track>[];
     final seen = <String>{};
     var page = 1;
+    int? expected;
+    var finished = false;
     while (true) {
       final resp = await _dio.get<dynamic>(
         'https://bd-api.kuwo.cn/api/service/playlist/$pid/musicList',
@@ -467,8 +469,12 @@ class BodianPlatform extends MusicPlatformAdapter {
           tracks.add(t);
         }
       }
-      final total = (data?['data']?['total'] as num?)?.toInt() ?? 0;
-      if (tracks.length >= total || list.length < 100) break;
+      expected ??= int.tryParse(data?['data']?['total']?.toString() ?? '');
+      if (expected != null && tracks.length >= expected) {
+        finished = true;
+        break;
+      }
+      if (list.length < 100) break;
       page++;
     }
     if (tracks.isEmpty) {
@@ -482,6 +488,7 @@ class BodianPlatform extends MusicPlatformAdapter {
         trackCount: tracks.length,
       ),
       tracks: tracks,
+      isComplete: finished,
     );
   }
 

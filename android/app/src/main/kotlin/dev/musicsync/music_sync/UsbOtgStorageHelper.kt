@@ -14,9 +14,12 @@ import me.jahnen.libaums.core.UsbMassStorageDevice
 import me.jahnen.libaums.core.fs.UsbFile
 import me.jahnen.libaums.core.fs.UsbFileInputStream
 import me.jahnen.libaums.core.fs.UsbFileOutputStream
+import java.nio.ByteBuffer
 import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 class UsbOtgStorageHelper(private val context: Context) {
     companion object {
@@ -24,14 +27,52 @@ class UsbOtgStorageHelper(private val context: Context) {
     }
 
     private val activeDevices = ConcurrentHashMap<String, UsbMassStorageDevice>()
-    private val usbLock = Any()
+    private val usbLock = ReentrantLock(true)
+    private val writerLock = ReentrantLock()
     private val writeCancelled = AtomicBoolean(false)
+
+    private val detachedInstances = ConcurrentHashMap.newKeySet<Int>()
+    private val writingInstance = java.util.concurrent.atomic.AtomicInteger(-1)
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            @Suppress("DEPRECATION")
+            val detached = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
+            detachedInstances.add(detached.deviceId)
+            if (writingInstance.get() == detached.deviceId) cancelCurrentWrite()
+            Thread {
+                usbLock.withLock {
+                    for ((key, device) in activeDevices.entries) {
+                        if (device.usbDevice.deviceName == detached.deviceName && activeDevices.remove(key, device)) {
+                            runCatching { device.close() }
+                        }
+                    }
+                }
+            }.start()
+        }
+    }
+
+    init {
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(detachReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            context.registerReceiver(detachReceiver, filter)
+        }
+    }
+
+    fun dispose() {
+        runCatching { context.unregisterReceiver(detachReceiver) }
+        cancelCurrentWrite()
+        Thread { closeAll() }.start()
+    }
 
     fun cancelCurrentWrite() {
         writeCancelled.set(true)
     }
 
-    private fun deviceKey(vid: Int, pid: Int): String = "$vid:$pid"
+    private fun deviceKey(vid: Int, pid: Int, instance: Int?): String = "$vid:$pid:${instance ?: -1}"
 
     fun listDevices(): List<Map<String, Any?>> {
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -39,6 +80,7 @@ class UsbOtgStorageHelper(private val context: Context) {
         return devices.map { dev ->
             val raw = dev.usbDevice
             mapOf(
+                "instance" to raw.deviceId,
                 "vendorId" to raw.vendorId,
                 "productId" to raw.productId,
                 "productName" to (raw.productName ?: "USB 存储设备"),
@@ -48,10 +90,11 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
-    fun requestPermission(vendorId: Int, productId: Int, onResult: (Boolean) -> Unit) {
+    fun requestPermission(vendorId: Int, productId: Int, instance: Int?, onResult: (Boolean) -> Unit) {
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val target = UsbMassStorageDevice.getMassStorageDevices(context)
-            .firstOrNull { it.usbDevice.vendorId == vendorId && it.usbDevice.productId == productId }
+            .firstOrNull { it.usbDevice.vendorId == vendorId && it.usbDevice.productId == productId &&
+                (instance == null || it.usbDevice.deviceId == instance) }
         if (target == null) {
             onResult(false)
             return
@@ -80,7 +123,10 @@ class UsbOtgStorageHelper(private val context: Context) {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action != ACTION_USB_PERMISSION) return
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                finish(granted)
+                @Suppress("DEPRECATION")
+                val responseDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                if (responseDevice == null || responseDevice.deviceId != raw.deviceId) return
+                finish(granted && usbManager.hasPermission(raw))
             }
         }
 
@@ -105,7 +151,7 @@ class UsbOtgStorageHelper(private val context: Context) {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
+        val pi = PendingIntent.getBroadcast(context, raw.deviceId, permIntent, flags)
         try {
             usbManager.requestPermission(raw, pi)
         } catch (_: Exception) {
@@ -113,8 +159,9 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
-    private fun getOrInitDevice(vendorId: Int, productId: Int): UsbMassStorageDevice {
-        val key = deviceKey(vendorId, productId)
+    private fun getOrInitDevice(vendorId: Int, productId: Int, instance: Int?): UsbMassStorageDevice {
+        check(instance == null || !detachedInstances.contains(instance)) { "USB 设备已断开，请重新打开随身听" }
+        val key = deviceKey(vendorId, productId, instance)
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val cached = activeDevices[key]
         val stillAttached = cached != null &&
@@ -123,7 +170,8 @@ class UsbOtgStorageHelper(private val context: Context) {
             return cached
         }
         val dev = UsbMassStorageDevice.getMassStorageDevices(context)
-            .firstOrNull { it.usbDevice.vendorId == vendorId && it.usbDevice.productId == productId }
+            .firstOrNull { it.usbDevice.vendorId == vendorId && it.usbDevice.productId == productId &&
+                (instance == null || it.usbDevice.deviceId == instance) }
             ?: throw IllegalStateException("未找到 USB 设备 ($vendorId:$productId)，请检查连接")
 
         if (!usbManager.hasPermission(dev.usbDevice)) {
@@ -138,8 +186,8 @@ class UsbOtgStorageHelper(private val context: Context) {
         return dev
     }
 
-    private fun invalidateDevice(vendorId: Int, productId: Int) {
-        val key = deviceKey(vendorId, productId)
+    private fun invalidateDevice(vendorId: Int, productId: Int, instance: Int?) {
+        val key = deviceKey(vendorId, productId, instance)
         val cached = activeDevices.remove(key)
         try {
             cached?.close()
@@ -148,23 +196,23 @@ class UsbOtgStorageHelper(private val context: Context) {
     }
 
     private fun isNonRetryableUsbError(e: Exception): Boolean {
-        if (e is InterruptedException || writeCancelled.get()) return true
+        if (e is InterruptedException || e is SecurityException || writeCancelled.get()) return true
         val msg = e.message ?: ""
-        return msg.contains("缺少 USB 设备访问权限") || msg.contains("未找到 USB 设备")
+        return msg.contains("缺少 USB 设备访问权限") || msg.contains("未找到 USB 设备") || msg.contains("设备已断开")
     }
 
-    private fun <T> withUsbRetry(vendorId: Int, productId: Int, block: () -> T): T {
-        synchronized(usbLock) {
+    private fun <T> withUsbRetry(vendorId: Int, productId: Int, instance: Int?, block: () -> T): T {
+        usbLock.withLock {
             var lastError: Exception? = null
             for (attempt in 0 until 3) {
                 try {
                     return block()
                 } catch (e: Exception) {
                     lastError = e
-                    if (isNonRetryableUsbError(e) || attempt == 2) {
+                    if (isNonRetryableUsbError(e) || writerLock.isLocked || attempt == 2) {
                         throw e
                     }
-                    invalidateDevice(vendorId, productId)
+                    invalidateDevice(vendorId, productId, instance)
                     try {
                         Thread.sleep(300L * (attempt + 1))
                     } catch (ie: InterruptedException) {
@@ -176,10 +224,11 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
-    fun openPartitions(vendorId: Int, productId: Int): List<Map<String, Any?>> {
-        val parsedKey = deviceKey(vendorId, productId)
-        return withUsbRetry(vendorId, productId) {
-            val dev = getOrInitDevice(vendorId, productId)
+    fun openPartitions(vendorId: Int, productId: Int, instance: Int?): List<Map<String, Any?>> {
+        val parsedKey = deviceKey(vendorId, productId, instance)
+        return withUsbRetry(vendorId, productId, instance) {
+            if (instance != null) detachedInstances.remove(instance)
+            val dev = getOrInitDevice(vendorId, productId, instance)
             val result = ArrayList<Map<String, Any?>>()
             dev.partitions.forEachIndexed { idx, part ->
                 val fs = part.fileSystem
@@ -201,6 +250,7 @@ class UsbOtgStorageHelper(private val context: Context) {
     private data class ParsedUsbUri(
         val vendorId: Int,
         val productId: Int,
+        val instance: Int?,
         val partitionIndex: Int,
         val segments: List<String>
     )
@@ -213,16 +263,18 @@ class UsbOtgStorageHelper(private val context: Context) {
         val authority = if (slashIdx >= 0) rest.substring(0, slashIdx) else rest
         val pathPart = if (slashIdx >= 0) rest.substring(slashIdx + 1) else ""
         val parts = authority.split(':')
-        require(parts.size == 3) { "无效的 USB URI 权限段: $authority" }
+        require(parts.size in 3..4) { "无效的 USB URI 权限段: $authority" }
         val vid = parts[0].toInt()
         val pid = parts[1].toInt()
-        val partIdx = parts[2].toInt()
+        val instance = if (parts.size == 4) parts[2].toInt().takeIf { it >= 0 } else null
+        val partIdx = parts.last().toInt()
         val segments = pathPart.split('/').filter { it.isNotEmpty() }
-        return ParsedUsbUri(vid, pid, partIdx, segments)
+        require(segments.none { it == "." || it == ".." || it.contains('\\') })
+        return ParsedUsbUri(vid, pid, instance, partIdx, segments)
     }
 
     private fun resolveDirectory(parsed: ParsedUsbUri, createMissing: Boolean = false): UsbFile {
-        val dev = getOrInitDevice(parsed.vendorId, parsed.productId)
+        val dev = getOrInitDevice(parsed.vendorId, parsed.productId, parsed.instance)
         val part = dev.partitions.getOrNull(parsed.partitionIndex)
             ?: throw IllegalStateException("USB 分区不存在: ${parsed.partitionIndex}")
         var current = part.fileSystem.rootDirectory
@@ -237,10 +289,51 @@ class UsbOtgStorageHelper(private val context: Context) {
         return current
     }
 
+    fun listEntries(uri: String): List<Map<String, Any>> {
+        val parsed = parseUri(uri)
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
+            resolveDirectory(parsed).listFiles().map {
+                mapOf("name" to it.name, "directory" to it.isDirectory,
+                    "size" to if (it.isDirectory) 0L else it.length)
+            }
+        }
+    }
+
+    fun readRange(uri: String, name: String, offset: Long, count: Int): ByteArray? {
+        val parsed = parseUri(uri)
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
+            val file = resolveDirectory(parsed).listFiles().firstOrNull { !it.isDirectory && it.name == name }
+                ?: return@withUsbRetry null
+            val length = minOf(count.toLong(), (file.length - offset).coerceAtLeast(0)).toInt()
+            val buffer = ByteBuffer.allocate(length)
+            if (length != 0) file.read(offset, buffer)
+            buffer.array()
+        }
+    }
+
+    fun renameFile(uri: String, name: String, destination: String): Boolean {
+        val parsed = parseUri(uri)
+        return usbLock.withLock {
+            val files = resolveDirectory(parsed).listFiles()
+            if (files.any { it.name.equals(destination, ignoreCase = true) }) return@withLock false
+            val file = files.firstOrNull { !it.isDirectory && it.name == name } ?: return@withLock false
+            file.name = destination
+            true
+        }
+    }
+
+    fun freeSpace(uri: String): Long {
+        val parsed = parseUri(uri)
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
+            getOrInitDevice(parsed.vendorId, parsed.productId, parsed.instance)
+                .partitions[parsed.partitionIndex].fileSystem.freeSpace
+        }
+    }
+
     fun inspectDirectory(usbUri: String): Map<String, Any> {
         val parsed = parseUri(usbUri)
         val audioExts = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav")
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val dirs = ArrayList<String>()
             var audioCount = 0
@@ -269,7 +362,7 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun listDirectories(usbUri: String): List<String> {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             dir.listFiles()
                 .filter { it.isDirectory && !it.name.startsWith(".") }
@@ -280,7 +373,7 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun createDirectory(usbUri: String, name: String): String {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val existing = dir.listFiles().firstOrNull { it.isDirectory && it.name == name }
             if (existing == null) {
@@ -293,7 +386,7 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun listFiles(usbUri: String): Map<String, Long> {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val map = HashMap<String, Long>()
             for (f in dir.listFiles()) {
@@ -307,7 +400,7 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun statFile(usbUri: String, fileName: String): Map<String, Any> {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
             if (target != null) {
@@ -320,7 +413,7 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun readText(usbUri: String, fileName: String): String? {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
             if (target == null) {
@@ -333,53 +426,68 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
-    fun writeFile(usbUri: String, fileName: String, localPath: String): Boolean {
-        writeCancelled.set(false)
-        val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
-            if (writeCancelled.get()) {
-                throw InterruptedException("USB 写入已取消")
+    fun writeFile(usbUri: String, fileName: String, localPath: String, replace: Boolean): Boolean =
+        writerLock.withLock {
+            val parsed = parseUri(usbUri)
+            val (outFile, chunkSize) = usbLock.withLock {
+                if (writeCancelled.get()) throw InterruptedException("USB 写入已取消")
+                val dir = resolveDirectory(parsed)
+                val existing = dir.listFiles().firstOrNull { it.name.equals(fileName, ignoreCase = true) }
+                if (existing != null) {
+                    check(replace && !existing.isDirectory) { "目标文件已存在：$fileName" }
+                    existing.delete()
+                }
+                val dev = getOrInitDevice(parsed.vendorId, parsed.productId, parsed.instance)
+                val fsChunk = dev.partitions[parsed.partitionIndex].fileSystem.chunkSize.coerceAtLeast(1)
+                val size = (fsChunk * maxOf(1, 131072 / fsChunk)).coerceIn(4096, 131072)
+                dir.createFile(fileName) to size
             }
-            val dir = resolveDirectory(parsed, createMissing = true)
-            val existing = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
-            existing?.delete()
-            val outFile = dir.createFile(fileName)
-            val chunkSize = try {
-                val dev = getOrInitDevice(parsed.vendorId, parsed.productId)
-                val fsChunk = dev.partitions.getOrNull(parsed.partitionIndex)?.fileSystem?.chunkSize ?: 32768
-                fsChunk.coerceIn(4096, 32768)
-            } catch (_: Exception) {
-                16384
-            }
+            writingInstance.set(parsed.instance ?: -1)
             try {
-                FileInputStream(localPath).use { input ->
-                    UsbFileOutputStream(outFile).use { out ->
-                        val buf = ByteArray(chunkSize)
-                        while (true) {
-                            if (writeCancelled.get()) {
-                                throw InterruptedException("USB 写入已取消")
-                            }
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                        }
-                        out.flush()
-                    }
-                }
-            } catch (e: Exception) {
+                val out = usbLock.withLock { UsbFileOutputStream(outFile) }
                 try {
-                    outFile.delete()
-                } catch (_: Exception) {
+                    FileInputStream(localPath).use { input ->
+                        val buffer = ByteArray(chunkSize)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n <= 0) break
+                            // Release between chunks so a queued player read can run.
+                            usbLock.withLock {
+                                if (writeCancelled.get()) throw InterruptedException("USB 写入已取消")
+                                out.write(buffer, 0, n)
+                            }
+                        }
+                        usbLock.withLock { out.flush() }
+                    }
+                } finally {
+                    usbLock.withLock { out.close() }
                 }
-                throw e
+            } catch (error: Exception) {
+                usbLock.withLock { runCatching { outFile.delete() } }
+                throw error
+            } finally {
+                writingInstance.set(-1)
             }
             true
+        }
+
+    fun beginWrites() {
+        writeCancelled.set(false)
+    }
+
+    fun isAttached(uri: String): Boolean {
+        val parsed = parseUri(uri)
+        val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        return manager.deviceList.values.any {
+            it.vendorId == parsed.vendorId && it.productId == parsed.productId &&
+                (parsed.instance == null ||
+                    (it.deviceId == parsed.instance && !detachedInstances.contains(it.deviceId)))
         }
     }
 
     fun deleteFile(usbUri: String, fileName: String): Boolean {
         val parsed = parseUri(usbUri)
-        return withUsbRetry(parsed.vendorId, parsed.productId) {
+        return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
             val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
             if (target == null) {
@@ -391,8 +499,18 @@ class UsbOtgStorageHelper(private val context: Context) {
         }
     }
 
+    fun closeVolume(uri: String, keepUri: String?) {
+        val current = parseUri(uri)
+        val currentKey = deviceKey(current.vendorId, current.productId, current.instance)
+        if (keepUri?.startsWith("usb://") == true) {
+            val keep = parseUri(keepUri)
+            if (currentKey == deviceKey(keep.vendorId, keep.productId, keep.instance)) return
+        }
+        usbLock.withLock { invalidateDevice(current.vendorId, current.productId, current.instance) }
+    }
+
     fun closeAll() {
-        synchronized(usbLock) {
+        usbLock.withLock {
             for (dev in activeDevices.values) {
                 try {
                     dev.close()

@@ -612,6 +612,8 @@ class QqPlatform extends MusicPlatformAdapter {
     final cd = cdlist.isNotEmpty && cdlist.first is Map<String, dynamic>
         ? cdlist.first as Map<String, dynamic>
         : const <String, dynamic>{};
+    if (cd.isEmpty) throw PlatformException('QQ 音乐歌单不存在或无权访问');
+    final total = int.tryParse((cd['total_song_num'] ?? cd['songnum'] ?? '').toString());
     final songList =
         (cd['songlist'] ?? cd['list'] ?? data?['songlist']) as List<dynamic>? ??
             const [];
@@ -627,10 +629,11 @@ class QqPlatform extends MusicPlatformAdapter {
         playlistId: playlistId,
         title: cd['dissname']?.toString() ?? 'QQ 音乐歌单 $playlistId',
         coverUrl: cd['logo']?.toString(),
-        trackCount: tracks.length,
+        trackCount: total ?? tracks.length,
         creatorName: cd['nickname']?.toString() ?? '',
       ),
       tracks: tracks,
+      isComplete: total != null && tracks.length >= total,
     );
   }
 

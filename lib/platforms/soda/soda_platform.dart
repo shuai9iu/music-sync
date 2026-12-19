@@ -1116,6 +1116,8 @@ class SodaPlatform extends MusicPlatformAdapter {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
     final tracks = <Track>[];
     var cursor = '';
+    var complete = false;
+    var skippedResources = false;
     PlaylistSummary? summary;
     while (true) {
       final resp = await _dio.get<dynamic>(
@@ -1134,10 +1136,11 @@ class SodaPlatform extends MusicPlatformAdapter {
       final resources = payload['media_resources'] as List<dynamic>? ?? const [];
       for (final res in resources.whereType<Map<String, dynamic>>()) {
         final t = _parseMediaResource(res);
-        if (t != null) tracks.add(t);
+        if (t != null) { tracks.add(t); } else { skippedResources = true; }
       }
       final hasMore = payload['has_more'] == true;
       final nextCursor = payload['next_cursor']?.toString() ?? '';
+      if (payload['has_more'] == false) { complete = true; break; }
       if (!hasMore || nextCursor.isEmpty || nextCursor == cursor) break;
       cursor = nextCursor;
     }
@@ -1150,6 +1153,7 @@ class SodaPlatform extends MusicPlatformAdapter {
             trackCount: tracks.length,
           ),
       tracks: tracks,
+      isComplete: complete && !skippedResources && summary != null,
     );
   }
 

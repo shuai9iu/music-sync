@@ -9,12 +9,80 @@ import 'package:flutter/foundation.dart';
 import '../models/track.dart';
 
 class MetadataTagger {
+  static Set<String> missingMp3Fields(Uint8List bytes, Track track) {
+    final missing = <String>{};
+    if (bytes.length < 10 ||
+        bytes[0] != 0x49 ||
+        bytes[1] != 0x44 ||
+        bytes[2] != 0x33) {
+      return {
+        'title',
+        if (track.artists.isNotEmpty) 'artist',
+        if (track.album.isNotEmpty) 'album',
+        if (track.coverUrl?.isNotEmpty == true) 'cover',
+      };
+    }
+    final major = bytes[3];
+    if (major < 2 || major > 4) {
+      return {
+        'title',
+        if (track.artists.isNotEmpty) 'artist',
+        if (track.album.isNotEmpty) 'album',
+      };
+    }
+    final tagSize =
+        ((bytes[6] & 0x7f) << 21) |
+        ((bytes[7] & 0x7f) << 14) |
+        ((bytes[8] & 0x7f) << 7) |
+        (bytes[9] & 0x7f);
+    final end = (10 + tagSize).clamp(10, bytes.length);
+    var position = 10;
+    final found = <String>{};
+    while (position + 10 <= end) {
+      final id = ascii.decode(
+        bytes.sublist(position, position + 4),
+        allowInvalid: true,
+      );
+      if (id.trim().isEmpty) break;
+      if (const {'TIT2', 'TPE1', 'TALB', 'APIC', 'USLT'}.contains(id)) {
+        found.add(switch (id) {
+          'TIT2' => 'title',
+          'TPE1' => 'artist',
+          'TALB' => 'album',
+          'APIC' => 'cover',
+          _ => 'lyrics',
+        });
+      }
+      final frameSize = major == 4
+          ? ((bytes[position + 4] & 0x7f) << 21) |
+                ((bytes[position + 5] & 0x7f) << 14) |
+                ((bytes[position + 6] & 0x7f) << 7) |
+                (bytes[position + 7] & 0x7f)
+          : (bytes[position + 4] << 24) |
+                (bytes[position + 5] << 16) |
+                (bytes[position + 6] << 8) |
+                bytes[position + 7];
+      if (frameSize <= 0 || position + 10 + frameSize > end) break;
+      position += 10 + frameSize;
+    }
+    if (!found.contains('title')) missing.add('title');
+    if (track.artists.isNotEmpty && !found.contains('artist'))
+      missing.add('artist');
+    if (track.album.isNotEmpty && !found.contains('album'))
+      missing.add('album');
+    if (track.coverUrl?.isNotEmpty == true && !found.contains('cover'))
+      missing.add('cover');
+    return missing;
+  }
+
   static Dio _directDio() {
-    final client = Dio(BaseOptions(
-      connectTimeout: const Duration(seconds: 8),
-      receiveTimeout: const Duration(seconds: 12),
-      responseType: ResponseType.bytes,
-    ));
+    final client = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 12),
+        responseType: ResponseType.bytes,
+      ),
+    );
     if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
       (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
         final http = HttpClient();
@@ -30,6 +98,7 @@ class MetadataTagger {
     required Track track,
     String? lyrics,
     Dio? dio,
+    bool fillMissingOnly = false,
   }) async {
     final lower = filePath.toLowerCase();
     if (!lower.endsWith('.mp3') &&
@@ -38,9 +107,16 @@ class MetadataTagger {
       return;
     }
 
+    final file = File(filePath);
+    if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+
     Uint8List? coverBytes;
     var coverMime = 'image/jpeg';
-    if (track.coverUrl != null && track.coverUrl!.isNotEmpty) {
+    if (track.coverUrl?.isNotEmpty == true &&
+        (!fillMissingOnly ||
+            !lower.endsWith('.mp3') ||
+            missingMp3Fields(bytes, track).contains('cover'))) {
       try {
         final client = dio ?? _directDio();
         final resp = await client.get<List<int>>(track.coverUrl!);
@@ -57,13 +133,16 @@ class MetadataTagger {
       }
     }
 
-    final file = File(filePath);
-    if (!await file.exists()) return;
-    final bytes = await file.readAsBytes();
-
     Uint8List? updated;
     if (lower.endsWith('.mp3')) {
-      updated = _tagMp3(bytes, track, coverBytes, coverMime, lyrics);
+      updated = _tagMp3(
+        bytes,
+        track,
+        coverBytes,
+        coverMime,
+        lyrics,
+        fillMissingOnly: fillMissingOnly,
+      );
     } else if (lower.endsWith('.flac')) {
       updated = _tagFlac(bytes, track, coverBytes, coverMime, lyrics);
     } else if (lower.endsWith('.m4a')) {
@@ -142,32 +221,84 @@ class MetadataTagger {
     Track track,
     Uint8List? cover,
     String coverMime,
-    String? lyrics,
-  ) {
+    String? lyrics, {
+    bool fillMissingOnly = false,
+  }) {
     var audioStart = 0;
+    final preservedFrames = <Uint8List>[];
+    final existingIds = <String>{};
     if (bytes.length >= 10 &&
         bytes[0] == 0x49 &&
         bytes[1] == 0x44 &&
         bytes[2] == 0x33) {
-      final tagSize = ((bytes[6] & 0x7F) << 21) |
+      final tagSize =
+          ((bytes[6] & 0x7F) << 21) |
           ((bytes[7] & 0x7F) << 14) |
           ((bytes[8] & 0x7F) << 7) |
           (bytes[9] & 0x7F);
       audioStart = (10 + tagSize).clamp(0, bytes.length);
+      final major = bytes[3];
+      if (major == 3 || major == 4) {
+        var position = 10;
+        while (position + 10 <= audioStart) {
+          final id = ascii.decode(
+            bytes.sublist(position, position + 4),
+            allowInvalid: true,
+          );
+          if (id.trim().isEmpty) break;
+          final frameSize = major == 4
+              ? ((bytes[position + 4] & 0x7f) << 21) |
+                    ((bytes[position + 5] & 0x7f) << 14) |
+                    ((bytes[position + 6] & 0x7f) << 7) |
+                    (bytes[position + 7] & 0x7f)
+              : (bytes[position + 4] << 24) |
+                    (bytes[position + 5] << 16) |
+                    (bytes[position + 6] << 8) |
+                    bytes[position + 7];
+          final frameEnd = position + 10 + frameSize;
+          if (frameSize <= 0 || frameEnd > audioStart) break;
+          existingIds.add(id);
+          final replaceable = const {'TIT2', 'TPE1', 'TALB', 'APIC', 'USLT'};
+          if (fillMissingOnly || !replaceable.contains(id)) {
+            final preserved = Uint8List.fromList(
+              bytes.sublist(position, frameEnd),
+            );
+            if (major == 4) {
+              preserved[4] = (frameSize >> 24) & 0xff;
+              preserved[5] = (frameSize >> 16) & 0xff;
+              preserved[6] = (frameSize >> 8) & 0xff;
+              preserved[7] = frameSize & 0xff;
+            }
+            preservedFrames.add(preserved);
+          }
+          position = frameEnd;
+        }
+      }
     }
 
-    final frames = BytesBuilder(copy: false)
-      ..add(_id3TextFrame('TIT2', track.title));
-    if (track.artists.isNotEmpty) {
+    final frames = BytesBuilder(copy: false);
+    for (final frame in preservedFrames) {
+      frames.add(frame);
+    }
+    if (!fillMissingOnly || !existingIds.contains('TIT2')) {
+      frames.add(_id3TextFrame('TIT2', track.title));
+    }
+    if (track.artists.isNotEmpty &&
+        (!fillMissingOnly || !existingIds.contains('TPE1'))) {
       frames.add(_id3TextFrame('TPE1', track.artists.join('/')));
     }
-    if (track.album.isNotEmpty) {
+    if (track.album.isNotEmpty &&
+        (!fillMissingOnly || !existingIds.contains('TALB'))) {
       frames.add(_id3TextFrame('TALB', track.album));
     }
-    if (lyrics != null && lyrics.trim().isNotEmpty) {
+    if (lyrics != null &&
+        lyrics.trim().isNotEmpty &&
+        (!fillMissingOnly || !existingIds.contains('USLT'))) {
       frames.add(_id3UsltFrame(lyrics));
     }
-    if (cover != null && cover.isNotEmpty) {
+    if (cover != null &&
+        cover.isNotEmpty &&
+        (!fillMissingOnly || !existingIds.contains('APIC'))) {
       frames.add(_id3ApicFrame(cover, coverMime));
     }
 
@@ -175,7 +306,7 @@ class MetadataTagger {
     final len = frameBytes.length;
     final id3Header = Uint8List(10);
     id3Header.setRange(0, 3, ascii.encode('ID3'));
-    id3Header[3] = 0x03; // v2.3
+    id3Header[3] = 0x03;
     id3Header[4] = 0x00;
     id3Header[5] = 0x00;
     id3Header[6] = (len >> 21) & 0x7F;
@@ -261,7 +392,10 @@ class MetadataTagger {
       pos += 4;
       if (pos + len > bytes.length) return null;
       if (type != 4 && type != 6 && type != 1) {
-        keptBlocks.add((type: type, data: Uint8List.sublistView(bytes, pos, pos + len)));
+        keptBlocks.add((
+          type: type,
+          data: Uint8List.sublistView(bytes, pos, pos + len),
+        ));
       }
       pos += len;
     }
@@ -291,11 +425,11 @@ class MetadataTagger {
   }
 
   static List<int> _be32(int v) => [
-        (v >> 24) & 0xFF,
-        (v >> 16) & 0xFF,
-        (v >> 8) & 0xFF,
-        v & 0xFF,
-      ];
+    (v >> 24) & 0xFF,
+    (v >> 16) & 0xFF,
+    (v >> 8) & 0xFF,
+    v & 0xFF,
+  ];
 
   static Uint8List _mp4Box(String type, List<int> payload) {
     final total = 8 + payload.length;
@@ -329,7 +463,11 @@ class MetadataTagger {
       final type = latin1.decode(box.sublist(pos + 4, pos + 8));
       if (type == 'stco' && pos + 16 <= pos + size) {
         final count = _readBe32(box, pos + 12);
-        for (var i = 0; i < count && pos + 16 + (i + 1) * 4 <= pos + size; i++) {
+        for (
+          var i = 0;
+          i < count && pos + 16 + (i + 1) * 4 <= pos + size;
+          i++
+        ) {
           final offPos = pos + 16 + i * 4;
           final oldOff = _readBe32(box, offPos);
           final newOff = oldOff + delta;
@@ -341,7 +479,11 @@ class MetadataTagger {
       } else if (type == 'co64' && pos + 16 <= pos + size) {
         final count = _readBe32(box, pos + 12);
         final bd = ByteData.sublistView(box);
-        for (var i = 0; i < count && pos + 16 + (i + 1) * 8 <= pos + size; i++) {
+        for (
+          var i = 0;
+          i < count && pos + 16 + (i + 1) * 8 <= pos + size;
+          i++
+        ) {
           final offPos = pos + 16 + i * 8;
           final oldOff = bd.getUint64(offPos, Endian.big);
           bd.setUint64(offPos, oldOff + delta, Endian.big);

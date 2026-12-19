@@ -46,15 +46,15 @@ class SyncTarget {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'targetPath': targetPath,
-        'format': format.id,
-        'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
-        'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
-        'keepLocalCache': keepLocalCache,
-        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
-      };
+    'id': id,
+    'name': name,
+    'targetPath': targetPath,
+    'format': format.id,
+    'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
+    'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
+    'keepLocalCache': keepLocalCache,
+    'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+  };
 
   factory SyncTarget.fromJson(Map<String, dynamic> json) {
     return SyncTarget(
@@ -90,6 +90,7 @@ class SyncProgress {
     this.copiedCount = 0,
     this.skippedCount = 0,
     this.failedCount = 0,
+    this.metadataUpdatedCount = 0,
     this.bytesPerSecond = 0,
     this.downloadBytesPerSecond = 0,
     this.transferBytesPerSecond = 0,
@@ -105,6 +106,7 @@ class SyncProgress {
   final int copiedCount;
   final int skippedCount;
   final int failedCount;
+  final int metadataUpdatedCount;
   final double bytesPerSecond;
   final double downloadBytesPerSecond;
   final double transferBytesPerSecond;

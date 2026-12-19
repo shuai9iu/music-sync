@@ -10,6 +10,9 @@ import 'package:flutter/services.dart' as services;
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
+import '../utils/audio_integrity.dart';
+import 'device_storage.dart';
+import 'platform_storage_service.dart';
 import '../models/track.dart';
 import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
@@ -29,12 +32,45 @@ class _StreamTarget {
   final Map<String, String> headers;
 }
 
+class DeviceAudio {
+  const DeviceAudio({
+    required this.folder,
+    required this.name,
+    required this.size,
+    this.title,
+    this.artist,
+    this.album = '',
+    this.coverUrl,
+    this.durationMs = 0,
+    this.sourceTrack,
+  });
+  final DeviceFolder folder;
+  final String name;
+  final int size;
+  final String? title;
+  final String? artist;
+  final String album;
+  final String? coverUrl;
+  final int durationMs;
+  final Track? sourceTrack;
+
+  Track get track => Track(
+    platformId: 'device',
+    songId: '${folder.location}/$name',
+    title: title ?? p.basenameWithoutExtension(name),
+    artists: artist == null || artist!.isEmpty ? const [] : [artist!],
+    album: album,
+    coverUrl: coverUrl,
+    durationMs: durationMs,
+  );
+}
+
 class PlayerService extends ChangeNotifier {
   PlayerService({
     required PlatformRegistry registry,
     Future<void> Function(Map<String, dynamic> state)? onPersistState,
-  })  : _registry = registry,
-        _onPersistState = onPersistState;
+  }) : _registry = registry,
+       _onPersistState = onPersistState;
 
   final PlatformRegistry _registry;
   final Future<void> Function(Map<String, dynamic> state)? _onPersistState;
@@ -52,10 +88,12 @@ class PlayerService extends ChangeNotifier {
 
   Dio _ensureDirectDio() {
     if (_directDio != null) return _directDio!;
-    final dio = Dio(BaseOptions(
-      connectTimeout: const Duration(seconds: 8),
-      receiveTimeout: const Duration(seconds: 25),
-    ));
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 25),
+      ),
+    );
     if (!kIsWeb && dio.httpClientAdapter is IOHttpClientAdapter) {
       (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
         final client = HttpClient();
@@ -83,6 +121,9 @@ class PlayerService extends ChangeNotifier {
   Duration _duration = Duration.zero;
   String? _lyrics;
   String? _error;
+
+  String? _queueSource;
+  String? get queueSource => _queueSource;
 
   List<Track> get queue => List.unmodifiable(_queue);
   int get queueIndex => _queueIndex;
@@ -124,8 +165,10 @@ class PlayerService extends ChangeNotifier {
         .toList();
     if (restoredQueue.isEmpty) return;
 
-    final idx = ((state['queueIndex'] as num?)?.toInt() ?? 0)
-        .clamp(0, restoredQueue.length - 1);
+    final idx = ((state['queueIndex'] as num?)?.toInt() ?? 0).clamp(
+      0,
+      restoredQueue.length - 1,
+    );
     final loopName = state['loopMode']?.toString();
     final loop = PlayLoopMode.values.firstWhere(
       (m) => m.name == loopName,
@@ -133,8 +176,10 @@ class PlayerService extends ChangeNotifier {
     );
     final track = restoredQueue[idx];
     final durMs = (state['durationMs'] as num?)?.toInt() ?? track.durationMs;
-    final posMs = ((state['positionMs'] as num?)?.toInt() ?? 0)
-        .clamp(0, durMs > 0 ? durMs : 1 << 30);
+    final posMs = ((state['positionMs'] as num?)?.toInt() ?? 0).clamp(
+      0,
+      durMs > 0 ? durMs : 1 << 30,
+    );
 
     _queue
       ..clear()
@@ -151,22 +196,31 @@ class PlayerService extends ChangeNotifier {
     notifyListeners();
 
     final adapter = _registry.byId(track.platformId);
-    adapter?.fetchLyrics(track).then((lrc) {
-      if (_currentTrack?.uniqueKey == track.uniqueKey) {
-        _lyrics = lrc;
-        notifyListeners();
-      }
-    }).catchError((_) {});
+    adapter
+        ?.fetchLyrics(track)
+        .then((lrc) {
+          if (_currentTrack?.uniqueKey == track.uniqueKey) {
+            _lyrics = lrc;
+            notifyListeners();
+          }
+        })
+        .catchError((_) {});
   }
 
   void _persistStateNow() {
-    if (_onPersistState == null || _currentTrack == null) return;
+    if (_onPersistState == null ||
+        _currentTrack == null ||
+        _currentTrack?.platformId == 'device')
+      return;
     _lastPersistAt = DateTime.now();
     unawaited(_onPersistState(exportState()).catchError((_) {}));
   }
 
   void _persistStateThrottled() {
-    if (_onPersistState == null || _currentTrack == null) return;
+    if (_onPersistState == null ||
+        _currentTrack == null ||
+        _currentTrack?.platformId == 'device')
+      return;
     final now = DateTime.now();
     if (now.difference(_lastPersistAt).inSeconds >= 3) {
       _persistStateNow();
@@ -226,6 +280,152 @@ class PlayerService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  final _deviceQueue = <String, DeviceAudio>{};
+  final _deviceMetadataTracks = <String, Track>{};
+  final _deviceStreams = <String, DeviceAudio>{};
+  File? _temporaryDeviceAudio;
+
+  Future<void> _clearDeviceStream() async {
+    _deviceStreams.clear();
+    final temporary = _temporaryDeviceAudio;
+    _temporaryDeviceAudio = null;
+    if (temporary != null) {
+      try {
+        await temporary.delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> closeDevicePlayback() async {
+    if (_deviceQueue.isEmpty) return;
+    _deviceQueue.clear();
+    _deviceMetadataTracks.clear();
+    if (_currentTrack?.platformId == 'device') {
+      ++_playSeq;
+      await _player?.stop();
+      _queue.clear();
+      _queueSource = null;
+      _queueIndex = 0;
+      _currentTrack = null;
+      _hasLoadedSource = false;
+      _isPlaying = false;
+      _isLoading = false;
+      notifyListeners();
+    }
+    await _clearDeviceStream();
+  }
+
+  Future<void> playDeviceAudio(
+    DeviceAudio audio,
+    List<DeviceAudio> queue, {
+    String? sourceLabel,
+  }) async {
+    _deviceQueue
+      ..clear()
+      ..addEntries(queue.map((item) => MapEntry(item.track.uniqueKey, item)));
+    _deviceMetadataTracks
+      ..clear()
+      ..addEntries(
+        queue
+            .where((item) => item.sourceTrack != null)
+            .map((item) => MapEntry(item.track.uniqueKey, item.sourceTrack!)),
+      );
+    _deviceQueue[audio.track.uniqueKey] = audio;
+    if (audio.sourceTrack != null) {
+      _deviceMetadataTracks[audio.track.uniqueKey] = audio.sourceTrack!;
+    }
+    await playTrack(
+      audio.track,
+      queue: queue.map((item) => item.track).toList(),
+      sourceLabel: sourceLabel ?? '设备音乐',
+    );
+  }
+
+  Future<Source> _deviceSource(DeviceAudio audio, int playSequence) async {
+    if (!audio.folder.remote)
+      return DeviceFileSource(audio.folder.filePath(audio.name));
+    if (audio.folder.isSaf && audio.size > 1) {
+      try {
+        final probe = await audio.folder.readRange(audio.name, 1, 1);
+        if (probe == null || probe.isEmpty) throw StateError('设备来源不支持定位读取');
+      } catch (_) {
+        final cached = await PlatformStorageService.deviceCall<String>(
+          'deviceCacheSafFile',
+          {'folder': audio.folder.location, 'name': audio.name},
+        );
+        if (cached == null) throw StateError('无法读取设备上的歌曲');
+        final file = File(cached);
+        if (playSequence != _playSeq) {
+          await file.delete();
+          throw StateError('已切换歌曲');
+        }
+        _temporaryDeviceAudio = file;
+        return DeviceFileSource(cached);
+      }
+    }
+    if (_proxyServer == null) {
+      _proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _proxyServer!.listen(_handleProxyRequest);
+    }
+    final random = Random.secure();
+    final token = List.generate(
+      4,
+      (_) => random.nextInt(1 << 30).toRadixString(16).padLeft(8, '0'),
+    ).join();
+    _deviceStreams[token] = audio;
+    return UrlSource(
+      'http://127.0.0.1:${_proxyServer!.port}/stream/$token${p.extension(audio.name)}',
+    );
+  }
+
+  Future<void> _serveDeviceAudio(HttpRequest request, DeviceAudio audio) async {
+    final response = request.response;
+    final range = request.headers.value(HttpHeaders.rangeHeader);
+    final match = range == null
+        ? null
+        : RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(range);
+    var start = 0;
+    var end = audio.size - 1;
+    if (match != null) {
+      final first = int.tryParse(match[1]!);
+      final last = int.tryParse(match[2]!);
+      if (first == null && last != null) {
+        start = (audio.size - last).clamp(0, audio.size);
+      } else {
+        start = first ?? 0;
+        if (last != null && last < end) end = last;
+      }
+    }
+    if (start > end || (range != null && match == null)) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes */${audio.size}',
+      );
+      await response.close();
+      return;
+    }
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      AudioIntegrity.mimeTypeForExtension(p.extension(audio.name)),
+    );
+    response.contentLength = end - start + 1;
+    if (range != null) {
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-$end/${audio.size}',
+      );
+    }
+    if (request.method != 'HEAD') {
+      await response.addStream(
+        audio.folder.readStream(audio.name, end + 1, offset: start),
+      );
+    }
+    await response.close();
+  }
+
   Future<String> _registerStreamProxy(
     String url,
     Map<String, String> headers,
@@ -255,6 +455,11 @@ class PlayerService extends ChangeNotifier {
         return;
       }
       final rawToken = segs[1].split('.').first;
+      final deviceAudio = _deviceStreams[rawToken];
+      if (deviceAudio != null) {
+        await _serveDeviceAudio(req, deviceAudio);
+        return;
+      }
       final target = _targets[rawToken];
       if (target == null) {
         req.response.statusCode = HttpStatus.notFound;
@@ -329,12 +534,15 @@ class PlayerService extends ChangeNotifier {
   Future<void> playTrack(
     Track track, {
     List<Track>? queue,
+    String? sourceLabel,
     Duration startPosition = Duration.zero,
   }) async {
     final adapter = _registry.byId(track.platformId);
-    if (adapter == null) return;
+    final deviceAudio = _deviceQueue[track.uniqueKey];
+    if (adapter == null && deviceAudio == null) return;
 
     if (queue != null && queue.isNotEmpty) {
+      _queueSource = sourceLabel ?? adapter?.displayName;
       _queue
         ..clear()
         ..addAll(queue);
@@ -348,6 +556,7 @@ class PlayerService extends ChangeNotifier {
       if (existing >= 0) {
         _queueIndex = existing;
       } else {
+        _queueSource = sourceLabel ?? adapter?.displayName;
         _queue
           ..clear()
           ..add(track);
@@ -372,16 +581,61 @@ class PlayerService extends ChangeNotifier {
 
     try {
       final player = _ensurePlayer();
+      await player.setAudioContext(
+        AudioContext(
+          android: AudioContextAndroid(
+            audioFocus: deviceAudio == null
+                ? AndroidAudioFocus.gain
+                : AndroidAudioFocus.none,
+          ),
+        ),
+      );
       await player.stop();
+
+      await _clearDeviceStream();
+      if (mySeq != _playSeq) return;
+      if (deviceAudio != null) {
+        final source = await _deviceSource(deviceAudio, mySeq);
+        if (mySeq != _playSeq) return;
+        await player.play(source);
+        if (startPosition > Duration.zero) await player.seek(startPosition);
+        _hasLoadedSource = true;
+        _isLoading = false;
+        final actualDuration = await player.getDuration();
+        if (mySeq == _playSeq && actualDuration != null) {
+          _duration = actualDuration;
+        }
+        final metadataTrack = _deviceMetadataTracks[track.uniqueKey];
+        final metadataAdapter = metadataTrack == null
+            ? null
+            : _registry.byId(metadataTrack.platformId);
+        if (metadataTrack != null && metadataAdapter != null) {
+          metadataAdapter
+              .fetchLyrics(metadataTrack)
+              .then((lyrics) {
+                if (_currentTrack?.uniqueKey == track.uniqueKey) {
+                  _lyrics = lyrics;
+                  notifyListeners();
+                }
+              })
+              .catchError((_) {});
+        }
+        notifyListeners();
+        return;
+      }
+      if (adapter == null) return;
 
       final cachedPath = _decryptedPreviewCache[track.uniqueKey];
       if (cachedPath != null && await File(cachedPath).exists()) {
-        adapter.fetchLyrics(track).then((lrc) {
-          if (_currentTrack?.uniqueKey == track.uniqueKey) {
-            _lyrics = lrc;
-            notifyListeners();
-          }
-        }).catchError((_) {});
+        adapter
+            .fetchLyrics(track)
+            .then((lrc) {
+              if (_currentTrack?.uniqueKey == track.uniqueKey) {
+                _lyrics = lrc;
+                notifyListeners();
+              }
+            })
+            .catchError((_) {});
         try {
           await player.play(DeviceFileSource(cachedPath));
           if (startPosition > Duration.zero) {
@@ -399,18 +653,26 @@ class PlayerService extends ChangeNotifier {
         }
       }
 
-      final stream = await adapter.resolveTrackStream(track, AudioQuality.standard);
+      final stream = await adapter.resolveTrackStream(
+        track,
+        AudioQuality.standard,
+      );
       if (mySeq != _playSeq) return;
 
-      adapter.fetchLyrics(track).then((lrc) {
-        if (_currentTrack?.uniqueKey == track.uniqueKey) {
-          _lyrics = lrc;
-          notifyListeners();
-        }
-      }).catchError((_) {});
+      adapter
+          .fetchLyrics(track)
+          .then((lrc) {
+            if (_currentTrack?.uniqueKey == track.uniqueKey) {
+              _lyrics = lrc;
+              notifyListeners();
+            }
+          })
+          .catchError((_) {});
 
       if (stream.decryptKey != null) {
-        final tempDir = await Directory.systemTemp.createTemp('music_sync_play_');
+        final tempDir = await Directory.systemTemp.createTemp(
+          'music_sync_play_',
+        );
         final rawPath = p.join(tempDir.path, 'preview${stream.extension}');
         final directDio = _ensureDirectDio();
         try {
@@ -465,6 +727,10 @@ class PlayerService extends ChangeNotifier {
           await activePlayer.seek(startPosition);
         }
         _hasLoadedSource = true;
+      }
+      final actualDuration = await player.getDuration();
+      if (mySeq == _playSeq && actualDuration != null) {
+        _duration = actualDuration;
       }
       _isLoading = false;
       notifyListeners();
@@ -538,6 +804,7 @@ class PlayerService extends ChangeNotifier {
     _stateSub?.cancel();
     _completeSub?.cancel();
     _player?.dispose();
+    unawaited(_clearDeviceStream());
     _proxyServer?.close(force: true);
     _directHttp?.close(force: true);
     super.dispose();

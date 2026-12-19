@@ -99,7 +99,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _playTrack(Track track) {
-    widget.appState.playerService.playTrack(track, queue: _tracks);
+    widget.appState.playerService.playTrack(
+      track,
+      queue: _tracks,
+      sourceLabel: _summary?.title,
+    );
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(appState: widget.appState),
@@ -149,9 +153,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         quality: result.quality,
         targetDirectory: result.targetDirectory,
       );
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已添加 ${chosen.length} 首歌曲到下载队列')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已添加 ${chosen.length} 首歌曲到下载队列')));
       _exitSelectionMode();
     }
   }
@@ -188,8 +192,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               ListenableBuilder(
                 listenable: widget.appState,
                 builder: (context, _) {
-                  final saved =
-                      widget.appState.isPlaylistBookmarked(_summary!.uniqueKey);
+                  final saved = widget.appState.isPlaylistBookmarked(
+                    _summary!.uniqueKey,
+                  );
                   return IconButton(
                     tooltip: saved ? '取消收藏歌单' : '收藏到链接歌单',
                     onPressed: () async {
@@ -198,9 +203,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text(added
-                              ? '已收藏歌单，可在“链接解析”与“随身听同步”中使用'
-                              : '已取消收藏歌单'),
+                          content: Text(
+                            added ? '已收藏歌单，可在“链接解析”与“随身听同步”中使用' : '已取消收藏歌单',
+                          ),
                         ),
                       );
                     },
@@ -289,11 +294,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             if (_loading && _tracks.isNotEmpty) const LinearProgressIndicator(),
             if (_error != null)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: scheme.error),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
                 ),
+                child: Text(_error!, style: TextStyle(color: scheme.error)),
               ),
             const Divider(height: 1),
             Expanded(
@@ -306,7 +311,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                         itemCount: _tracks.length,
                         itemBuilder: (context, index) {
                           final track = _tracks[index];
-                          final isSelected = _selectedIds.contains(track.uniqueKey);
+                          final isSelected = _selectedIds.contains(
+                            track.uniqueKey,
+                          );
                           return TrackTile(
                             track: track,
                             selected: _selectionMode ? isSelected : null,
@@ -333,7 +340,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                       subfolder: _summary?.title,
                                     );
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text('已加入下载队列：${track.title}')),
+                                      SnackBar(
+                                        content: Text('已加入下载队列：${track.title}'),
+                                      ),
                                     );
                                   },
                           );
@@ -349,7 +358,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                   child: FilledButton.icon(
-                    onPressed: _selectedIds.isEmpty ? null : _showDownloadConfirmCard,
+                    onPressed: _selectedIds.isEmpty
+                        ? null
+                        : _showDownloadConfirmCard,
                     icon: const Icon(Icons.download_for_offline_rounded),
                     label: Text('下载已选 (${_selectedIds.length} 首)'),
                   ),

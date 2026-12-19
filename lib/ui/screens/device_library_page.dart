@@ -1,0 +1,1807 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:m3e_collection/m3e_collection.dart';
+
+import '../../app/app_state.dart';
+import '../../core/models/audio_quality.dart';
+import '../../core/models/playlist.dart';
+import '../../core/models/sync_target.dart';
+import '../../core/models/track.dart';
+import '../../core/services/device_manifest.dart';
+import '../../core/services/device_storage.dart';
+import '../../core/services/platform_storage_service.dart';
+import '../../core/services/player_service.dart';
+import '../widgets/cached_cover_image.dart';
+import '../widgets/device_sync_confirmation.dart';
+import '../widgets/device_dialog.dart';
+import '../widgets/md3_pill_switcher.dart';
+import 'playlist_detail_page.dart';
+
+typedef DeviceConfigEditor = Future<bool> Function(
+  SyncTarget target,
+  DeviceManifest document,
+  DeviceFolder folder, {
+  required bool addPlaylist,
+});
+
+class DeviceLibraryView extends StatefulWidget {
+  const DeviceLibraryView({
+    super.key,
+    required this.app,
+    required this.root,
+    required this.name,
+    required this.editConfig,
+    required this.onSwitchDevice,
+    required this.onHelp,
+    required this.onScanComplete,
+  });
+
+  final AppState app;
+  final DeviceFolder root;
+  final String name;
+  final DeviceConfigEditor editConfig;
+  final VoidCallback onSwitchDevice;
+  final VoidCallback onHelp;
+  final Future<List<DeviceFolder>> Function(Map<DeviceFolder, DeviceManifest>)
+  onScanComplete;
+
+  static Future<({DeviceFolder root, String name})?> open(
+    BuildContext context,
+  ) async {
+    return showDeviceDialog<({DeviceFolder root, String name})>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Platform.isAndroid
+          ? const _AndroidDevicePicker()
+          : const _DesktopDevicePicker(),
+    );
+  }
+
+  static Future<DeviceFolder?> pickFolder(
+    BuildContext context,
+    DeviceFolder root,
+  ) => showDeviceDialog<DeviceFolder>(
+    context: context,
+    builder: (_) => _DeviceFolderPicker(root: root),
+  );
+
+  static Future<void> showDeviceLocation(
+    BuildContext context,
+    DeviceFolder folder,
+  ) => showDeviceDialog<void>(
+    context: context,
+    builder: (_) => _DeviceFolderPicker(
+      root: folder,
+      allowCreate: false,
+      locationOnly: true,
+    ),
+  );
+
+  @override
+  State<DeviceLibraryView> createState() => _DeviceLibraryViewState();
+}
+
+class _AndroidDevicePicker extends StatefulWidget {
+  const _AndroidDevicePicker();
+
+  @override
+  State<_AndroidDevicePicker> createState() => _AndroidDevicePickerState();
+}
+
+class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
+  late Future<List<UsbOtgDevice>> _devices =
+      PlatformStorageService.listUsbOtgDevices();
+  List<UsbOtgPartition>? _partitions;
+  String _deviceName = '';
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _openUsb(UsbOtgDevice device) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (!device.hasPermission &&
+          !await PlatformStorageService.requestUsbOtgPermission(
+            device.vendorId,
+            device.productId,
+            instance: device.instance,
+          )) {
+        throw StateError('USB 授权未完成，可重试或使用系统文件选择器');
+      }
+      final parts = await PlatformStorageService.openUsbOtgPartitions(
+        device.vendorId,
+        device.productId,
+        instance: device.instance,
+      );
+      if (parts.isEmpty) throw StateError('没有可读取的 USB 分区');
+      if (!mounted) return;
+      _deviceName = device.productName;
+      if (parts.length == 1) {
+        _selectPartition(parts.single);
+      } else {
+        setState(() => _partitions = parts);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _selectPartition(UsbOtgPartition partition) {
+    Navigator.pop(context, (
+      root: DeviceFolder(partition.uri),
+      name: '$_deviceName · ${partition.label}',
+    ));
+  }
+
+  Future<void> _openSaf() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final uri = await PlatformStorageService.pickSafDirectory();
+      if (uri == null || !mounted) return;
+      final name = await PlatformStorageService.safDisplayName(uri);
+      if (mounted)
+        Navigator.pop(context, (
+          root: DeviceFolder(uri),
+          name: name ?? '已授权目录',
+        ));
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_busy,
+      child: AlertDialog(
+        title: const Text('打开随身听'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                if (_partitions != null)
+                  for (final partition in _partitions!)
+                    ListTile(
+                      leading: const Icon(Icons.sd_storage_outlined),
+                      title: Text(partition.label),
+                      onTap: _busy ? null : () => _selectPartition(partition),
+                    )
+                else
+                  FutureBuilder(
+                    future: _devices,
+                    builder: (context, snapshot) {
+                      if (!snapshot.hasData)
+                        return const LinearProgressIndicator();
+                      final devices = snapshot.data!;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text('USB 直连（推荐）'),
+                          if (devices.isEmpty) const Text('插入随身听后刷新设备列表。'),
+                          for (final device in devices)
+                            ListTile(
+                              leading: const Icon(Icons.usb_rounded),
+                              title: Text(device.productName),
+                              subtitle: Text(
+                                device.hasPermission ? '已授权' : '轻触授权并打开',
+                              ),
+                              onTap: _busy ? null : () => _openUsb(device),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                if (_error != null)
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.folder_open_outlined),
+                  title: const Text('使用系统文件选择器'),
+                  subtitle: const Text('可选时授权整个盘，也可以授权其中一个目录'),
+                  onTap: _busy ? null : _openSaf,
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    _partitions = null;
+                    _devices = PlatformStorageService.listUsbOtgDevices();
+                  }),
+            child: const Text('刷新设备'),
+          ),
+          TextButton(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopDevicePicker extends StatefulWidget {
+  const _DesktopDevicePicker();
+
+  @override
+  State<_DesktopDevicePicker> createState() => _DesktopDevicePickerState();
+}
+
+class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
+  late Future<List<String>> _locations = _mountedLocations();
+  bool _busy = false;
+  String? _error;
+
+  Future<List<String>> _mountedLocations() async {
+    final locations = <String>{};
+    if (Platform.isLinux) {
+      try {
+        final lines = await File('/proc/self/mountinfo').readAsLines();
+        for (final line in lines) {
+          final fields = line.split(' ');
+          if (fields.length < 6) continue;
+          final mount = fields[4].replaceAllMapped(
+            RegExp(r'\\([0-7]{3})'),
+            (match) => String.fromCharCode(int.parse(match[1]!, radix: 8)),
+          );
+          if (mount.startsWith('/run/media/') ||
+              mount.startsWith('/media/') ||
+              mount == '/mnt' ||
+              mount.startsWith('/mnt/')) {
+            locations.add(mount);
+          }
+        }
+      } on FileSystemException {
+        // Standard directory shortcuts are still available.
+      }
+    } else if (Platform.isWindows) {
+      final drives = await Future.wait([
+        for (var code = 65; code <= 90; code++)
+          Directory('${String.fromCharCode(code)}:/').exists().then(
+            (exists) => exists ? '${String.fromCharCode(code)}:/' : null,
+          ),
+      ]);
+      locations.addAll(drives.whereType<String>());
+    } else if (Platform.isMacOS && await Directory('/Volumes').exists()) {
+      await for (final volume in Directory(
+        '/Volumes',
+      ).list(followLinks: false)) {
+        if (volume is Directory) locations.add(volume.path);
+      }
+    }
+    return locations.toList()..sort();
+  }
+
+  String _name(String path) =>
+      Directory(path).uri.pathSegments
+          .where((part) => part.isNotEmpty)
+          .lastOrNull ??
+      path;
+
+  Future<void> _choose(String path) =>
+      _pick(() async => DeviceFolder.openLocal(path));
+
+  Future<void> _browse(String path) => _pick(() async {
+    final root = await DeviceFolder.openLocal(path);
+    if (!mounted) return null;
+    return showDeviceDialog<DeviceFolder>(
+      context: context,
+      builder: (_) => _DeviceFolderPicker(root: root, allowCreate: false),
+    );
+  });
+
+  Future<void> _pick(Future<DeviceFolder?> Function() select) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final folder = await select();
+      if (folder != null && mounted) {
+        Navigator.pop(context, (root: folder, name: _name(folder.location)));
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    return PopScope(
+      canPop: !_busy,
+      child: AlertDialog(
+        title: const Text('选择设备'),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                FutureBuilder(
+                  future: _locations,
+                  builder: (_, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
+                    final locations = snapshot.data ?? const <String>[];
+                    if (locations.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('没有检测到已挂载的随身听。可以刷新设备，或浏览文件夹。'),
+                      );
+                    }
+                    return Column(
+                      children: [
+                        for (final path in locations)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.sd_storage_outlined),
+                            title: Text(_name(path)),
+                            subtitle: Text(
+                              path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: _busy ? null : () => _choose(path),
+                            trailing: IconButton(
+                              tooltip: '浏览 ${_name(path)}',
+                              onPressed: _busy ? null : () => _browse(path),
+                              icon: const Icon(Icons.chevron_right),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                if (_error != null)
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                const Divider(),
+                if (home != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.folder_open_outlined),
+                    title: const Text('浏览文件夹'),
+                    onTap: _busy ? null : () => _browse(home),
+                  ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.open_in_new),
+                  title: const Text('使用系统文件选择器'),
+                  onTap: _busy
+                      ? null
+                      : () => _pick(() async {
+                          final uri = await FilePicker.pickDirectory(
+                            dialogTitle: '选择随身听所在的盘或文件夹',
+                          );
+                          return uri == null
+                              ? null
+                              : DeviceFolder.openLocal(uri.toFilePath());
+                        }),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () => setState(() => _locations = _mountedLocations()),
+            child: const Text('刷新设备'),
+          ),
+          TextButton(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeviceLibraryViewState extends State<DeviceLibraryView>
+    with SingleTickerProviderStateMixin {
+  late final _tabs = TabController(length: 2, vsync: this);
+  final _records = <String, ({DeviceFolder folder, DeviceManifest document})>{};
+  final _shown = <String>{};
+  final _audioPattern = RegExp(
+    r'\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|aiff)$',
+    caseSensitive: false,
+  );
+  final _audioByFolder = <String, Map<String, DeviceAudio>>{};
+  var _scanId = 0;
+  var _scanning = false;
+  var _migrating = false;
+  var _hasUnreadable = false;
+  var _scanComplete = false;
+  String _query = '';
+  Timer? _connectionTimer;
+  bool _checkingConnection = false;
+  bool _disconnected = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_scan());
+    _connectionTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _checkConnection(),
+    );
+  }
+
+  Future<void> _checkConnection() async {
+    if (_checkingConnection || _disconnected) return;
+    _checkingConnection = true;
+    try {
+      if (await widget.root.connected() || !mounted) return;
+      _scanId++;
+      setState(() {
+        _scanning = false;
+        _scanComplete = false;
+        _disconnected = true;
+      });
+      widget.app.cancelActiveSync();
+      await widget.app.playerService.closeDevicePlayback();
+    } catch (_) {
+      // Providers can transiently fail to query metadata during a transfer.
+      // Surface operation failures through scanning or sync feedback.
+    } finally {
+      _checkingConnection = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _scanId++;
+    _connectionTimer?.cancel();
+    _tabs.dispose();
+    super.dispose();
+  }
+
+  Future<void> _scan() async {
+    if (_disconnected || _migrating) return;
+    final id = ++_scanId;
+    bool current() => mounted && id == _scanId;
+    setState(() {
+      _scanning = true;
+      _scanComplete = false;
+      _hasUnreadable = false;
+    });
+    final remaining = Queue<DeviceFolder>.of([widget.root]);
+    final visited = <String>{};
+    final migrationFolders = <DeviceFolder, DeviceManifest>{};
+    final legacyPaths = widget.app.targets
+        .map((target) => target.targetPath)
+        .toSet();
+    while (remaining.isNotEmpty && current()) {
+      final folder = remaining.removeFirst();
+      if (!visited.add(folder.location)) continue;
+      try {
+        final fileNames = <String>{};
+        final audio = <String, DeviceAudio>{};
+        var chunk = <String, DeviceAudio>{};
+        var hasManifest = false;
+        await for (final item in folder.entries()) {
+          if (!current()) return;
+          if (item.directory) {
+            remaining.add(item.folder);
+            continue;
+          }
+          if (const {
+            DeviceManifest.filename,
+            '${DeviceManifest.filename}.bak',
+            '${DeviceManifest.filename}.v2.bak',
+          }.contains(item.name)) {
+            hasManifest = true;
+          }
+          if (item.size <= 0 || !_audioPattern.hasMatch(item.name)) continue;
+          fileNames.add(item.name);
+          final file = DeviceAudio(
+            folder: folder,
+            name: item.name,
+            size: item.size,
+          );
+          audio[item.name] = file;
+          chunk[item.name] = file;
+          if (chunk.length >= 32) {
+            setState(
+              () => _audioByFolder
+                  .putIfAbsent(folder.location, () => {})
+                  .addAll(chunk),
+            );
+            chunk = {};
+            // Fast local listings still yield between batches so the new rows can paint.
+            await Future<void>.delayed(const Duration(milliseconds: 12));
+          }
+        }
+        if (!current()) return;
+        if (audio.isNotEmpty || _audioByFolder.containsKey(folder.location)) {
+          setState(() {
+            final shown = _audioByFolder.putIfAbsent(folder.location, () => {});
+            shown.removeWhere((name, _) => !fileNames.contains(name));
+            shown.addAll(chunk);
+            if (shown.isEmpty) _audioByFolder.remove(folder.location);
+          });
+        }
+        final record = hasManifest ? await DeviceManifest.load(folder) : null;
+        if (!current()) return;
+        if (record != null || legacyPaths.contains(folder.location)) {
+          migrationFolders[folder] = record ?? const DeviceManifest({}, null);
+        }
+        if (record != null) {
+          final tracks = record.data['tracks'];
+          final audio = _audioByFolder[folder.location];
+          if (tracks is Map && audio != null) {
+            for (final entry in tracks.entries) {
+              final raw = entry.value;
+              if (raw is! Map) continue;
+              final filename = raw['filename']?.toString();
+              final existing = filename == null ? null : audio[filename];
+              if (existing == null) continue;
+              final audioFilename = filename!;
+              final keyParts = entry.key.toString().split(':');
+              final platformId =
+                  raw['platformId']?.toString() ?? keyParts.first;
+              final songId =
+                  raw['songId']?.toString() ?? keyParts.skip(1).join(':');
+              final artist = raw['artist']?.toString();
+              final sourceTrack = songId.isEmpty
+                  ? null
+                  : Track(
+                      platformId: platformId,
+                      songId: songId,
+                      title: raw['title']?.toString() ?? existing.track.title,
+                      artists: artist == null || artist.isEmpty
+                          ? const []
+                          : [artist],
+                      album: raw['album']?.toString() ?? '',
+                      coverUrl: raw['coverUrl']?.toString(),
+                      durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
+                    );
+              audio[audioFilename] = DeviceAudio(
+                folder: folder,
+                name: audioFilename,
+                size: existing.size,
+                title: raw['title']?.toString(),
+                artist: artist,
+                album: raw['album']?.toString() ?? '',
+                coverUrl: raw['coverUrl']?.toString(),
+                durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
+                sourceTrack: sourceTrack,
+              );
+            }
+          }
+          setState(
+            () =>
+                _records[folder.location] = (folder: folder, document: record),
+          );
+        } else if (_records.containsKey(folder.location)) {
+          setState(() => _records.remove(folder.location));
+        }
+      } catch (_) {
+        if (!current()) return;
+        if (!_hasUnreadable) setState(() => _hasUnreadable = true);
+      }
+    }
+
+    if (!current()) return;
+    setState(() {
+      _scanning = false;
+      _scanComplete = true;
+      if (!_hasUnreadable) {
+        _records.removeWhere((location, _) => !visited.contains(location));
+        _audioByFolder.removeWhere(
+          (location, _) => !visited.contains(location),
+        );
+      }
+    });
+
+    if (widget.app.targets.isEmpty || migrationFolders.isEmpty) return;
+    setState(() => _migrating = true);
+    try {
+      final migrated = await widget.onScanComplete(migrationFolders);
+      for (final folder in migrated) {
+        if (!current()) return;
+        if (!visited.contains(folder.location)) continue;
+        try {
+          final document = await DeviceManifest.load(folder);
+          if (current())
+            setState(
+              () => _records[folder.location] = (
+                folder: folder,
+                document: document,
+              ),
+            );
+        } catch (_) {
+          // A removed device will be reflected by the connection check.
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _migrating = false);
+    }
+  }
+
+  void _notice(String text) {
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _addPlaylist() async {
+    if (_records.isEmpty) {
+      await _addFolder();
+      return;
+    }
+    final choice = await showDeviceDialog<({DeviceFolder? folder})>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.playlist_add_rounded),
+        title: const Text('添加歌单'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final entry in _records.values)
+                  if (!entry.document.readOnly)
+                    ListTile(
+                      leading: const Icon(Icons.folder_special_outlined),
+                      title: Text(_folderName(entry.folder, entry.document)),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.pop(ctx, (folder: entry.folder)),
+                    ),
+                ListTile(
+                  leading: const Icon(Icons.create_new_folder_outlined),
+                  title: const Text('选择其他文件夹'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.pop(ctx, (folder: null)),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    await _addFolder(selectedFolder: choice.folder);
+  }
+
+  String _folderName(DeviceFolder folder, DeviceManifest doc) =>
+      doc.data['name']?.toString() ??
+      (folder.relativePath.isEmpty
+          ? widget.name
+          : folder.relativePath.split('/').last);
+
+  Future<void> _addFolder({DeviceFolder? selectedFolder}) async {
+    final folder =
+        selectedFolder ??
+        await DeviceLibraryView.pickFolder(context, widget.root);
+    if (!mounted || folder == null) return;
+
+    try {
+      final document = await widget.app.syncService.readManifest(
+        folder.location,
+      );
+      if (!mounted) return;
+      if (document.readOnly) throw StateError('该文件夹的配置暂时无法安全编辑');
+      final current = document.data.isNotEmpty
+          ? widget.app.syncService.targetFromManifest(folder.location, document)
+          : SyncTarget(
+              id: DateTime.now().microsecondsSinceEpoch.toString(),
+              name:
+                  folder.relativePath.split('/').lastOrNull?.isNotEmpty == true
+                  ? folder.relativePath.split('/').last
+                  : widget.name,
+              targetPath: folder.location,
+              format: DeviceTranscodeFormat.mp3_192,
+            );
+      final saved = await widget.editConfig(
+        current,
+        document,
+        folder,
+        addPlaylist: true,
+      );
+      if (!saved || !mounted) return;
+      if (mounted) await _scan();
+    } catch (error) {
+      _notice('$error');
+    }
+  }
+
+  Future<void> _sync(DeviceFolder folder, DeviceManifest document) async {
+    if (widget.app.isSyncing) return;
+    final target = widget.app.syncService.targetFromManifest(
+      folder.location,
+      document,
+    );
+    widget.app.setSyncChecking(target.id, '正在检查歌单和设备文件');
+    try {
+      final latest = await widget.app.syncService.readManifest(folder.location);
+      if (latest.revision != document.revision) throw StateError('设备配置已变化，请刷新');
+      final plan = await widget.app.syncService.buildPlan(
+        repoRoot: widget.app.settings.repositoryDirectory,
+        target: target,
+        expectedManifest: document,
+      );
+      if (!mounted) return;
+      var playlistRecordsUpdated = false;
+      if (plan.canFinishAtCheck(latest)) {
+        playlistRecordsUpdated = await widget.app.syncService
+            .finishPlaylistCheck(plan, folder);
+        if (!mounted) return;
+        if (playlistRecordsUpdated) {
+          final updated = await DeviceManifest.load(folder);
+          if (!mounted) return;
+          setState(
+            () =>
+                _records[folder.location] = (folder: folder, document: updated),
+          );
+        }
+      }
+      widget.app.hideSyncCheckProgress();
+      final confirmed = await showDeviceDialog<bool>(
+        context: context,
+        builder: (_) => DeviceSyncConfirmation(
+          plan: plan,
+          document: document,
+          playlistRecordsUpdated: playlistRecordsUpdated,
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      var cleanup = false;
+      if (plan.requiresDeletionConfirmation) {
+        cleanup =
+            await showDeviceDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('确认大批量清理'),
+                content: Text(
+                  '新增歌曲全部写入后，将清理 ${plan.orphanedTracks.length} 首设备上的歌曲。',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('保留旧歌并同步'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('同意清理'),
+                  ),
+                ],
+              ),
+            ) ??
+            false;
+      }
+      if (!mounted) return;
+      final result = await widget.app.runSingleSync(
+        target: target,
+        plan: plan,
+        persistTarget: false,
+        approveLargeDeletion: cleanup,
+        storage: folder,
+      );
+      _notice(
+        '已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
+      );
+      if (mounted && result.failedTracks.isNotEmpty) {
+        await showDeviceDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('同步失败明细'),
+            content: SizedBox(
+              width: 460,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final item in result.failedTracks)
+                    ListTile(
+                      title: Text(item.track.title),
+                      subtitle: Text(item.reason),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (mounted) await _scan();
+    } catch (error) {
+      _notice('$error');
+    } finally {
+      widget.app.clearSyncChecking();
+    }
+  }
+
+  Future<bool?> _confirmSyncRemoval({
+    required String title,
+    required String description,
+  }) => showDeviceDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      icon: const Icon(Icons.delete_outline_rounded),
+      title: Text(title),
+      content: Text(description),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+        FilledButton.tonal(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('保留歌曲'),
+        ),
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(ctx).colorScheme.error,
+          ),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('同时删除歌曲'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _removeFolderSync(
+    DeviceFolder folder,
+    DeviceManifest document,
+  ) async {
+    final deleteAudio = await _confirmSyncRemoval(
+      title: '移除文件夹同步？',
+      description: '将移除此文件夹的同步配置。你可以同时删除能确认归属的已同步歌曲，手动拷入的歌曲会保留。',
+    );
+    if (deleteAudio == null || !mounted) return;
+    try {
+      final deleted = await widget.app.syncService.removeFolderSync(
+        folder,
+        document,
+        deleteAudio: deleteAudio,
+      );
+      if (!mounted) return;
+      setState(() => _records.remove(folder.location));
+      _notice(deleted > 0 ? '已移除同步，删除 $deleted 首歌曲' : '已移除同步配置');
+      unawaited(_scan());
+    } on StateError catch (error) {
+      _notice(error.message);
+    } catch (error) {
+      _notice('$error');
+    }
+  }
+
+  List<DeviceAudio> _recordedAudio(
+    DeviceFolder folder,
+    DeviceManifest doc, {
+    List<dynamic>? orderedIds,
+  }) {
+    final files = _audioByFolder[folder.location] ?? {};
+    final tracks = doc.data['tracks'];
+    if (tracks is! Map) return [];
+    final result = <DeviceAudio>[];
+    final seen = <String>{};
+    for (final id in orderedIds ?? tracks.keys) {
+      final record = tracks[id];
+      if (record is! Map) continue;
+      final audio = files[record['filename']];
+      if (audio == null || (orderedIds == null && !seen.add(audio.name)))
+        continue;
+      result.add(
+        DeviceAudio(
+          folder: folder,
+          name: audio.name,
+          size: audio.size,
+          title: record['title']?.toString(),
+          artist: record['artist']?.toString(),
+          album: record['album']?.toString() ?? '',
+          coverUrl: record['coverUrl']?.toString(),
+          durationMs: (record['durationMs'] as num?)?.toInt() ?? 0,
+          sourceTrack: _sourceTrack(id.toString(), record),
+        ),
+      );
+    }
+    return result;
+  }
+
+  Track? _sourceTrack(String key, Map record) {
+    final keyParts = key.split(':');
+    final songId = record['songId']?.toString() ?? keyParts.skip(1).join(':');
+    if (songId.isEmpty) return null;
+    final artist = record['artist']?.toString();
+    return Track(
+      platformId: record['platformId']?.toString() ?? keyParts.first,
+      songId: songId,
+      title: record['title']?.toString() ?? '未知歌曲',
+      artists: artist == null || artist.isEmpty ? const [] : [artist],
+      album: record['album']?.toString() ?? '',
+      coverUrl: record['coverUrl']?.toString(),
+      durationMs: (record['durationMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<void> _play(
+    DeviceAudio file,
+    List<DeviceAudio> queue, {
+    String? playlistTitle,
+  }) async {
+    if (_disconnected) return;
+    await widget.app.playerService.playDeviceAudio(
+      file,
+      queue,
+      sourceLabel: playlistTitle == null
+          ? widget.name
+          : '${widget.name} · $playlistTitle',
+    );
+  }
+
+  Widget _playlistTile(DeviceFolder folder, DeviceManifest doc, Map row) {
+    final summary = PlaylistSummary.fromJson(Map<String, dynamic>.from(row));
+    final orderedIds = row['track_ids'];
+    final hasOrder = orderedIds is List;
+    final audio = _recordedAudio(
+      folder,
+      doc,
+      orderedIds: hasOrder ? orderedIds : null,
+    );
+    final subtitle = hasOrder
+        ? '设备已有 ${audio.length} / ${orderedIds.length} 首'
+        : audio.isNotEmpty
+        ? '文件夹已同步 ${audio.length} 首 · 待补歌单顺序'
+        : '设备上还没有同步歌曲';
+    final adapter = widget.app.registry.byId(summary.platformId);
+    final saved = widget.app.isPlaylistBookmarked(summary.uniqueKey);
+    final bookmarkedSummary = widget.app.bookmarkedPlaylists
+        .where((playlist) => playlist.uniqueKey == summary.uniqueKey)
+        .firstOrNull;
+    final visibleSummary = summary.coverUrl == null && bookmarkedSummary != null
+        ? PlaylistSummary(
+            platformId: summary.platformId,
+            playlistId: summary.playlistId,
+            title: summary.title,
+            coverUrl: bookmarkedSummary.coverUrl,
+            trackCount: summary.trackCount,
+            creatorName: summary.creatorName,
+            description: summary.description,
+          )
+        : summary;
+    return ListTile(
+      leading: CachedCoverImage(
+        url: visibleSummary.coverUrl,
+        width: 40,
+        height: 40,
+        borderRadius: 12,
+        fallbackIcon: Icons.queue_music_rounded,
+      ),
+      title: Text(summary.title),
+      subtitle: Text(subtitle),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: saved ? '取消收藏' : '收藏在线歌单',
+            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_outline),
+            onPressed: () async {
+              try {
+                await widget.app.toggleBookmarkPlaylist(visibleSummary);
+                if (mounted) setState(() {});
+              } catch (error) {
+                _notice('收藏保存失败 · $error');
+              }
+            },
+          ),
+          PopupMenuButton<String>(
+            tooltip: '歌单操作',
+            onSelected: (_) =>
+                _removePlaylistBinding(folder, doc, summary.uniqueKey),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'delete',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_outline_rounded),
+                    SizedBox(width: 12),
+                    Text('删除'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      onTap: () => showDeviceDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: Icon(
+            audio.isEmpty
+                ? Icons.queue_music_rounded
+                : Icons.library_music_rounded,
+          ),
+          title: Text(summary.title),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (audio.isEmpty)
+                  Text(
+                    hasOrder && orderedIds.isEmpty
+                        ? '在线歌单在上次检查时没有曲目。可以查看在线歌单，或重新检查更新。'
+                        : '这份歌单还没有可播放的设备曲目。点「检查并同步」查看需要传入的歌曲。',
+                  )
+                else ...[
+                  if (!hasOrder)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '旧清单没有保存歌单顺序。这里先显示同一文件夹里已同步的歌曲，检查并同步后可按歌单顺序播放。',
+                      ),
+                    ),
+                  Flexible(
+                    child: ListView.builder(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      itemCount: audio.length,
+                      itemBuilder: (context, index) {
+                        final file = audio[index];
+                        return ListTile(
+                          leading: const Icon(Icons.play_arrow_rounded),
+                          title: Text(
+                            file.track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: file.artist?.isNotEmpty == true
+                              ? Text(
+                                  file.artist!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                )
+                              : null,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            unawaited(
+                              _play(
+                                file,
+                                audio,
+                                playlistTitle: hasOrder ? summary.title : null,
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+            if (adapter != null)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => PlaylistDetailPage(
+                        appState: widget.app,
+                        adapter: adapter,
+                        initialSummary: summary,
+                        playlistId: summary.playlistId,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('查看在线歌单'),
+              ),
+            if (!doc.readOnly &&
+                !_disconnected &&
+                !widget.app.isSyncing &&
+                !_migrating &&
+                (!hasOrder || audio.isEmpty))
+              ButtonM3E(
+                style: audio.isEmpty
+                    ? ButtonM3EStyle.filled
+                    : ButtonM3EStyle.tonal,
+                icon: const Icon(Icons.sync_rounded),
+                label: const Text('检查并同步'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  unawaited(_sync(folder, doc));
+                },
+              ),
+            if (audio.isNotEmpty)
+              ButtonM3E(
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: Text(hasOrder ? '播放歌单' : '播放文件夹歌曲'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  unawaited(
+                    _play(
+                      audio.first,
+                      audio,
+                      playlistTitle: hasOrder ? summary.title : null,
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _removePlaylistBinding(
+    DeviceFolder folder,
+    DeviceManifest document,
+    String playlistKey,
+  ) async {
+    final deleteUnreferencedAudio = await _confirmSyncRemoval(
+      title: '移除同步歌单？',
+      description: '将从此文件夹移除此同步歌单。你可以同时删除只属于它且能确认归属的歌曲，其他歌单共用的歌曲会保留。',
+    );
+    if (deleteUnreferencedAudio == null || !mounted) return;
+    try {
+      await widget.app.syncService.removePlaylistBinding(
+        folder,
+        document,
+        playlistKey,
+        deleteUnreferencedAudio: deleteUnreferencedAudio,
+      );
+      if (mounted) {
+        _notice('已移除同步歌单');
+        await _scan();
+      }
+    } on StateError catch (error) {
+      _notice(error.message);
+    } catch (error) {
+      _notice('$error');
+    }
+  }
+
+  Widget _playlists(bool syncing) {
+    if (_records.isEmpty)
+      return Center(
+        child: Text(
+          _scanning
+              ? '正在查找歌单…'
+              : _hasUnreadable
+              ? '扫描范围未能完整读取'
+              : !_scanComplete
+              ? '扫描尚未完成'
+              : '还没有同步歌单，点右下角添加',
+        ),
+      );
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+      itemCount: _records.length,
+      itemBuilder: (context, index) {
+        final entry = _records.values.elementAt(index);
+        final folder = entry.folder;
+        final doc = entry.document;
+        final rows = doc.data['playlists'];
+        final scheme = Theme.of(context).colorScheme;
+        final enabled = !syncing && !_disconnected;
+        return _ScanArrival(
+          key: ValueKey(folder.location),
+          firstAppearance: () => _shown.add('folder:${folder.location}'),
+          index: index,
+          child: Card.filled(
+            margin: const EdgeInsets.symmetric(vertical: 5),
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(26),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Material(
+                  color: scheme.secondaryContainer.withValues(alpha: .63),
+                  child: ListTile(
+                    leading: _tonalIcon(context, Icons.folder_special_rounded),
+                    title: Text(
+                      _folderName(folder, doc),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    subtitle: doc.readOnly
+                        ? const Text('配置暂时只读')
+                        : doc.recovered
+                        ? const Text('已恢复部分记录')
+                        : Text('${rows is List ? rows.length : 0} 个歌单'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!doc.readOnly)
+                          IconButton.filledTonal(
+                            tooltip: '检查并同步',
+                            onPressed: enabled
+                                ? () => _sync(folder, doc)
+                                : null,
+                            icon: const Icon(Icons.sync_rounded),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: '文件夹设置',
+                          enabled: enabled,
+                          icon: const Icon(Icons.more_vert_rounded),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          onSelected: (action) async {
+                            if (action == 'edit') {
+                              final saved = await widget.editConfig(
+                                widget.app.syncService.targetFromManifest(
+                                  folder.location,
+                                  doc,
+                                ),
+                                doc,
+                                folder,
+                                addPlaylist: false,
+                              );
+                              if (saved && mounted) await _scan();
+                            } else if (action == 'path') {
+                              if (Platform.isAndroid && folder.isUsb) {
+                                await DeviceLibraryView.showDeviceLocation(
+                                  context,
+                                  folder,
+                                );
+                              } else if (!await folder.openInFileManager()) {
+                                _notice(
+                                  folder.isUsb
+                                      ? 'USB 直连目录无法交给系统文件管理器打开'
+                                      : '无法打开该文件夹，请检查授权',
+                                );
+                              }
+                            } else if (action == 'delete') {
+                              await _removeFolderSync(folder, doc);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (!doc.readOnly)
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.tune_rounded),
+                                    SizedBox(width: 12),
+                                    Text('编辑同步设置'),
+                                  ],
+                                ),
+                              ),
+                            const PopupMenuItem(
+                              value: 'path',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.folder_open_rounded),
+                                  SizedBox(width: 12),
+                                  Text('查看文件夹位置'),
+                                ],
+                              ),
+                            ),
+                            if (!doc.readOnly) ...[
+                              const PopupMenuDivider(),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.delete_outline_rounded),
+                                    SizedBox(width: 12),
+                                    Text('删除'),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (rows is List)
+                  for (final row in rows.whereType<Map>())
+                    if (row['platformId'] is String &&
+                        row['playlistId'] != null)
+                      _ScanArrival(
+                        key: ValueKey(
+                          '${row['platformId']}:${row['playlistId']}',
+                        ),
+                        firstAppearance: () => _shown.add(
+                          'playlist:${folder.location}:${row['platformId']}:${row['playlistId']}',
+                        ),
+                        index: index,
+                        child: _playlistTile(folder, doc, row),
+                      ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _music() {
+    final files = _audioByFolder.values
+        .expand((folder) => folder.values)
+        .where(
+          (file) => _query.isEmpty || file.name.toLowerCase().contains(_query),
+        )
+        .toList();
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TextField(
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              labelText: '搜索设备音乐',
+            ),
+            onChanged: (value) =>
+                setState(() => _query = value.trim().toLowerCase()),
+          ),
+        ),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            child: files.isEmpty
+                ? Center(child: Text(_scanning ? '正在查找音乐…' : '当前范围没有匹配的音乐'))
+                : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 88),
+                    itemCount: files.length,
+                    itemBuilder: (context, i) {
+                      final file = files[i];
+                      return _ScanArrival(
+                        key: ValueKey(file.track.uniqueKey),
+                        firstAppearance: () =>
+                            _shown.add('audio:${file.track.uniqueKey}'),
+                        index: i,
+                        child: ListTile(
+                          leading: CachedCoverImage(
+                            url: file.track.coverUrl,
+                            width: 42,
+                            height: 42,
+                            borderRadius: 10,
+                            fallbackIcon: Icons.music_note_outlined,
+                          ),
+                          title: Text(
+                            file.track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => _play(file, files),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tonalIcon(BuildContext context, IconData icon) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.primaryContainer,
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox.square(
+        dimension: 40,
+        child: Icon(icon, size: 22, color: colors.onPrimaryContainer),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.app,
+    builder: (context, _) {
+      final checking = widget.app.isSyncing || _migrating;
+      final progress = widget.app.syncProgress;
+      return Material(
+        type: MaterialType.transparency,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(25),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    children: [
+                      _tonalIcon(context, Icons.sd_storage_rounded),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          widget.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      Tooltip(
+                        message: '切换设备',
+                        child: ButtonM3E(
+                          style: ButtonM3EStyle.tonal,
+                          icon: const Icon(Icons.swap_horiz_rounded),
+                          label: const Text('切换设备'),
+                          onPressed: checking ? null : widget.onSwitchDevice,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '随身听同步使用说明',
+                        icon: const Icon(Icons.help_outline_rounded),
+                        onPressed: widget.onHelp,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 12, 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ListenableBuilder(
+                      listenable: _tabs,
+                      builder: (_, _) => Md3PillSwitcher<int>(
+                        compact: true,
+                        expanded: true,
+                        segments: const [
+                          Md3PillSegment(
+                            value: 0,
+                            label: '歌单',
+                            icon: Icons.queue_music_rounded,
+                          ),
+                          Md3PillSegment(
+                            value: 1,
+                            label: '设备音乐',
+                            icon: Icons.library_music_rounded,
+                          ),
+                        ],
+                        selected: _tabs.index,
+                        onChanged: _tabs.animateTo,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: _scanning ? '停止扫描' : '重新扫描',
+                    icon: Icon(
+                      _scanning
+                          ? Icons.stop_circle_outlined
+                          : Icons.refresh_rounded,
+                    ),
+                    onPressed: checking || _disconnected
+                        ? null
+                        : () {
+                            if (_scanning) {
+                              _scanId++;
+                              setState(() => _scanning = false);
+                            } else {
+                              unawaited(_scan());
+                            }
+                          },
+                  ),
+                ],
+              ),
+            ),
+            if (_disconnected)
+              const ListTile(
+                leading: Icon(Icons.usb_off),
+                title: Text('设备已断开，可以切换设备'),
+              ),
+            if (_scanning) const LinearProgressIndicator(),
+            if (widget.root.isSaf || _hasUnreadable)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  _hasUnreadable
+                      ? '部分目录无法读取，可检查设备连接或授权后重扫'
+                      : '显示系统已授权范围内的歌单和音乐',
+                ),
+              ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              child: progress == null
+                  ? const SizedBox.shrink(key: ValueKey('idle'))
+                  : widget.app.syncCancelToken == null
+                  ? ListTile(
+                      key: const ValueKey('checking'),
+                      leading: _tonalIcon(context, Icons.manage_search_rounded),
+                      title: Text(progress.stage),
+                      subtitle: const Text('正在对照歌单和设备里已有的歌曲'),
+                      trailing: const LoadingIndicatorM3E(
+                        constraints: BoxConstraints.tightFor(
+                          width: 30,
+                          height: 30,
+                        ),
+                      ),
+                    )
+                  : ListTile(
+                      key: const ValueKey('transferring'),
+                      leading: _tonalIcon(context, Icons.sync_rounded),
+                      title: Text(progress.stage),
+                      subtitle: Text(
+                        [
+                          '${progress.completed} / ${progress.total} 首',
+                          if (progress.downloadBytesPerSecond > 0)
+                            '下载 ${(progress.downloadBytesPerSecond / 1024).round()} KB/s',
+                          if (progress.transferBytesPerSecond > 0)
+                            '写入 ${(progress.transferBytesPerSecond / 1024).round()} KB/s',
+                        ].join(' · '),
+                      ),
+                      trailing: TextButton.icon(
+                        onPressed: widget.app.cancelActiveSync,
+                        icon: const Icon(Icons.stop_rounded),
+                        label: const Text('停止'),
+                      ),
+                    ),
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: TabBarView(
+                      controller: _tabs,
+                      children: [
+                        AnimatedSwitcher(
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 180),
+                          child: _playlists(checking),
+                        ),
+                        _music(),
+                      ],
+                    ),
+                  ),
+                  if (!checking && !_disconnected)
+                    Positioned(
+                      right: 18,
+                      bottom: 16,
+                      child: ExtendedFabM3E(
+                        icon: const Icon(Icons.playlist_add_rounded),
+                        label: const Text('添加歌单'),
+                        onPressed: _addPlaylist,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _ScanArrival extends StatefulWidget {
+  const _ScanArrival({
+    super.key,
+    required this.firstAppearance,
+    required this.index,
+    required this.child,
+  });
+  final bool Function() firstAppearance;
+  final int index;
+  final Widget child;
+
+  @override
+  State<_ScanArrival> createState() => _ScanArrivalState();
+}
+
+class _ScanArrivalState extends State<_ScanArrival> {
+  late final bool _first = widget.firstAppearance();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_first || MediaQuery.disableAnimationsOf(context)) return widget.child;
+    final delay = (widget.index % 6) * .07;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 285),
+      curve: Interval(delay, 1, curve: Curves.easeOutCubic),
+      child: widget.child,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, 8 * (1 - value)),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceFolderPicker extends StatefulWidget {
+  const _DeviceFolderPicker({
+    required this.root,
+    this.allowCreate = true,
+    this.locationOnly = false,
+  });
+  final DeviceFolder root;
+  final bool allowCreate;
+  final bool locationOnly;
+
+  @override
+  State<_DeviceFolderPicker> createState() => _DeviceFolderPickerState();
+}
+
+class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
+  late final _stack = [widget.root];
+
+  Future<void> _up() async {
+    if (_stack.length > 1) {
+      setState(() => _stack.removeLast());
+    } else if (!widget.allowCreate && !_stack.last.remote) {
+      final parent = Directory(_stack.last.location).parent.path;
+      try {
+        final folder = await DeviceFolder.openLocal(parent);
+        if (mounted) setState(() => _stack[0] = folder);
+      } on FileSystemException catch (error) {
+        if (mounted)
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Future<void> _create() async {
+    String folderName = '';
+    final name = await showDeviceDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新建文件夹'),
+        content: TextField(
+          onChanged: (value) => folderName = value,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '文件夹名称'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, folderName.trim()),
+            child: const Text('新建'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || name == null || name.isEmpty) return;
+    try {
+      final folder = await _stack.last.createFolder(name);
+      if (mounted) setState(() => _stack.add(folder));
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final folder = _stack.last;
+    return AlertDialog(
+      title: Text(
+        !widget.allowCreate
+            ? folder.location
+            : folder.relativePath.isEmpty
+            ? '选择同步文件夹'
+            : folder.relativePath,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      content: SizedBox(
+        width: 420,
+        height: 300,
+        child: FutureBuilder(
+          future: folder.list(),
+          builder: (context, snapshot) {
+            if (snapshot.hasError) return Text('无法读取目录 · ${snapshot.error}');
+            if (!snapshot.hasData)
+              return const Center(child: CircularProgressIndicator());
+            final folders =
+                snapshot.data!.where((entry) => entry.directory).toList()
+                  ..sort((a, b) => a.name.compareTo(b.name));
+            return ListView(
+              children: [
+                if (_stack.length > 1 ||
+                    (!widget.allowCreate &&
+                        !folder.remote &&
+                        Directory(folder.location).parent.path !=
+                            folder.location))
+                  ListTile(
+                    leading: const Icon(Icons.arrow_upward),
+                    title: const Text('上一级'),
+                    onTap: _up,
+                  ),
+                for (final entry in folders)
+                  ListTile(
+                    leading: const Icon(Icons.folder_outlined),
+                    title: Text(entry.name),
+                    onTap: () => setState(() => _stack.add(entry.folder)),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        if (widget.locationOnly)
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          )
+        else if (widget.allowCreate)
+          TextButton(onPressed: _create, child: const Text('新建文件夹')),
+        if (!widget.locationOnly)
+          FilledButton(
+            onPressed: () => Navigator.pop(context, folder),
+            child: const Text('使用此文件夹'),
+          ),
+      ],
+    );
+  }
+}

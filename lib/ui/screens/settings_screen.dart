@@ -32,7 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ];
 
   static const List<({String template, String label, String preview})>
-      _namingPresets = [
+  _namingPresets = [
     (
       template: '{artist} - {title}',
       label: '歌手 - 歌名（推荐）',
@@ -71,11 +71,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final currentQuality = _allowedQualities.contains(s.preferredQuality)
         ? s.preferredQuality
         : AudioQuality.hires;
-    final currentTemplate = _namingPresets.any((p) => p.template == s.filenameTemplate)
+    final currentTemplate =
+        _namingPresets.any((p) => p.template == s.filenameTemplate)
         ? s.filenameTemplate
         : _namingPresets.first.template;
-    final currentPreset =
-        _namingPresets.firstWhere((p) => p.template == currentTemplate);
+    final currentPreset = _namingPresets.firstWhere(
+      (p) => p.template == currentTemplate,
+    );
     final adapters = widget.appState.registry.all;
     final loggedInCount = adapters.where((a) => a.isLoggedIn).length;
 
@@ -127,9 +129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   title: const Text('所有文件访问权限'),
                   subtitle: Text(
-                    granted
-                        ? '已授权，可直接读写手机本地目录'
-                        : '未授权，下载到公共目录或同步本地文件夹前请先授权',
+                    granted ? '已授权，可直接读写手机本地目录' : '未授权，下载到公共目录或同步本地文件夹前请先授权',
                   ),
                   trailing: FilledButton.tonal(
                     onPressed: () async {
@@ -226,8 +226,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         showCheckmark: false,
                         selected: currentQuality == q,
                         label: Text(q.label),
-                        onSelected: (_) => widget.appState
-                            .updateSettings(s.copyWith(preferredQuality: q)),
+                        onSelected: (_) => widget.appState.updateSettings(
+                          s.copyWith(preferredQuality: q),
+                        ),
                       ),
                   ],
                 ),
@@ -398,6 +399,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       width: 48,
                       height: 48,
                       fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) => Container(
+                        width: 48,
+                        height: 48,
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.person_rounded,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onSecondaryContainer,
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 14),
@@ -409,9 +422,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           children: [
                             Text(
                               UpdateService.authorName,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
+                              style: Theme.of(context).textTheme.titleMedium
                                   ?.copyWith(fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(width: 8),
@@ -442,9 +453,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 2),
                         Text(
                           'Music Sync 作者 · AGPL-3.0 开源协议',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
+                          style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(
                                 color: Theme.of(context)
                                     .colorScheme
@@ -471,9 +480,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const ClipboardData(text: UpdateService.repoUrl),
                       );
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已复制仓库地址')),
-                      );
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('已复制仓库地址')));
                     },
                     icon: const Icon(Icons.copy_rounded, size: 18),
                   ),
@@ -507,10 +516,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final subtitleText = checking
                     ? '正在检查 GitHub Releases…'
                     : hasUpdate
-                        ? '发现新版本 ${release.tagName}（当前 v${UpdateService.currentVersion}）'
-                        : release != null
-                            ? '当前已是最新版本（${release.tagName}）'
-                            : '当前版本 v${UpdateService.currentVersion}，点击检查 GitHub Releases';
+                    ? '发现新版本 ${release.tagName}（当前 v${UpdateService.currentVersion}）'
+                    : release != null
+                    ? '当前已是最新版本（${release.tagName}）'
+                    : '当前版本 v${UpdateService.currentVersion}，点击检查 GitHub Releases';
 
                 return ListTile(
                   leading: Icon(
@@ -528,52 +537,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           constraints: BoxConstraints.tight(const Size(24, 24)),
                         )
                       : hasUpdate
-                          ? FilledButton.tonalIcon(
-                              onPressed: () => UpdateService.openExternalUrl(
-                                release.htmlUrl,
-                              ),
-                              icon: const Icon(
-                                Icons.open_in_new_rounded,
-                                size: 16,
-                              ),
-                              label: const Text('前往更新'),
-                            )
-                          : OutlinedButton(
-                              onPressed: () async {
-                                final info =
-                                    await widget.appState.checkForUpdates();
-                                if (!context.mounted) return;
-                                if (info == null) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('暂无已发布的 GitHub Release'),
-                                    ),
-                                  );
-                                } else if (info.hasUpdate) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('发现新版本 ${info.tagName}'),
-                                      action: SnackBarAction(
-                                        label: '去下载',
-                                        onPressed: () =>
-                                            UpdateService.openExternalUrl(
+                      ? FilledButton.tonalIcon(
+                          onPressed: () =>
+                              UpdateService.openExternalUrl(release.htmlUrl),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                          label: const Text('前往更新'),
+                        )
+                      : OutlinedButton(
+                          onPressed: () async {
+                            final info = await widget.appState
+                                .checkForUpdates();
+                            if (!context.mounted) return;
+                            if (info == null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('暂无已发布的 GitHub Release'),
+                                ),
+                              );
+                            } else if (info.hasUpdate) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('发现新版本 ${info.tagName}'),
+                                  action: SnackBarAction(
+                                    label: '去下载',
+                                    onPressed: () =>
+                                        UpdateService.openExternalUrl(
                                           info.htmlUrl,
                                         ),
-                                      ),
-                                    ),
-                                  );
-                                } else {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        '当前已是最新版本（${info.tagName}）',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
-                              child: const Text('检查更新'),
-                            ),
+                                  ),
+                                ),
+                              );
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('当前已是最新版本（${info.tagName}）'),
+                                ),
+                              );
+                            }
+                          },
+                          child: const Text('检查更新'),
+                        ),
                 );
               },
             ),

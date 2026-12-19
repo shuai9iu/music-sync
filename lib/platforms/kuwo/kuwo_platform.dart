@@ -346,6 +346,8 @@ class KuwoPlatform extends MusicPlatformAdapter {
     String title = '酷我歌单 $pid';
     String? cover;
     var page = 1;
+    int? expected;
+    var finished = false;
     while (true) {
       final resp = await _dio.get<dynamic>(
         'https://m.kuwo.cn/newh5app/wapi/api/www/playlist/playListInfo',
@@ -368,8 +370,12 @@ class KuwoPlatform extends MusicPlatformAdapter {
           tracks.add(t);
         }
       }
-      final total = (info['total'] as num?)?.toInt() ?? 0;
-      if (tracks.length >= total || list.length < 100) break;
+      expected ??= int.tryParse(info['total']?.toString() ?? '');
+      if (expected != null && tracks.length >= expected) {
+        finished = true;
+        break;
+      }
+      if (list.length < 100) break;
       page++;
     }
     if (tracks.isEmpty) {
@@ -384,6 +390,7 @@ class KuwoPlatform extends MusicPlatformAdapter {
         trackCount: tracks.length,
       ),
       tracks: tracks,
+      isComplete: finished,
     );
   }
 
