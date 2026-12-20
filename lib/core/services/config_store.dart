@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -8,6 +9,7 @@ import '../models/app_settings.dart';
 import '../models/download_task.dart';
 import '../models/playlist.dart';
 import '../models/sync_target.dart';
+import 'platform_storage_service.dart';
 
 class ConfigStore {
   ConfigStore({Directory? baseDirectory}) : _overrideDir = baseDirectory;
@@ -28,9 +30,21 @@ class ConfigStore {
     return dir;
   }
 
+  static const String androidDownloadFolderName = 'music-sync';
+  static const String androidPackageName = 'dev.musicsync.music_sync';
+
   Future<String> getDefaultDownloadDirectory() async {
     if (_overrideDir != null) {
       return p.join(_overrideDir.path, 'downloads');
+    }
+    if (!kIsWeb && Platform.isAndroid) {
+      final nativePath =
+          await PlatformStorageService.getDefaultDownloadDirectory();
+      if (nativePath != null && nativePath.isNotEmpty) return nativePath;
+      final external = Platform.environment['EXTERNAL_STORAGE'];
+      if (external != null && external.isNotEmpty) {
+        return p.join(external, 'Download', androidDownloadFolderName);
+      }
     }
     try {
       final dl = await getDownloadsDirectory();
@@ -42,6 +56,30 @@ class ConfigStore {
         Platform.environment['USERPROFILE'] ??
         '.';
     return p.join(home, 'Music', 'MusicSync');
+  }
+
+  static bool isLegacyAndroidDownloadDirectory(String path) {
+    final normalized = p.posix.normalize(path.replaceAll('\\', '/'));
+    final root =
+        '/Android/data/$androidPackageName/files/Download/'
+        'MusicSync';
+    return normalized.endsWith(root) ||
+        normalized.endsWith(
+          '/Android/data/$androidPackageName/files/Download/'
+          '$androidDownloadFolderName',
+        );
+  }
+
+  static bool isLegacyAndroidRepositoryDirectory(String path) {
+    final normalized = p.posix.normalize(path.replaceAll('\\', '/'));
+    final root =
+        '/Android/data/$androidPackageName/files/Download/'
+        'MusicSync/Repository';
+    return normalized.endsWith(root) ||
+        normalized.endsWith(
+          '/Android/data/$androidPackageName/files/Download/'
+          '$androidDownloadFolderName/Repository',
+        );
   }
 
   Future<String> getDefaultRepositoryDirectory() async {
@@ -77,14 +115,22 @@ class ConfigStore {
   Future<AppSettings> loadSettings() async {
     final map = await _readJsonMap('settings.json');
     var settings = AppSettings.fromJson(map);
-    if (settings.downloadDirectory.isEmpty) {
-      settings = settings.copyWith(
-        downloadDirectory: await getDefaultDownloadDirectory(),
-      );
+    final defaultDownloadDirectory = await getDefaultDownloadDirectory();
+    final previousDownload = settings.downloadDirectory;
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final shouldMigrateDownload =
+        previousDownload.isEmpty ||
+        (isAndroid && isLegacyAndroidDownloadDirectory(previousDownload));
+    final shouldMigrateRepository =
+        settings.repositoryDirectory.isEmpty ||
+        (isAndroid &&
+            isLegacyAndroidRepositoryDirectory(settings.repositoryDirectory));
+    if (shouldMigrateDownload) {
+      settings = settings.copyWith(downloadDirectory: defaultDownloadDirectory);
     }
-    if (settings.repositoryDirectory.isEmpty) {
+    if (shouldMigrateRepository) {
       settings = settings.copyWith(
-        repositoryDirectory: await getDefaultRepositoryDirectory(),
+        repositoryDirectory: p.join(defaultDownloadDirectory, 'Repository'),
       );
     }
     return settings;

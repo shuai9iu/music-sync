@@ -754,7 +754,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         folder.location,
       );
       if (!mounted) return;
-      if (document.readOnly) throw StateError('该文件夹的配置暂时无法安全编辑');
+      if (document.readOnly) throw StateError(document.readOnlyMessage);
       final current = document.data.isNotEmpty
           ? widget.app.syncService.targetFromManifest(folder.location, document)
           : SyncTarget(
@@ -1307,7 +1307,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     subtitle: doc.readOnly
-                        ? const Text('配置暂时只读')
+                        ? Text(doc.readOnlyMessage)
                         : doc.recovered
                         ? const Text('已恢复部分记录')
                         : Text('${rows is List ? rows.length : 0} 个歌单'),

@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import 'device_storage.dart';
 import 'platform_storage_service.dart';
 
+enum DeviceManifestReadOnlyReason { none, newerVersion, damaged }
+
 class DeviceManifest {
   const DeviceManifest(this.data, this.revision, {this.recovered = false});
   static const filename = '.music-sync.json';
@@ -19,7 +21,28 @@ class DeviceManifest {
   int get schema => _schemaOf(data);
   static int _schemaOf(Map? json) =>
       int.tryParse(json?['version']?.toString() ?? '') ?? 2;
-  bool get readOnly => schema > version || (recovered && data.isEmpty);
+  DeviceManifestReadOnlyReason get readOnlyReason {
+    if (schema > version) {
+      return DeviceManifestReadOnlyReason.newerVersion;
+    }
+    if (recovered && data.isEmpty) {
+      return DeviceManifestReadOnlyReason.damaged;
+    }
+    return DeviceManifestReadOnlyReason.none;
+  }
+
+  bool get readOnly => readOnlyReason != DeviceManifestReadOnlyReason.none;
+
+  String get readOnlyMessage {
+    switch (readOnlyReason) {
+      case DeviceManifestReadOnlyReason.newerVersion:
+        return '配置来自更高版本，暂不能修改';
+      case DeviceManifestReadOnlyReason.damaged:
+        return '配置损坏，暂不能修改';
+      case DeviceManifestReadOnlyReason.none:
+        return '';
+    }
+  }
 
   static String? revisionOf(Uint8List? raw) =>
       raw == null ? null : sha256.convert(raw).toString();

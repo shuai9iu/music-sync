@@ -5,6 +5,16 @@ import 'package:path/path.dart' as p;
 
 class AudioIntegrity {
   static const int minValidBytes = 4096;
+  static const List<String> audioExtensions = [
+    '.mp3',
+    '.flac',
+    '.m4a',
+    '.mp4',
+    '.aac',
+    '.ogg',
+    '.opus',
+    '.wav',
+  ];
 
   static String mimeTypeForExtension(String ext) {
     switch (ext.toLowerCase()) {

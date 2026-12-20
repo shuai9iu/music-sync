@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -76,6 +78,9 @@ class AppState extends ChangeNotifier {
   List<PlaylistSummary> _bookmarkedPlaylists = [];
   ReleaseInfo? _latestRelease;
   bool _checkingUpdate = false;
+  UpdateDownloadState? _updateDownload;
+  CancelToken? _updateCancelToken;
+  bool _disposed = false;
 
   String? _syncingTargetId;
   SyncProgress? _syncProgress;
@@ -94,6 +99,8 @@ class AppState extends ChangeNotifier {
       List.unmodifiable(_bookmarkedPlaylists);
   ReleaseInfo? get latestRelease => _latestRelease;
   bool get checkingUpdate => _checkingUpdate;
+  UpdateDownloadState? get updateDownload => _updateDownload;
+  bool get downloadingUpdate => _updateDownload?.isActive ?? false;
 
   String? get syncingTargetId => _syncingTargetId;
   SyncProgress? get syncProgress => _syncProgress;
@@ -172,6 +179,8 @@ class AppState extends ChangeNotifier {
         plan: plan,
         masterQuality: _settings.preferredQuality,
         keepLocalCache: _settings.keepSyncLocalCache,
+        localDownloadDirectory: _settings.downloadDirectory,
+        localFilenameTemplate: _settings.filenameTemplate,
         cancelToken: token,
         approveLargeDeletion: approveLargeDeletion,
         storage: storage,
@@ -251,6 +260,8 @@ class AppState extends ChangeNotifier {
           plan: plan,
           masterQuality: _settings.preferredQuality,
           keepLocalCache: _settings.keepSyncLocalCache,
+          localDownloadDirectory: _settings.downloadDirectory,
+          localFilenameTemplate: _settings.filenameTemplate,
           cancelToken: token,
           onProgress: (p) {
             _syncProgress = p;
@@ -296,11 +307,130 @@ class AppState extends ChangeNotifier {
     try {
       final info = await UpdateService.checkLatestRelease();
       _latestRelease = info;
+      if (info != null && info.hasUpdate) {
+        final current = _updateDownload;
+        if (current != null &&
+            current.release.version == info.version &&
+            current.isActive) {
+          return info;
+        }
+        final existingPath = await UpdateService.findDownloadedUpdate(info);
+        if (existingPath != null) {
+          _updateDownload = UpdateDownloadState(
+            release: info,
+            status: UpdateDownloadStatus.ready,
+            stage: '更新包已下载并校验完成',
+            filePath: existingPath,
+            usingMirror: info.mirrorRecommended,
+          );
+        } else if (current?.release.version != info.version ||
+            current?.status == UpdateDownloadStatus.ready) {
+          _updateDownload = null;
+        }
+      } else if (_updateDownload?.isActive != true) {
+        _updateDownload = null;
+      }
       return info;
     } finally {
       _checkingUpdate = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  Future<void> downloadUpdate(ReleaseInfo release) async {
+    if (_disposed) return;
+    final current = _updateDownload;
+    if (current != null && current.release.version == release.version) {
+      if (current.isActive) return;
+      if (current.status == UpdateDownloadStatus.ready &&
+          current.filePath != null &&
+          await File(current.filePath!).exists()) {
+        return;
+      }
+    }
+
+    _updateCancelToken?.cancel('restart');
+    final token = CancelToken();
+    _updateCancelToken = token;
+    _updateDownload = UpdateDownloadState(
+      release: release,
+      status: UpdateDownloadStatus.downloading,
+      stage: '正在准备下载更新',
+      totalBytes: release.preferredAsset?.size ?? 0,
+      usingMirror: release.mirrorRecommended,
+    );
+    notifyListeners();
+
+    try {
+      final result = await UpdateService.downloadUpdate(
+        release,
+        cancelToken: token,
+        onProgress: (progress) {
+          if (_disposed || _updateCancelToken != token) return;
+          final verifying = progress.stage.contains('校验');
+          _updateDownload = UpdateDownloadState(
+            release: release,
+            status: verifying
+                ? UpdateDownloadStatus.verifying
+                : UpdateDownloadStatus.downloading,
+            stage: progress.stage,
+            receivedBytes: progress.receivedBytes,
+            totalBytes: progress.totalBytes,
+            speedBytesPerSecond: progress.speedBytesPerSecond,
+            usingMirror: progress.usingMirror,
+          );
+          notifyListeners();
+        },
+      );
+      if (_disposed || _updateCancelToken != token) return;
+      _updateDownload = UpdateDownloadState(
+        release: release,
+        status: UpdateDownloadStatus.ready,
+        stage: '更新包已下载并校验完成',
+        receivedBytes: result.size,
+        totalBytes: result.size,
+        usingMirror: result.usedMirror,
+        filePath: result.filePath,
+      );
+    } on UpdateDownloadCancelled {
+      if (_disposed || _updateCancelToken != token) return;
+      _updateDownload = UpdateDownloadState(
+        release: release,
+        status: UpdateDownloadStatus.cancelled,
+        stage: '已取消下载更新',
+      );
+    } catch (error) {
+      if (_disposed || _updateCancelToken != token) return;
+      _updateDownload = UpdateDownloadState(
+        release: release,
+        status: UpdateDownloadStatus.failed,
+        stage: '更新下载失败',
+        errorMessage: error.toString(),
+      );
+    } finally {
+      if (_updateCancelToken == token) _updateCancelToken = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void cancelUpdateDownload() {
+    final token = _updateCancelToken;
+    if (token == null || token.isCancelled) return;
+    token.cancel('user');
+    notifyListeners();
+  }
+
+  Future<bool> openUpdatePackage() async {
+    final path = _updateDownload?.filePath;
+    if (path == null || path.isEmpty) return false;
+    return UpdateService.openDownloadedUpdate(path);
+  }
+
+  Future<void> dismissUpdate(ReleaseInfo release) async {
+    if (_settings.dismissedUpdateVersion == release.version) return;
+    await updateSettings(
+      _settings.copyWith(dismissedUpdateVersion: release.version),
+    );
   }
 
   MusicPlatformAdapter get activePlatform =>
@@ -666,6 +796,8 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _updateCancelToken?.cancel('dispose');
     _downloadManager.removeListener(notifyListeners);
     _playerService.dispose();
     super.dispose();

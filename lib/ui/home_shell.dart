@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
@@ -10,6 +13,7 @@ import 'screens/settings_screen.dart';
 import 'screens/sync_manager_screen.dart';
 import 'widgets/cached_cover_image.dart';
 import 'widgets/expressive_shapes.dart';
+import 'widgets/update_download_dialog.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.appState});
@@ -24,90 +28,126 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final _syncScreenKey = GlobalKey<SyncManagerScreenState>();
   final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
+  bool _updateDialogVisible = false;
+  String? _lastReadyUpdatePath;
+  String? _lastUpdateError;
 
   @override
   void initState() {
     super.initState();
+    widget.appState.addListener(_handleUpdateStateChange);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      if (mounted) await _checkUpdateOnStartup();
+      await _checkUpdateOnStartup();
     });
+  }
+
+  @override
+  void dispose() {
+    widget.appState.removeListener(_handleUpdateStateChange);
+    super.dispose();
+  }
+
+  void _handleUpdateStateChange() {
+    final state = widget.appState.updateDownload;
+    if (state == null) {
+      _lastReadyUpdatePath = null;
+      _lastUpdateError = null;
+      return;
+    }
+    if (state.isActive) {
+      _lastReadyUpdatePath = null;
+      _lastUpdateError = null;
+      return;
+    }
+    if (_updateDialogVisible) return;
+    if (state.status == UpdateDownloadStatus.ready &&
+        state.filePath != null &&
+        _lastReadyUpdatePath != state.filePath) {
+      _lastReadyUpdatePath = state.filePath;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showReadyUpdateSnackBar(state.release);
+      });
+    } else if (state.status == UpdateDownloadStatus.failed) {
+      final key = '${state.release.version}:${state.errorMessage}';
+      if (_lastUpdateError != key) {
+        _lastUpdateError = key;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showFailedUpdateSnackBar(state);
+        });
+      }
+    }
   }
 
   Future<void> _checkUpdateOnStartup() async {
     final release = await widget.appState.checkForUpdates();
     if (!mounted || release == null || !release.hasUpdate) return;
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 240),
-      pageBuilder: (ctx, _, __) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(
-              Icons.system_update_rounded,
-              color: Theme.of(ctx).colorScheme.primary,
-            ),
-            const SizedBox(width: 10),
-            Expanded(child: Text('发现新版本 ${release.tagName}')),
-          ],
+    if (widget.appState.settings.dismissedUpdateVersion == release.version) {
+      return;
+    }
+    final state = widget.appState.updateDownload;
+    if (state?.status == UpdateDownloadStatus.ready &&
+        state?.release.version == release.version) {
+      _lastReadyUpdatePath = state?.filePath;
+      _showReadyUpdateSnackBar(release);
+      return;
+    }
+    // Closing or ignoring this toast only dismisses the current reminder.
+    // The version stays recommended on later starts until the user explicitly
+    // chooses "不再提醒此版本" in Settings or finishes the update.
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('发现新版本 ${release.tagName}'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 8),
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: '下载',
+          onPressed: () => unawaited(_openUpdateFlow(release)),
         ),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 320),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '当前版本：v${UpdateService.currentVersion} → 最新版本：${release.tagName}',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: Theme.of(ctx).colorScheme.primary,
-                  ),
-                ),
-                if (release.body.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    release.body,
-                    style: const TextStyle(fontSize: 13, height: 1.45),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('稍后再说'),
-          ),
-          FilledButton.icon(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await UpdateService.openExternalUrl(release.htmlUrl);
-            },
-            icon: const Icon(Icons.open_in_new_rounded, size: 18),
-            label: const Text('前往 GitHub 下载'),
-          ),
-        ],
       ),
-      transitionBuilder: (ctx, anim, _, child) {
-        final curved = CurvedAnimation(
-          parent: anim,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-            child: child,
-          ),
-        );
-      },
+    );
+  }
+
+  Future<void> _openUpdateFlow(ReleaseInfo release) async {
+    _updateDialogVisible = true;
+    try {
+      await showUpdateDownloadDialog(
+        context,
+        appState: widget.appState,
+        release: release,
+      );
+    } finally {
+      _updateDialogVisible = false;
+    }
+  }
+
+  void _showReadyUpdateSnackBar(ReleaseInfo release) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('新版本 ${release.tagName} 已下载'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 8),
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: Platform.isAndroid ? '安装' : '打开文件夹',
+          onPressed: () => unawaited(widget.appState.openUpdatePackage()),
+        ),
+      ),
+    );
+  }
+
+  void _showFailedUpdateSnackBar(UpdateDownloadState state) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('更新下载失败：${state.errorMessage ?? '未知错误'}'),
+        behavior: SnackBarBehavior.floating,
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_openUpdateFlow(state.release)),
+        ),
+      ),
     );
   }
 

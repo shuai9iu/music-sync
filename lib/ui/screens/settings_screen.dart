@@ -10,8 +10,10 @@ import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/update_service.dart';
+import '../../core/utils/file_utils.dart';
 import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
+import '../widgets/update_download_dialog.dart';
 import 'accounts_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -61,6 +63,90 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? s.copyWith(repositoryDirectory: picked)
           : s.copyWith(downloadDirectory: picked),
     );
+  }
+
+  Future<void> _checkUpdates(BuildContext context) async {
+    final info = await widget.appState.checkForUpdates();
+    if (!context.mounted) return;
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂时无法检查更新，请稍后重试')),
+      );
+      return;
+    }
+    if (!info.hasUpdate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('当前已是最新版本（${info.tagName}）')),
+      );
+      return;
+    }
+    if (info.preferredAsset == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('发现新版本 ${info.tagName}'),
+          action: SnackBarAction(
+            label: '发布页',
+            onPressed: () => UpdateService.openExternalUrl(info.htmlUrl),
+          ),
+        ),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('发现新版本 ${info.tagName}'),
+        action: SnackBarAction(
+          label: '下载',
+          onPressed: () => showUpdateDownloadDialog(
+            context,
+            appState: widget.appState,
+            release: info,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openDownloadedUpdate(BuildContext context) async {
+    final ok = await widget.appState.openUpdatePackage();
+    if (!context.mounted || ok) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          Platform.isAndroid ? '无法启动系统安装器' : '无法打开更新包所在文件夹',
+        ),
+      ),
+    );
+  }
+
+  String _updateSubtitle(ReleaseInfo release, UpdateDownloadState? download) {
+    if (download == null) {
+      final size = release.preferredAsset?.size;
+      final sizeLabel = size != null && size > 0 ? '${formatBytes(size)} · ' : '';
+      return '当前 v${UpdateService.currentVersion} · $sizeLabel应用内下载，直连慢时自动切换 GitHub 镜像';
+    }
+    if (download.isActive) {
+      final received = formatBytes(download.receivedBytes);
+      final total = download.totalBytes > 0
+          ? formatBytes(download.totalBytes)
+          : '';
+      final source = download.usingMirror ? 'GitHub 镜像' : 'GitHub 直连';
+      final speed = download.speedBytesPerSecond > 0
+          ? ' · ${formatBytes(download.speedBytesPerSecond.round())}/s'
+          : '';
+      return '${download.stage} · ${total.isEmpty ? received : '$received / $total'}$speed · $source';
+    }
+    if (download.status == UpdateDownloadStatus.ready) {
+      final source = download.usingMirror ? 'GitHub 镜像' : 'GitHub 直连';
+      return '${release.tagName} 已下载并校验完成 · $source';
+    }
+    if (download.status == UpdateDownloadStatus.failed) {
+      return '${download.errorMessage ?? '下载失败'} · 已保留断点，可重试';
+    }
+    if (download.status == UpdateDownloadStatus.cancelled) {
+      return '已取消，已下载部分会保留，可继续下载';
+    }
+    return '发现新版本 ${release.tagName}';
   }
 
   @override
@@ -159,11 +245,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             SwitchListTile(
               secondary: const Icon(Icons.sd_storage_rounded),
-              title: const Text('随身听同步时在电脑保留歌曲缓存'),
+              title: const Text('同步后保留本地歌曲缓存'),
               subtitle: Text(
                 s.keepSyncLocalCache
-                    ? '已开启（本地缓存模式）：原曲会保留在电脑缓存目录，多设备同步免重复下载'
-                    : '已关闭（省空间模式 · 推荐）：写入随身听后立即清理临时文件，不占电脑空间',
+                    ? '已开启：同步成功的原曲保留在本地缓存目录，后续换设备同步可直接复用'
+                    : '已关闭（省空间）：整次同步成功后清理本次缓存，失败或取消会保留已下载部分供重试',
               ),
               value: s.keepSyncLocalCache,
               onChanged: (v) => widget.appState.updateSettings(
@@ -508,75 +594,203 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               onTap: () => UpdateService.openExternalUrl(UpdateService.repoUrl),
             ),
-            Builder(
-              builder: (context) {
+            ListenableBuilder(
+              listenable: widget.appState,
+              builder: (context, _) {
                 final release = widget.appState.latestRelease;
                 final checking = widget.appState.checkingUpdate;
                 final hasUpdate = release != null && release.hasUpdate;
-                final subtitleText = checking
-                    ? '正在检查 GitHub Releases…'
-                    : hasUpdate
-                    ? '发现新版本 ${release.tagName}（当前 v${UpdateService.currentVersion}）'
+                final downloadRaw = widget.appState.updateDownload;
+                final download = release != null &&
+                        downloadRaw?.release.version == release.version
+                    ? downloadRaw
+                    : null;
+                final status = download?.status;
+                final active =
+                    status == UpdateDownloadStatus.downloading ||
+                    status == UpdateDownloadStatus.verifying;
+                final ready = status == UpdateDownloadStatus.ready;
+                final retryable =
+                    status == UpdateDownloadStatus.failed ||
+                    status == UpdateDownloadStatus.cancelled;
+                final reminderDismissed = release != null &&
+                    widget.appState.settings.dismissedUpdateVersion ==
+                        release.version;
+
+                String title;
+                if (checking) {
+                  title = '检查更新';
+                } else if (active) {
+                  title = '正在下载更新';
+                } else if (ready) {
+                  title = '更新包已就绪';
+                } else if (retryable) {
+                  title = status == UpdateDownloadStatus.failed
+                      ? '更新下载失败'
+                      : '更新下载已取消';
+                } else if (hasUpdate) {
+                  title = '发现新版本可更新';
+                } else {
+                  title = '检查更新';
+                }
+
+                final subtitle = checking
+                    ? '正在检查 GitHub Releases，直连慢时自动切换镜像…'
+                    : release != null && release.hasUpdate
+                    ? _updateSubtitle(release, download)
                     : release != null
                     ? '当前已是最新版本（${release.tagName}）'
-                    : '当前版本 v${UpdateService.currentVersion}，点击检查 GitHub Releases';
+                    : '当前版本 v${UpdateService.currentVersion}，点击检查更新';
+
+                IconData leadingIcon;
+                if (active) {
+                  leadingIcon = Icons.downloading_rounded;
+                } else if (ready) {
+                  leadingIcon = Icons.verified_rounded;
+                } else if (retryable) {
+                  leadingIcon = status == UpdateDownloadStatus.failed
+                      ? Icons.error_outline_rounded
+                      : Icons.pause_circle_outline_rounded;
+                } else if (hasUpdate) {
+                  leadingIcon = Icons.system_update_rounded;
+                } else {
+                  leadingIcon = Icons.update_rounded;
+                }
+
+                Widget? trailing;
+                if (checking) {
+                  trailing = LoadingIndicatorM3E(
+                    constraints: BoxConstraints.tight(const Size(24, 24)),
+                  );
+                } else if (active && download != null) {
+                  trailing = OutlinedButton.icon(
+                    onPressed: widget.appState.cancelUpdateDownload,
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('取消'),
+                  );
+                } else if (ready) {
+                  trailing = FilledButton.tonalIcon(
+                    onPressed: () => _openDownloadedUpdate(context),
+                    icon: Icon(
+                      Platform.isAndroid
+                          ? Icons.install_mobile_rounded
+                          : Icons.folder_open_rounded,
+                      size: 16,
+                    ),
+                    label: Text(Platform.isAndroid ? '安装更新' : '打开文件夹'),
+                  );
+                } else if (retryable && release != null) {
+                  trailing = FilledButton.tonalIcon(
+                    onPressed: () => showUpdateDownloadDialog(
+                      context,
+                      appState: widget.appState,
+                      release: release,
+                    ),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('重试'),
+                  );
+                } else if (release != null && release.hasUpdate) {
+                  trailing = FilledButton.tonalIcon(
+                    onPressed: release.preferredAsset == null
+                        ? () => UpdateService.openExternalUrl(release.htmlUrl)
+                        : () => showUpdateDownloadDialog(
+                            context,
+                            appState: widget.appState,
+                            release: release,
+                          ),
+                    icon: Icon(
+                      release.preferredAsset == null
+                          ? Icons.open_in_new_rounded
+                          : Icons.download_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      release.preferredAsset == null ? '发布页' : '下载更新',
+                    ),
+                  );
+                } else {
+                  trailing = OutlinedButton(
+                    onPressed: () => _checkUpdates(context),
+                    child: const Text('检查更新'),
+                  );
+                }
 
                 return ListTile(
                   leading: Icon(
-                    hasUpdate
-                        ? Icons.system_update_rounded
-                        : Icons.update_rounded,
-                    color: hasUpdate
+                    leadingIcon,
+                    color: hasUpdate || active || ready
                         ? Theme.of(context).colorScheme.primary
                         : null,
                   ),
-                  title: Text(hasUpdate ? '发现新版本可更新' : '检查更新'),
-                  subtitle: Text(subtitleText),
-                  trailing: checking
-                      ? LoadingIndicatorM3E(
-                          constraints: BoxConstraints.tight(const Size(24, 24)),
-                        )
-                      : hasUpdate
-                      ? FilledButton.tonalIcon(
-                          onPressed: () =>
-                              UpdateService.openExternalUrl(release.htmlUrl),
-                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                          label: const Text('前往更新'),
-                        )
-                      : OutlinedButton(
-                          onPressed: () async {
-                            final info = await widget.appState
-                                .checkForUpdates();
-                            if (!context.mounted) return;
-                            if (info == null) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('暂无已发布的 GitHub Release'),
-                                ),
-                              );
-                            } else if (info.hasUpdate) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('发现新版本 ${info.tagName}'),
-                                  action: SnackBarAction(
-                                    label: '去下载',
-                                    onPressed: () =>
-                                        UpdateService.openExternalUrl(
-                                          info.htmlUrl,
-                                        ),
-                                  ),
-                                ),
-                              );
-                            } else {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('当前已是最新版本（${info.tagName}）'),
-                                ),
-                              );
-                            }
-                          },
-                          child: const Text('检查更新'),
+                  title: Text(title),
+                  subtitle: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(subtitle),
+                      if (active) ...[
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: download?.progress,
+                          ),
                         ),
+                      ],
+                      if (release != null &&
+                          release.hasUpdate &&
+                          !active &&
+                          !ready) ...[
+                        const SizedBox(height: 4),
+                        if (reminderDismissed)
+                          Text(
+                            '已停止自动提醒，仍可手动更新',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
+                          )
+                        else
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 0,
+                                  vertical: 4,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () => widget.appState.dismissUpdate(
+                                release,
+                              ),
+                              child: const Text(
+                                '此版本不再提醒',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                  trailing: trailing,
+                  onTap: active || ready
+                      ? () async {
+                          if (ready) {
+                            await _openDownloadedUpdate(context);
+                          } else if (release != null) {
+                            await showUpdateDownloadDialog(
+                              context,
+                              appState: widget.appState,
+                              release: release,
+                            );
+                          }
+                        }
+                      : null,
                 );
               },
             ),

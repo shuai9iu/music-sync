@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_collection/m3e_collection.dart';
 import 'package:music_sync/app/app_state.dart';
+import 'package:music_sync/app/theme.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
@@ -14,6 +17,7 @@ import 'package:music_sync/main.dart';
 import 'package:music_sync/platforms/kugou/kugou_platform.dart';
 import 'package:music_sync/platforms/netease/netease_crypto.dart';
 import 'package:music_sync/platforms/soda/soda_decryptor.dart';
+import 'package:music_sync/ui/widgets/expressive_shapes.dart';
 
 void main() {
   test('NeteaseCrypto eapiParams roundtrip', () {
@@ -184,6 +188,111 @@ void main() {
   test('UpdateService ignores malformed release responses', () {
     expect(UpdateService.latestReleaseFromPayload('not-json'), isNull);
     expect(UpdateService.latestReleaseFromPayload({'tag_name': 'v1.0.0'}), isNull);
+  });
+
+  test('UpdateService parses GitHub Releases Atom fallback', () {
+    const atom = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from music-sync</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1494980441/v0.0.6-beta.10</id>
+    <link rel="alternate" type="text/html" href="https://github.com/shuai9iu/music-sync/releases/tag/v0.0.6-beta.10"/>
+    <title>v0.0.6-beta.10</title>
+    <content type="html">&lt;p&gt;Older beta&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1494980441/v0.0.6-beta.11</id>
+    <link rel="alternate" type="text/html" href="https://github.com/shuai9iu/music-sync/releases/tag/v0.0.6-beta.11"/>
+    <title>v0.0.6-beta.11</title>
+    <content type="html">&lt;p&gt;Full Changelog&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1494980441/v0.0.4</id>
+    <link rel="alternate" type="text/html" href="https://github.com/shuai9iu/music-sync/releases/tag/v0.0.4"/>
+    <title>v0.0.4</title>
+    <content type="html">&lt;p&gt;Stable&lt;/p&gt;</content>
+  </entry>
+</feed>
+''';
+
+    final release = UpdateService.latestReleaseFromAtomPayload(atom);
+    expect(release?.tagName, 'v0.0.6-beta.11');
+    expect(
+      release?.htmlUrl,
+      'https://github.com/shuai9iu/music-sync/releases/tag/v0.0.6-beta.11',
+    );
+    expect(release?.body, 'Full Changelog');
+  });
+
+  test('ConfigStore recognizes legacy Android default paths', () {
+    const oldDownload =
+        '/storage/emulated/0/Android/data/dev.musicsync.music_sync/'
+        'files/Download/MusicSync';
+    const oldRepository = '$oldDownload/Repository';
+    expect(ConfigStore.isLegacyAndroidDownloadDirectory(oldDownload), isTrue);
+    expect(
+      ConfigStore.isLegacyAndroidDownloadDirectory(
+        '/storage/emulated/0/Download/MyMusic',
+      ),
+      isFalse,
+    );
+    expect(ConfigStore.isLegacyAndroidRepositoryDirectory(oldRepository), isTrue);
+    expect(
+      ConfigStore.isLegacyAndroidRepositoryDirectory(
+        '/storage/emulated/0/Download/MyMusic/Repository',
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets('play button keeps polygon morph instead of falling back to circle', (
+    tester,
+  ) async {
+    Widget buildButton(bool isPlaying) => MaterialApp(
+      theme: AppTheme.build(Brightness.light),
+      home: Scaffold(
+        body: ExpressivePolygonPlayButton(
+          size: 70,
+          isPlaying: isPlaying,
+          onPressed: () {},
+        ),
+      ),
+    );
+
+    ExpressivePolygonShapeBorder currentShape() {
+      final material = tester.widget<Material>(
+        find.descendant(
+          of: find.byType(ExpressivePolygonPlayButton),
+          matching: find.byType(Material),
+        ),
+      );
+      return material.shape! as ExpressivePolygonShapeBorder;
+    }
+
+    await tester.pumpWidget(buildButton(false));
+    final paused = currentShape();
+    expect(paused.progress, closeTo(0, 0.001));
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+
+    final pausedPath = paused.morph.toPath(progress: 0);
+    final circlePath = MaterialShapes.circle.toPath();
+    final pausedMetric = pausedPath.computeMetrics().first;
+    final circleMetric = circlePath.computeMetrics().first;
+    var maxDelta = 0.0;
+    for (var index = 0; index < 24; index++) {
+      final t = index / 24;
+      final p1 = pausedMetric.getTangentForOffset(pausedMetric.length * t)!.position;
+      final p2 = circleMetric.getTangentForOffset(circleMetric.length * t)!.position;
+      final delta = (p1 - p2).distance;
+      if (delta > maxDelta) maxDelta = delta;
+    }
+    expect(maxDelta, greaterThan(0.02));
+
+    await tester.pumpWidget(buildButton(true));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(currentShape().progress, closeTo(1, 0.001));
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
   });
 
   test('DeviceSyncService.salvageCorruptedManifest recovers intact entries', () {

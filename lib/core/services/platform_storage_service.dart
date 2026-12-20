@@ -98,6 +98,18 @@ class PlatformStorageService {
   static bool isUsbUri(String path) =>
       path.trim().startsWith('usb://');
 
+  static Future<String?> getDefaultDownloadDirectory() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final path = await _channel.invokeMethod<String>(
+        'getDefaultDownloadDirectory',
+      );
+      return path?.trim().isEmpty == true ? null : path;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> hasStoragePermission() async {
     if (kIsWeb || !Platform.isAndroid) return true;
     try {
@@ -244,6 +256,26 @@ class PlatformStorageService {
     }
   }
 
+  static Future<String?> getDeviceAbi() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final abi = await _channel.invokeMethod<String>('getDeviceAbi');
+      return abi == null || abi.trim().isEmpty ? null : abi.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> installApk(String path) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('installApk', {'path': path}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> openUrl(String url) async {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
@@ -303,7 +335,7 @@ class PlatformStorageService {
         return true;
       }
       if (Platform.isAndroid) {
-        return openLocalFile(dirPath);
+        return await openLocalFile(dirPath);
       }
     } catch (_) {}
     return false;

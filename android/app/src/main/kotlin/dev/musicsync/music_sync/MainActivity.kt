@@ -74,6 +74,20 @@ class MainActivity : FlutterActivity() {
                     "hasStoragePermission" -> {
                         result.success(hasStoragePermission())
                     }
+                    "getDefaultDownloadDirectory" -> {
+                        @Suppress("DEPRECATION")
+                        val downloads = Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS
+                        )
+                        val target = File(downloads, "music-sync")
+                        try {
+                            target.mkdirs()
+                        } catch (_: Exception) {
+                            // Returning the canonical path still lets the user grant
+                            // storage permission and create it on the next download.
+                        }
+                        result.success(target.absolutePath)
+                    }
                     "listUsbOtgDevices" -> {
                         try {
                             result.success(usbOtgHelper.listDevices())
@@ -323,6 +337,36 @@ class MainActivity : FlutterActivity() {
                         val url = call.argument<String>("url") ?: ""
                         try {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "getDeviceAbi" -> {
+                        result.success(currentAbi())
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        try {
+                            val file = File(path).canonicalFile
+                            val allowedRoots = listOf(filesDir.canonicalFile, cacheDir.canonicalFile)
+                            if (!file.exists() ||
+                                !file.name.lowercase().endsWith(".apk") ||
+                                !allowedRoots.any { file.startsWith(it) }) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(intent)
@@ -652,6 +696,17 @@ class MainActivity : FlutterActivity() {
             if (resolved.contains(c)) return c
         }
         return null
+    }
+
+    private fun currentAbi(): String {
+        val nativeDir = applicationInfo.nativeLibraryDir?.lowercase().orEmpty()
+        return when {
+            nativeDir.contains("arm64") -> "arm64-v8a"
+            nativeDir.contains("x86_64") -> "x86_64"
+            nativeDir.contains("/arm") -> "armeabi-v7a"
+            nativeDir.contains("/x86") -> "x86"
+            else -> Build.SUPPORTED_ABIS?.firstOrNull() ?: ""
+        }
     }
 
     private fun validFileName(name: String): Boolean =

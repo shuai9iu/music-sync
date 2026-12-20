@@ -25,6 +25,8 @@ class Md3PillSwitcher<T> extends StatelessWidget {
     required this.onChanged,
     this.expanded = false,
     this.compact = false,
+    this.duration = const Duration(milliseconds: 220),
+    this.curve = Curves.easeOutCubic,
   });
 
   final List<Md3PillSegment<T>> segments;
@@ -32,6 +34,8 @@ class Md3PillSwitcher<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   final bool expanded;
   final bool compact;
+  final Duration duration;
+  final Curve curve;
 
   @override
   Widget build(BuildContext context) {
@@ -73,8 +77,8 @@ class Md3PillSwitcher<T> extends StatelessWidget {
         onTap: seg.enabled ? () => onChanged(seg.value) : null,
         borderRadius: BorderRadius.circular(999),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+          duration: duration,
+          curve: curve,
           padding: EdgeInsets.symmetric(
             horizontal: seg.label.isEmpty ? 16 : (compact ? 14 : 16),
             vertical: compact ? 6 : 9,

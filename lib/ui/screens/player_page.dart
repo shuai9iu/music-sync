@@ -21,9 +21,16 @@ class PlayerPage extends StatefulWidget {
 }
 
 class _PlayerPageState extends State<PlayerPage> {
+  static const Duration _compactTransitionDuration = Duration(
+    milliseconds: 300,
+  );
+  static const Curve _compactTransitionCurve = Curves.easeOutCubic;
+
   late final PageController _compactPager;
   int _compactTab = 1; // 0: 播放列表, 1: 封面, 2: 歌词
   int _wideRightTab = 0; // 0: 歌词, 1: 播放列表
+  int _compactPageGeneration = 0;
+  bool _compactProgrammaticAnimation = false;
 
   @override
   void initState() {
@@ -95,14 +102,62 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _goCompactTab(int index) {
-    setState(() => _compactTab = index);
-    if (_compactPager.hasClients) {
-      _compactPager.animateToPage(
-        index,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
+    final target = index.clamp(0, 2);
+    final currentPage = _compactPager.hasClients ? _compactPager.page : null;
+    if (target == _compactTab &&
+        (currentPage == null || (currentPage - target).abs() < 0.01)) {
+      return;
     }
+
+    final generation = ++_compactPageGeneration;
+    setState(() => _compactTab = target);
+
+    if (!_compactPager.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || generation != _compactPageGeneration) return;
+        _animateCompactPager(target, generation);
+      });
+      return;
+    }
+    _animateCompactPager(target, generation);
+  }
+
+  void _animateCompactPager(int target, int generation) {
+    _compactProgrammaticAnimation = true;
+    _compactPager
+        .animateToPage(
+          target,
+          duration: _compactTransitionDuration,
+          curve: _compactTransitionCurve,
+        )
+        .whenComplete(() {
+          if (!mounted || generation != _compactPageGeneration) return;
+          _compactProgrammaticAnimation = false;
+          if (_compactTab != target) {
+            setState(() => _compactTab = target);
+          }
+        });
+  }
+
+  void _onCompactPageChanged(int index) {
+    // Programmatic jumps between non-adjacent pages cross the middle page.
+    // Ignore those intermediate callbacks so the selected state stays on the
+    // destination instead of bouncing back and forth.
+    if (_compactProgrammaticAnimation) return;
+    if (_compactTab != index) {
+      setState(() => _compactTab = index);
+    }
+  }
+
+  bool _handleCompactScroll(ScrollNotification notification) {
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      // A user drag interrupts a programmatic page animation. Resume live
+      // selection updates from onPageChanged.
+      _compactPageGeneration++;
+      _compactProgrammaticAnimation = false;
+    }
+    return false;
   }
 
   @override
@@ -212,7 +267,31 @@ class _PlayerPageState extends State<PlayerPage> {
                       const SizedBox(height: 14),
                       Expanded(
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 240),
+                          duration: const Duration(milliseconds: 260),
+                          reverseDuration: const Duration(milliseconds: 180),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (currentChild, previousChildren) {
+                            return Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ...previousChildren,
+                                if (currentChild != null) currentChild,
+                              ],
+                            );
+                          },
+                          transitionBuilder: (child, animation) {
+                            return FadeTransition(
+                              opacity: animation,
+                              child: ScaleTransition(
+                                scale: Tween<double>(
+                                  begin: 0.985,
+                                  end: 1,
+                                ).animate(animation),
+                                child: child,
+                              ),
+                            );
+                          },
                           child: _wideRightTab == 0
                               ? _buildLyricsView(player, scheme)
                               : _buildPlaylistView(player, scheme),
@@ -239,45 +318,49 @@ class _PlayerPageState extends State<PlayerPage> {
       children: [
         _buildTopBar(player, track, scheme, wide: false),
         Expanded(
-          child: PageView(
-            controller: _compactPager,
-            onPageChanged: (i) => setState(() => _compactTab = i),
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: _buildPlaylistView(player, scheme),
-              ),
-              GestureDetector(
-                onTap: () => _goCompactTab(2),
-                behavior: HitTestBehavior.opaque,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 28,
-                    vertical: 16,
-                  ),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        maxWidth: 300,
-                        maxHeight: 300,
-                      ),
-                      child: AspectRatio(
-                        aspectRatio: 1,
-                        child: _buildCoverArtwork(player, track, scheme),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _handleCompactScroll,
+            child: PageView(
+              controller: _compactPager,
+              physics: const PageScrollPhysics(),
+              onPageChanged: _onCompactPageChanged,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: _buildPlaylistView(player, scheme),
+                ),
+                GestureDetector(
+                  onTap: () => _goCompactTab(2),
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 28,
+                      vertical: 16,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: 300,
+                          maxHeight: 300,
+                        ),
+                        child: AspectRatio(
+                          aspectRatio: 1,
+                          child: _buildCoverArtwork(player, track, scheme),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              GestureDetector(
-                onTap: () => _goCompactTab(1),
-                behavior: HitTestBehavior.translucent,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: _buildLyricsView(player, scheme),
+                GestureDetector(
+                  onTap: () => _goCompactTab(1),
+                  behavior: HitTestBehavior.translucent,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: _buildLyricsView(player, scheme),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         Padding(
@@ -327,7 +410,8 @@ class _PlayerPageState extends State<PlayerPage> {
               children: List.generate(3, (i) {
                 final active = _compactTab == i;
                 return AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
+                  duration: _compactTransitionDuration,
+                  curve: _compactTransitionCurve,
                   margin: const EdgeInsets.symmetric(horizontal: 3),
                   width: active ? 18 : 6,
                   height: 6,
@@ -369,6 +453,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _buildWideRightTabBar(PlayerService player) {
     return Md3PillSwitcher<int>(
       selected: _wideRightTab,
+      duration: const Duration(milliseconds: 240),
       onChanged: (v) => setState(() => _wideRightTab = v),
       segments: [
         const Md3PillSegment<int>(
@@ -389,6 +474,8 @@ class _PlayerPageState extends State<PlayerPage> {
     return Md3PillSwitcher<int>(
       compact: true,
       selected: _compactTab,
+      duration: _compactTransitionDuration,
+      curve: _compactTransitionCurve,
       onChanged: _goCompactTab,
       segments: const [
         Md3PillSegment<int>(

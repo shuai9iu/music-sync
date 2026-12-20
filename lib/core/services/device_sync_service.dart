@@ -211,7 +211,7 @@ class DeviceSyncService {
     DeviceManifest document, {
     DeviceFolder? storage,
   }) async {
-    if (document.readOnly) throw StateError('清单当前无法安全写入');
+    if (document.readOnly) throw StateError(document.readOnlyMessage);
     final folder = storage ?? DeviceFolder(target.targetPath);
     if (folder.location != target.targetPath) throw ArgumentError('同步目录不一致');
     await folder.beginWrites();
@@ -237,7 +237,7 @@ class DeviceSyncService {
     DeviceManifest confirmed, {
     required bool deleteAudio,
   }) async {
-    if (confirmed.readOnly) throw StateError('清单当前无法安全删除');
+    if (confirmed.readOnly) throw StateError(confirmed.readOnlyMessage);
     if (!await folder.connected()) throw StateError('随身听已经断开，请重新打开');
     final current = await DeviceManifest.load(folder);
     if (current.revision != confirmed.revision) {
@@ -289,7 +289,7 @@ class DeviceSyncService {
     String playlistKey, {
     required bool deleteUnreferencedAudio,
   }) async {
-    if (confirmed.readOnly) throw StateError('清单当前无法安全编辑');
+    if (confirmed.readOnly) throw StateError(confirmed.readOnlyMessage);
     if (!await folder.connected()) throw StateError('随身听已经断开，请重新打开');
     final current = await DeviceManifest.load(folder);
     if (current.revision != confirmed.revision) {
@@ -448,7 +448,7 @@ class DeviceSyncService {
     final folder = DeviceFolder(target.targetPath);
     final document = await readManifest(target.targetPath);
     checkCancelled();
-    if (document.readOnly) throw StateError('清单当前无法安全写入');
+    if (document.readOnly) throw StateError(document.readOnlyMessage);
     if (expectedManifest != null &&
         document.revision != expectedManifest.revision) {
       throw StateError('随身听配置已变化，请刷新后重试');
@@ -1161,6 +1161,8 @@ class DeviceSyncService {
     required SyncPlan plan,
     required AudioQuality masterQuality,
     bool keepLocalCache = false,
+    String? localDownloadDirectory,
+    String localFilenameTemplate = '{artist} - {title}',
     SyncCancelToken? cancelToken,
     bool approveLargeDeletion = false,
     DeviceFolder? storage,
@@ -1190,7 +1192,8 @@ class DeviceSyncService {
     final folder = storage ?? DeviceFolder(target.targetPath);
     if (folder.location != target.targetPath) throw ArgumentError('同步目录不一致');
     final document = await readManifest(target.targetPath);
-    if (document.readOnly || document.revision != plan.revision) {
+    if (document.readOnly) throw StateError(document.readOnlyMessage);
+    if (document.revision != plan.revision) {
       throw StateError('随身听配置已变化，请刷新后重试');
     }
     if (cancelToken?.isCancelled == true) {
@@ -1385,18 +1388,17 @@ class DeviceSyncService {
       final maxInFlight = (_downloadManager.maxConcurrent + 2).clamp(4, 10);
       const maxBufferedWrites = 12;
 
-      Directory? tempStageDir;
       try {
-        final String downloadDir;
-        if (keepLocalCache) {
-          await mastersDir(repoRoot).create(recursive: true);
-          downloadDir = mastersDir(repoRoot).path;
-        } else {
-          tempStageDir = await Directory.systemTemp.createTemp(
-            'music_sync_stage_',
-          );
-          downloadDir = tempStageDir.path;
-        }
+        final cacheRoot = mastersDir(repoRoot);
+        await cacheRoot.create(recursive: true);
+        final downloadDir = cacheRoot.path;
+        final localIndex = await _LocalAudioIndex.scan(
+          localDownloadDirectory,
+          excludedRoots: [
+            mastersDir(repoRoot).path,
+            convertedDir(repoRoot).path,
+          ],
+        );
 
         final transcodeQueue =
             <
@@ -1436,25 +1438,28 @@ class DeviceSyncService {
                   (transcodeQueue.length + copyQueue.length) <
                       maxBufferedWrites) {
                 final track = plan.needTransferTracks[nextIdx++];
-                if (keepLocalCache) {
-                  final m = await findMasterFile(repoRoot, track);
-                  if (m != null) {
-                    transcodeQueue.add((
-                      track: track,
-                      sourceFile: m,
-                      quality: null,
-                      error: null,
-                    ));
-                    continue;
-                  }
+                final reusable = await _findReusableSource(
+                  repoRoot: repoRoot,
+                  track: track,
+                  targetFormat: target.format,
+                  ffmpegReady: ffmpegReady,
+                  localIndex: localIndex,
+                  filenameTemplate: localFilenameTemplate,
+                );
+                if (reusable != null) {
+                  transcodeQueue.add((
+                    track: track,
+                    sourceFile: reusable,
+                    quality: null,
+                    error: null,
+                  ));
+                  continue;
                 }
                 final task = _downloadManager.enqueue(
                   track: track,
                   targetDirectory: downloadDir,
                   quality: downloadQuality,
-                  filenameTemplate: keepLocalCache
-                      ? '{artist} - {title} [{platform}_{id}]'
-                      : '{platform}_{id}',
+                  filenameTemplate: '{artist} - {title} [{platform}_{id}]',
                 );
                 pending.add(task);
               }
@@ -1537,11 +1542,9 @@ class DeviceSyncService {
                 continue;
               }
               try {
-                final transcodeOutDir = keepLocalCache
-                    ? Directory(
-                        p.join(convertedDir(repoRoot).path, target.format.id),
-                      )
-                    : Directory(p.join(tempStageDir!.path, 'out'));
+                final transcodeOutDir = Directory(
+                  p.join(convertedDir(repoRoot).path, target.format.id),
+                );
                 final artifact = await _transcodeIfNeeded(
                   sourceFile: item.sourceFile!,
                   track: item.track,
@@ -1778,19 +1781,6 @@ class DeviceSyncService {
             } finally {
               deviceItem = null;
               deviceStage = null;
-              if (!keepLocalCache) {
-                try {
-                  if (artifact.path != sourceFile.path &&
-                      await artifact.exists()) {
-                    await artifact.delete();
-                  }
-                } catch (_) {}
-                try {
-                  if (await sourceFile.exists()) {
-                    await sourceFile.delete();
-                  }
-                } catch (_) {}
-              }
             }
           }
         }
@@ -1798,11 +1788,8 @@ class DeviceSyncService {
         await Future.wait([producerLoop(), transcodePool(), copyWorker()]);
         if (checkpointFailure != null) throw checkpointFailure!;
       } finally {
-        if (tempStageDir != null && await tempStageDir.exists()) {
-          try {
-            await tempStageDir.delete(recursive: true);
-          } catch (_) {}
-        }
+        // Failed, paused and cancelled runs intentionally retain the reusable
+        // cache. Cleanup happens only after a complete, committed sync below.
       }
     }
 
@@ -1840,6 +1827,15 @@ class DeviceSyncService {
       }
     }
     wasCancelled = wasCancelled || cancelToken?.isCancelled == true;
+    final completedSuccessfully =
+        !wasCancelled && failed == 0 && plan.failedPlaylists.isEmpty;
+    if (!keepLocalCache && completedSuccessfully) {
+      await _cleanupSuccessfulSyncCache(
+        repoRoot: repoRoot,
+        plan: plan,
+        format: target.format,
+      );
+    }
 
     final finalProgress = SyncProgress(
       stage: wasCancelled ? '已取消同步' : '同步完成',
@@ -1854,6 +1850,117 @@ class DeviceSyncService {
     );
     onProgress?.call(finalProgress);
     return finalProgress;
+  }
+
+  Future<File?> _findReusableSource({
+    required String repoRoot,
+    required Track track,
+    required DeviceTranscodeFormat targetFormat,
+    required bool ffmpegReady,
+    required _LocalAudioIndex? localIndex,
+    required String filenameTemplate,
+  }) async {
+    bool compatible(File file) =>
+        _isCompatibleLocalSource(file, targetFormat, ffmpegReady);
+
+    final convertedExt = _convertedExtension(targetFormat);
+    if (convertedExt != null) {
+      final converted = File(
+        p.join(
+          convertedDir(repoRoot).path,
+          targetFormat.id,
+          track.formatFilename('{artist} - {title}', convertedExt),
+        ),
+      );
+      if (await converted.exists() &&
+          await AudioIntegrity.isValidAudioFile(converted)) {
+        return converted;
+      }
+    }
+
+    final cachedMaster = await findMasterFile(repoRoot, track);
+    if (cachedMaster != null &&
+        compatible(cachedMaster) &&
+        await AudioIntegrity.isValidAudioFile(cachedMaster)) {
+      return cachedMaster;
+    }
+
+    return localIndex?.find(track, filenameTemplate, compatible);
+  }
+
+  static bool _isCompatibleLocalSource(
+    File file,
+    DeviceTranscodeFormat targetFormat,
+    bool ffmpegReady,
+  ) {
+    final ext = p.extension(file.path).toLowerCase();
+    if (!AudioIntegrity.audioExtensions.contains(ext)) return false;
+    if (targetFormat == DeviceTranscodeFormat.original || ffmpegReady) {
+      return true;
+    }
+    if (targetFormat == DeviceTranscodeFormat.flac) return ext == '.flac';
+    return ext == '.mp3';
+  }
+
+  static String? _convertedExtension(DeviceTranscodeFormat format) {
+    if (format == DeviceTranscodeFormat.flac) return '.flac';
+    return format.bitrate == null ? null : '.mp3';
+  }
+
+  Future<void> _cleanupSuccessfulSyncCache({
+    required String repoRoot,
+    required SyncPlan plan,
+    required DeviceTranscodeFormat format,
+  }) async {
+    try {
+      final masterDir = mastersDir(repoRoot);
+      if (await masterDir.exists()) {
+        final cachedFiles = (await masterDir.list(followLinks: false).toList())
+            .whereType<File>()
+            .toList();
+        for (final entity in cachedFiles) {
+          final name = p.basename(entity.path).toLowerCase();
+          if (plan.uniqueTracks.any(
+            (track) => _cacheNameMatches(name, track),
+          )) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+
+      final convertedExt = _convertedExtension(format);
+      if (convertedExt != null) {
+        final convertedRoot = Directory(
+          p.join(convertedDir(repoRoot).path, format.id),
+        );
+        if (await convertedRoot.exists()) {
+          for (final track in plan.uniqueTracks) {
+            final file = File(
+              p.join(
+                convertedRoot.path,
+                track.formatFilename('{artist} - {title}', convertedExt),
+              ),
+            );
+            if (await file.exists()) {
+              try {
+                await file.delete();
+              } catch (_) {}
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Cache cleanup is best-effort and must not turn a committed sync into a failure.
+    }
+  }
+
+  static bool _cacheNameMatches(String loweredName, Track track) {
+    final tag = '[${track.platformId}_${track.songId}]';
+    if (loweredName.contains(tag)) return true;
+    return track.platformId == 'netease' &&
+        loweredName.contains('[${track.songId}]');
   }
 
   Future<bool> _repairMetadata({
@@ -2029,4 +2136,98 @@ class DeviceSyncService {
     'playlists': playlistRecords,
     'tracks': tracksState,
   }, revision);
+}
+
+class _LocalAudioIndex {
+  _LocalAudioIndex(this._byName, this._byTag);
+
+  final Map<String, List<File>> _byName;
+  final Map<String, List<File>> _byTag;
+
+  static Future<_LocalAudioIndex?> scan(
+    String? rootPath, {
+    List<String> excludedRoots = const [],
+  }) async {
+    if (rootPath == null || rootPath.trim().isEmpty) return null;
+    final root = Directory(rootPath);
+    if (!await root.exists()) return _LocalAudioIndex({}, {});
+    final normalizedRoot = p.normalize(root.absolute.path);
+    final excluded = excludedRoots
+        .where((path) => path.trim().isNotEmpty)
+        .map((path) => p.normalize(p.absolute(path)))
+        .toList();
+    final byName = <String, List<File>>{};
+    final byTag = <String, List<File>>{};
+    try {
+      await for (final entity in root.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        final normalizedPath = p.normalize(entity.absolute.path);
+        if (!p.isWithin(normalizedRoot, normalizedPath) &&
+            !p.equals(normalizedRoot, normalizedPath)) {
+          continue;
+        }
+        if (excluded.any(
+          (path) =>
+              p.equals(path, normalizedPath) ||
+              p.isWithin(path, normalizedPath),
+        )) {
+          continue;
+        }
+        final name = p.basename(entity.path);
+        final lower = name.toLowerCase();
+        if (lower.endsWith('.part') || lower.endsWith('.tmp')) continue;
+        if (!AudioIntegrity.audioExtensions.contains(p.extension(lower))) {
+          continue;
+        }
+        byName.putIfAbsent(lower, () => []).add(entity);
+        for (final match in RegExp(r'\[([^\]]+)\]').allMatches(lower)) {
+          final tag = match.group(1);
+          if (tag != null && tag.isNotEmpty) {
+            byTag.putIfAbsent(tag, () => []).add(entity);
+          }
+        }
+      }
+    } catch (_) {
+      // Storage permission may not be granted yet. The sync can still fall
+      // back to its own cache or normal network download.
+    }
+    return _LocalAudioIndex(byName, byTag);
+  }
+
+  Future<File?> find(
+    Track track,
+    String filenameTemplate,
+    bool Function(File) compatible,
+  ) async {
+    final templates = <String>{
+      filenameTemplate,
+      '{artist} - {title}',
+      '{title} - {artist}',
+      '{platform} - {artist} - {title}',
+    };
+    final checked = <String>{};
+    for (final template in templates) {
+      for (final ext in AudioIntegrity.audioExtensions) {
+        final expected = track.formatFilename(template, ext).toLowerCase();
+        for (final file in _byName[expected] ?? const <File>[]) {
+          if (!checked.add(file.path) || !compatible(file)) continue;
+          if (await AudioIntegrity.isValidAudioFile(file)) return file;
+        }
+      }
+    }
+    final tagKeys = <String>[
+      '${track.platformId}_${track.songId}'.toLowerCase(),
+      if (track.platformId == 'netease') track.songId.toLowerCase(),
+    ];
+    for (final tag in tagKeys) {
+      for (final file in _byTag[tag] ?? const <File>[]) {
+        if (!checked.add(file.path) || !compatible(file)) continue;
+        if (await AudioIntegrity.isValidAudioFile(file)) return file;
+      }
+    }
+    return null;
+  }
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 import 'package:flutter/material.dart';
@@ -31,6 +32,8 @@ class _Adapter implements MusicPlatformAdapter {
   final playlists = <String, List<Track>>{};
   final incomplete = <String>{};
   Future<void>? playlistGate;
+  ResolvedMediaStream? mediaStream;
+  int resolveTrackStreamCalls = 0;
 
   @override
   Future<PlaylistDetail> getPlaylistDetail(String playlistId) async {
@@ -48,6 +51,28 @@ class _Adapter implements MusicPlatformAdapter {
   Future<String?> fetchLyrics(Track track) async => null;
 
   @override
+  Future<ResolvedMediaStream> resolveTrackStream(
+    Track track,
+    AudioQuality requestedQuality,
+  ) async {
+    resolveTrackStreamCalls++;
+    final stream = mediaStream;
+    if (stream == null) {
+      throw PlatformException('测试未配置音频流');
+    }
+    return stream;
+  }
+
+  @override
+  Future<String> postProcessDownloadedFile(
+    String rawFilePath,
+    Track track,
+    ResolvedMediaStream stream,
+  ) async {
+    return rawFilePath;
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -63,6 +88,41 @@ class _StagedScanFolder extends DeviceFolder {
     await allowFinish.future;
     yield DeviceEntry('最后一首.mp3', false, 8192, this);
   }
+}
+
+class _AudioResponseAdapter implements HttpClientAdapter {
+  _AudioResponseAdapter(this.bytes);
+
+  final Uint8List bytes;
+  int requestCount = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestCount++;
+    var start = 0;
+    final range = options.headers['Range']?.toString();
+    if (range != null && range.startsWith('bytes=')) {
+      final end = range.substring(6).split('-').first;
+      start = int.tryParse(end) ?? 0;
+    }
+    final chunk = start >= bytes.length
+        ? Uint8List(0)
+        : Uint8List.sublistView(bytes, start);
+    return ResponseBody.fromBytes(
+      chunk,
+      start > 0 ? 206 : 200,
+      headers: {
+        Headers.contentLengthHeader: [chunk.length.toString()],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _FullFolder extends DeviceFolder {
@@ -97,6 +157,13 @@ final _audio = Uint8List.fromList([
   0x44,
   0x33,
   ...List<int>.filled(8192, 7),
+]);
+final _streamAudio = Uint8List.fromList([
+  0xff,
+  0xfb,
+  0x90,
+  0x64,
+  ...List<int>.filled(8200, 7),
 ]);
 
 void main() {
@@ -827,7 +894,21 @@ void main() {
       sync.saveFolderConfig(target(['1']), absent),
       throwsStateError,
     );
-    expect((await sync.readManifest(folder.location)).readOnly, isTrue);
+    final future = await sync.readManifest(folder.location);
+    expect(future.readOnly, isTrue);
+    expect(
+      future.readOnlyReason,
+      DeviceManifestReadOnlyReason.newerVersion,
+    );
+    expect(future.readOnlyMessage, '配置来自更高版本，暂不能修改');
+  });
+
+  test('empty damaged manifest is read-only with a clear reason', () async {
+    await write(DeviceManifest.filename, utf8.encode('not a valid manifest'));
+    final damaged = await sync.readManifest(folder.location);
+    expect(damaged.readOnly, isTrue);
+    expect(damaged.readOnlyReason, DeviceManifestReadOnlyReason.damaged);
+    expect(damaged.readOnlyMessage, '配置损坏，暂不能修改');
   });
 
   test(
@@ -1004,6 +1085,100 @@ void main() {
       expect(await folder.readBytes('手动.mp3'), _audio);
     },
   );
+
+  test(
+    'space-saving sync reuses completed music from the download directory',
+    () async {
+      final repoRoot = '${temporary.path}/repo';
+      final localDir = await Directory('${temporary.path}/downloads/playlist')
+          .create(recursive: true);
+      final filename = _track.formatFilename('{artist} - {title}', '.mp3');
+      final existing = File('${localDir.path}/$filename');
+      await existing.writeAsBytes(_streamAudio);
+      adapter.playlists['1'] = [_track];
+
+      final plan = await sync.buildPlan(
+        repoRoot: repoRoot,
+        target: target(['1']),
+      );
+      final result = await sync.executeSync(
+        repoRoot: repoRoot,
+        plan: plan,
+        masterQuality: AudioQuality.high,
+        keepLocalCache: false,
+        localDownloadDirectory: '${temporary.path}/downloads',
+        localFilenameTemplate: '{artist} - {title}',
+      );
+
+      expect(result.copiedCount, 1, reason: result.failedTracks.toString());
+      expect(adapter.resolveTrackStreamCalls, 0);
+      expect(await existing.exists(), isTrue);
+      expect(await folder.size(filename), isNotNull);
+    },
+  );
+
+  test('failed space-saving sync retains downloaded music for retry', () async {
+    final network = _AudioResponseAdapter(_streamAudio);
+    final networkDio = Dio()..httpClientAdapter = network;
+    final countedDownloads = DownloadManager(
+      registry: PlatformRegistry([adapter]),
+      dio: networkDio,
+    );
+    final countedSync = DeviceSyncService(
+      registry: PlatformRegistry([adapter]),
+      downloadManager: countedDownloads,
+    );
+    try {
+      final repoRoot = '${temporary.path}/repo';
+      adapter.mediaStream = ResolvedMediaStream(
+        url: 'https://test.invalid/track.mp3',
+        extension: 'mp3',
+        actualQuality: AudioQuality.standard,
+        expectedSize: _streamAudio.length,
+      );
+      adapter.playlists['1'] = [_track];
+      final config = target(['1']);
+
+      final firstPlan = await countedSync.buildPlan(
+        repoRoot: repoRoot,
+        target: config,
+      );
+      final first = await countedSync.executeSync(
+        repoRoot: repoRoot,
+        plan: firstPlan,
+        masterQuality: AudioQuality.high,
+        keepLocalCache: false,
+        storage: _FullFolder(folder.location),
+      );
+      expect(first.failedCount, 1);
+      expect(first.failedTracks.single.reason, contains('设备空间不足'));
+      final retained = (await countedSync.mastersDir(repoRoot).list().toList())
+          .whereType<File>()
+          .toList();
+      expect(retained, isNotEmpty);
+
+      final secondPlan = await countedSync.buildPlan(
+        repoRoot: repoRoot,
+        target: config,
+      );
+      final second = await countedSync.executeSync(
+        repoRoot: repoRoot,
+        plan: secondPlan,
+        masterQuality: AudioQuality.high,
+        keepLocalCache: false,
+      );
+      expect(second.copiedCount, 1, reason: second.failedTracks.toString());
+      expect(adapter.resolveTrackStreamCalls, 1);
+      expect(network.requestCount, 1);
+      expect(
+        (await countedSync.mastersDir(repoRoot).list().toList())
+            .whereType<File>(),
+        isEmpty,
+      );
+    } finally {
+      countedDownloads.dispose();
+    }
+  });
 
   for (final failPublish in [false, true]) {
     test(

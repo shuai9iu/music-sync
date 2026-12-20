@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
-import 'package:material_new_shapes/material_new_shapes.dart';
 
 /// A [ShapeBorder] driven by [RoundedPolygon] / [Morph] from `material_new_shapes`.
 class ExpressivePolygonShapeBorder extends ShapeBorder {
@@ -69,7 +68,7 @@ class _ExpressivePolygonPlayButtonState
     extends State<ExpressivePolygonPlayButton>
     with TickerProviderStateMixin {
   late final Morph _morph = Morph(
-    MaterialShapes.circle,
+    MaterialShapes.cookie6Sided,
     MaterialShapes.cookie9Sided,
   );
   late final AnimationController _morphCtrl = AnimationController(

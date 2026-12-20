@@ -17,6 +17,7 @@ class AppSettings {
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
     this.keepSyncLocalCache = false,
+    this.dismissedUpdateVersion = '',
     this.sodaSignerUrl = defaultSodaSignerUrl,
     this.sodaSignerToken = defaultSodaSignerToken,
   });
@@ -30,6 +31,7 @@ class AppSettings {
   final String kugouApiBaseUrl;
   final bool autoCreatePlaylistSubfolder;
   final bool keepSyncLocalCache;
+  final String dismissedUpdateVersion;
   final String sodaSignerUrl;
   final String sodaSignerToken;
 
@@ -43,6 +45,7 @@ class AppSettings {
     String? kugouApiBaseUrl,
     bool? autoCreatePlaylistSubfolder,
     bool? keepSyncLocalCache,
+    String? dismissedUpdateVersion,
     String? sodaSignerUrl,
     String? sodaSignerToken,
   }) {
@@ -58,6 +61,8 @@ class AppSettings {
       autoCreatePlaylistSubfolder:
           autoCreatePlaylistSubfolder ?? this.autoCreatePlaylistSubfolder,
       keepSyncLocalCache: keepSyncLocalCache ?? this.keepSyncLocalCache,
+      dismissedUpdateVersion:
+          dismissedUpdateVersion ?? this.dismissedUpdateVersion,
       sodaSignerUrl: sodaSignerUrl ?? this.sodaSignerUrl,
       sodaSignerToken: sodaSignerToken ?? this.sodaSignerToken,
     );
@@ -73,6 +78,7 @@ class AppSettings {
         'kugouApiBaseUrl': kugouApiBaseUrl,
         'autoCreatePlaylistSubfolder': autoCreatePlaylistSubfolder,
         'keepSyncLocalCache': keepSyncLocalCache,
+        'dismissedUpdateVersion': dismissedUpdateVersion,
         'sodaSignerUrl': sodaSignerUrl,
         'sodaSignerToken': sodaSignerToken,
       };
@@ -97,6 +103,8 @@ class AppSettings {
       autoCreatePlaylistSubfolder:
           json['autoCreatePlaylistSubfolder'] as bool? ?? true,
       keepSyncLocalCache: json['keepSyncLocalCache'] as bool? ?? false,
+      dismissedUpdateVersion:
+          json['dismissedUpdateVersion'] as String? ?? '',
       sodaSignerUrl:
           (json['sodaSignerUrl'] as String?)?.isNotEmpty == true
               ? json['sodaSignerUrl'] as String
