@@ -29,10 +29,17 @@ class MainActivity : FlutterActivity() {
         private const val REQ_MANAGE_STORAGE = 4101
         private const val REQ_LEGACY_PERM = 4102
         private const val REQ_SAF_TREE = 4103
+        private const val SAF_LISTING_TTL_MS = 1500L
     }
 
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingSafResult: MethodChannel.Result? = null
+
+    // Repeated stat/read calls used to re-query the whole SAF directory, which
+    // is O(N) per file. Keep a short-lived per-directory listing so a sync
+    // operation does not become O(N^2), and refresh it on every mutation.
+    private class SafListing(val timestamp: Long, val children: Map<String, Pair<Uri, Long>>)
+    private val safListings = java.util.concurrent.ConcurrentHashMap<String, SafListing>()
     private val usbOtgHelper by lazy { UsbOtgStorageHelper(this) }
     private val safWriteCancelled = AtomicBoolean(false)
 
@@ -214,8 +221,11 @@ class MainActivity : FlutterActivity() {
                                         else {
                                             val tree = Uri.parse(folder)
                                             val source = findChildDocument(tree, name)
-                                            source != null && findChildDocument(tree, destination) == null &&
+                                            val renamed = source != null &&
+                                                findChildDocument(tree, destination) == null &&
                                                 DocumentsContract.renameDocument(contentResolver, source.first, destination) != null
+                                            invalidateSafListing(tree)
+                                            renamed
                                         }
                                     }
                                     else -> {
@@ -309,7 +319,15 @@ class MainActivity : FlutterActivity() {
                         Thread {
                             try {
                                 require(validFileName(name))
-                                val ok = usbOtgHelper.writeFile(uri, name, localPath, call.argument<Boolean>("replace") ?: true, reportBytes)
+                                val ok = usbOtgHelper.writeFile(
+                                    uri,
+                                    name,
+                                    localPath,
+                                    call.argument<Boolean>("replace") ?: true,
+                                    reportBytes,
+                                    call.argument<Number>("expectedSize")?.toLong(),
+                                    call.argument<String>("expectedSha256")
+                                )
                                 runOnUiThread { result.success(ok) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("usb_write_err", e.message, null) }
@@ -484,6 +502,7 @@ class MainActivity : FlutterActivity() {
                         Thread {
                             try {
                                 val info = findChildDocument(Uri.parse(tree), name)
+                                if (info == null) invalidateSafListing(Uri.parse(tree))
                                 runOnUiThread {
                                     if (info != null) {
                                         result.success(mapOf("exists" to true, "size" to info.second))
@@ -541,6 +560,7 @@ class MainActivity : FlutterActivity() {
                             try {
                                 val info = findChildDocument(Uri.parse(tree), name)
                                 if (info == null) {
+                                    invalidateSafListing(Uri.parse(tree))
                                     runOnUiThread { result.success(null) }
                                     return@Thread
                                 }
@@ -558,12 +578,19 @@ class MainActivity : FlutterActivity() {
                         val name = call.argument<String>("fileName") ?: ""
                         val localPath = call.argument<String>("localPath") ?: ""
                         val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
+                        val expectedSize = call.argument<Number>("expectedSize")?.toLong()
+                        val expectedSha256 = call.argument<String>("expectedSha256")
+                            ?.trim()
+                            ?.lowercase()
+                            ?.takeUnless { it.isEmpty() }
                         Thread {
                             try {
                                 val treeUri = Uri.parse(tree)
                                 val parentId = folderDocumentId(treeUri)
                                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
                                 require(validFileName(name))
+                                // A write must never trust a cached listing.
+                                invalidateSafListing(treeUri)
                                 val existing = findChildDocument(treeUri, name)
                                 check(existing == null || call.argument<Boolean>("replace") != false) { "目标文件已存在：$name" }
                                 if (safWriteCancelled.get()) throw InterruptedException("写入已取消")
@@ -571,25 +598,40 @@ class MainActivity : FlutterActivity() {
                                     ?: DocumentsContract.createDocument(contentResolver, parentUri, mimeType, name)
                                     ?: throw IllegalStateException("无法创建文件：$name")
                                 try {
+                                    val digest = expectedSha256?.let {
+                                        MessageDigest.getInstance("SHA-256")
+                                    }
+                                    var written = 0L
                                     contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                                         FileInputStream(File(localPath)).use { input ->
-                                            val buffer = ByteArray(128 * 1024)
-                                            var written = 0L
+                                            val buffer = ByteArray(256 * 1024)
                                             while (true) {
                                                 if (safWriteCancelled.get()) throw InterruptedException("写入已取消")
                                                 val size = input.read(buffer)
                                                 if (size < 0) break
                                                 out.write(buffer, 0, size)
+                                                digest?.update(buffer, 0, size)
                                                 written += size
                                                 reportBytes?.invoke(written)
                                             }
                                         }
                                         out.flush()
                                     } ?: throw IllegalStateException("无法打开文件：$name")
+                                    if (expectedSize != null && written != expectedSize) {
+                                        throw IllegalStateException("写入大小校验失败：$name")
+                                    }
+                                    if (digest != null) {
+                                        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                                        if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                                            throw IllegalStateException("写入内容校验失败：$name")
+                                        }
+                                    }
                                 } catch (error: Exception) {
                                     if (existing == null) runCatching { DocumentsContract.deleteDocument(contentResolver, targetUri) }
+                                    invalidateSafListing(treeUri)
                                     throw error
                                 }
+                                invalidateSafListing(treeUri)
                                 runOnUiThread { result.success(true) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("saf_write_err", e.message, null) }
@@ -601,12 +643,14 @@ class MainActivity : FlutterActivity() {
                         val name = call.argument<String>("fileName") ?: ""
                         Thread {
                             try {
+                                invalidateSafListing(Uri.parse(tree))
                                 val existing = findChildDocument(Uri.parse(tree), name)
                                 val ok = if (existing != null) {
                                     DocumentsContract.deleteDocument(contentResolver, existing.first)
                                 } else {
                                     false
                                 }
+                                invalidateSafListing(Uri.parse(tree))
                                 runOnUiThread { result.success(ok) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("saf_del_err", e.message, null) }
@@ -733,6 +777,31 @@ class MainActivity : FlutterActivity() {
         }.getOrNull()
     }
 
+    private fun safListingKey(treeUri: Uri): String = treeUri.toString() + "|" + folderDocumentId(treeUri)
+
+    private fun invalidateSafListing(treeUri: Uri) {
+        safListings.remove(safListingKey(treeUri))
+    }
+
+    private fun querySafChildren(treeUri: Uri): Map<String, Pair<Uri, Long>> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folderDocumentId(treeUri))
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        return contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+            val map = LinkedHashMap<String, Pair<Uri, Long>>()
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val name = cursor.getString(1) ?: continue
+                val size = if (cursor.isNull(2)) 0L else cursor.getLong(2)
+                map[name] = Pair(DocumentsContract.buildDocumentUriUsingTree(treeUri, id), size)
+            }
+            map
+        } ?: throw IllegalStateException("无法读取授权目录")
+    }
+
     private fun listSafEntries(folder: Uri): List<Map<String, Any>> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, folderDocumentId(folder))
         val columns = arrayOf(
@@ -776,27 +845,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun findChildDocument(treeUri: Uri, displayName: String): Pair<Uri, Long>? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri,
-            folderDocumentId(treeUri)
-        )
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_SIZE
-        )
-        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(0)
-                val name = cursor.getString(1)
-                val size = if (cursor.isNull(2)) 0L else cursor.getLong(2)
-                if (name == displayName) {
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    return Pair(docUri, size)
-                }
-            }
+        val key = safListingKey(treeUri)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = safListings[key]
+        if (cached != null && now - cached.timestamp <= SAF_LISTING_TTL_MS) {
+            return cached.children[displayName]
         }
-        return null
+        val children = querySafChildren(treeUri)
+        safListings[key] = SafListing(now, children)
+        return children[displayName]
     }
 
     override fun onRequestPermissionsResult(

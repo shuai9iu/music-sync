@@ -15,6 +15,7 @@ import me.jahnen.libaums.core.fs.UsbFile
 import me.jahnen.libaums.core.fs.UsbFileInputStream
 import java.nio.ByteBuffer
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +44,12 @@ class UsbOtgStorageHelper(private val context: Context) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, UsbFile>?): Boolean =
             size > 16
     }
+    private val cachedDirectoryEntries =
+        object : LinkedHashMap<String, List<UsbFile>>(24, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, List<UsbFile>>?
+            ): Boolean = size > 24
+        }
 
     private val detachedInstances = ConcurrentHashMap.newKeySet<Int>()
     private val writingInstance = java.util.concurrent.atomic.AtomicInteger(-1)
@@ -358,17 +365,43 @@ class UsbOtgStorageHelper(private val context: Context) {
         while (directoryIterator.hasNext()) {
             if (directoryIterator.next().startsWith(prefix)) directoryIterator.remove()
         }
+        val listingIterator = cachedDirectoryEntries.keys.iterator()
+        while (listingIterator.hasNext()) {
+            if (listingIterator.next().startsWith(prefix)) listingIterator.remove()
+        }
     }
 
     private fun clearCachedFile(parsed: ParsedUsbUri, name: String) {
         cachedFiles.remove(cachedFileKey(parsed, name))
+        cachedDirectoryEntries.remove(directoryCacheKey(parsed))
+    }
+
+    private fun invalidateDirectoryListing(parsed: ParsedUsbUri) {
+        cachedDirectoryEntries.remove(directoryCacheKey(parsed))
+    }
+
+    private fun directoryEntries(parsed: ParsedUsbUri, refresh: Boolean = false): List<UsbFile> {
+        val key = directoryCacheKey(parsed)
+        if (refresh) cachedDirectoryEntries.remove(key)
+        cachedDirectoryEntries[key]?.let { return it }
+        val entries = resolveDirectory(parsed).listFiles().toList()
+        cachedDirectoryEntries[key] = entries
+        return entries
+    }
+
+    private fun findFile(parsed: ParsedUsbUri, name: String): UsbFile? {
+        cachedFiles[cachedFileKey(parsed, name)]?.let { return it }
+        val file = directoryEntries(parsed).firstOrNull { !it.isDirectory && it.name == name }
+            ?: return null
+        cachedFiles[cachedFileKey(parsed, name)] = file
+        return file
     }
 
     fun listEntries(uri: String): List<Map<String, Any>> {
         val parsed = parseUri(uri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             transfer(parsed) {
-                resolveDirectory(parsed).listFiles().map {
+                directoryEntries(parsed).map {
                     mapOf("name" to it.name, "directory" to it.isDirectory,
                         "size" to if (it.isDirectory) 0L else it.length)
                 }
@@ -381,11 +414,7 @@ class UsbOtgStorageHelper(private val context: Context) {
         require(offset >= 0 && count in 0..1048576) { "无效的 USB 文件读取范围" }
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             transfer(parsed) {
-                val key = cachedFileKey(parsed, name)
-                val file = cachedFiles[key] ?: resolveDirectory(parsed).listFiles()
-                    .firstOrNull { !it.isDirectory && it.name == name }
-                    ?.also { cachedFiles[key] = it }
-                    ?: return@transfer null
+                val file = findFile(parsed, name) ?: return@transfer null
                 val length = minOf(count.toLong(), (file.length - offset).coerceAtLeast(0)).toInt()
                 val buffer = ByteBuffer.allocate(length)
                 if (length != 0) file.read(offset, buffer)
@@ -397,12 +426,14 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun renameFile(uri: String, name: String, destination: String): Boolean {
         val parsed = parseUri(uri)
         return usbLock.withLock {
-            val files = resolveDirectory(parsed).listFiles()
+            val files = directoryEntries(parsed)
             if (files.any { it.name.equals(destination, ignoreCase = true) }) return@withLock false
             val file = files.firstOrNull { !it.isDirectory && it.name == name } ?: return@withLock false
-            clearCachedFile(parsed, name)
-            clearCachedFile(parsed, destination)
+            cachedFiles.remove(cachedFileKey(parsed, name))
+            cachedFiles.remove(cachedFileKey(parsed, destination))
             file.name = destination
+            invalidateDirectoryListing(parsed)
+            cachedFiles[cachedFileKey(parsed, destination)] = file
             true
         }
     }
@@ -419,11 +450,10 @@ class UsbOtgStorageHelper(private val context: Context) {
         val parsed = parseUri(usbUri)
         val audioExts = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav")
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
             val dirs = ArrayList<String>()
             var audioCount = 0
             var hasManifest = false
-            for (f in dir.listFiles()) {
+            for (f in directoryEntries(parsed)) {
                 val name = f.name
                 if (f.isDirectory) {
                     if (!name.startsWith(".")) dirs.add(name)
@@ -448,8 +478,7 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun listDirectories(usbUri: String): List<String> {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
-            dir.listFiles()
+            directoryEntries(parsed)
                 .filter { it.isDirectory && !it.name.startsWith(".") }
                 .map { it.name }
                 .sortedBy { it.lowercase() }
@@ -460,10 +489,11 @@ class UsbOtgStorageHelper(private val context: Context) {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
             val dir = resolveDirectory(parsed)
-            val existing = dir.listFiles().firstOrNull { it.isDirectory && it.name == name }
+            val existing = directoryEntries(parsed).firstOrNull { it.isDirectory && it.name == name }
             if (existing == null) {
                 dir.createDirectory(name)
             }
+            invalidateDirectoryListing(parsed)
             val base = usbUri.trimEnd('/')
             "$base/$name"
         }
@@ -472,9 +502,8 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun listFiles(usbUri: String): Map<String, Long> {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
             val map = HashMap<String, Long>()
-            for (f in dir.listFiles()) {
+            for (f in directoryEntries(parsed)) {
                 if (!f.isDirectory && !f.name.startsWith(".")) {
                     map[f.name] = f.length
                 }
@@ -486,8 +515,7 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun statFile(usbUri: String, fileName: String): Map<String, Any> {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
-            val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
+            val target = findFile(parsed, fileName)
             if (target != null) {
                 mapOf("exists" to true, "size" to target.length)
             } else {
@@ -499,8 +527,7 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun readText(usbUri: String, fileName: String): String? {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
-            val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
+            val target = findFile(parsed, fileName)
             if (target == null) {
                 null
             } else {
@@ -513,13 +540,17 @@ class UsbOtgStorageHelper(private val context: Context) {
 
     fun writeFile(
         usbUri: String, fileName: String, localPath: String, replace: Boolean,
-        onBytesWritten: ((Long) -> Unit)? = null
+        onBytesWritten: ((Long) -> Unit)? = null,
+        expectedSize: Long? = null,
+        expectedSha256: String? = null
     ): Boolean =
         writerLock.withLock {
             val parsed = parseUri(usbUri)
             val key = deviceKey(parsed.vendorId, parsed.productId, parsed.instance)
             var file: UsbFile? = null
             var device: UsbMassStorageDevice? = null
+            val expectedHash = expectedSha256?.trim()?.lowercase()?.takeUnless { it.isEmpty() }
+            val digest = expectedHash?.let { MessageDigest.getInstance("SHA-256") }
             writingInstance.set(parsed.instance ?: -1)
             try {
                 RandomAccessFile(localPath, "r").use { input ->
@@ -529,11 +560,11 @@ class UsbOtgStorageHelper(private val context: Context) {
                         val dev = getOrInitDevice(parsed.vendorId, parsed.productId, parsed.instance)
                         device = dev
                         val directory = resolveDirectory(parsed)
-                        val existing = directory.listFiles()
+                        val existing = directoryEntries(parsed)
                             .firstOrNull { it.name.equals(fileName, ignoreCase = true) }
                         if (existing != null) {
                             check(replace && !existing.isDirectory) { "目标文件已存在：$fileName" }
-                            clearCachedFile(parsed, existing.name)
+                            cachedFiles.remove(cachedFileKey(parsed, existing.name))
                             existing.delete()
                         }
                         file = directory.createFile(fileName)
@@ -549,6 +580,7 @@ class UsbOtgStorageHelper(private val context: Context) {
                         checkNotCancelled()
                         val count = minOf(bytes.size.toLong(), length - offset).toInt()
                         input.readFully(bytes, 0, count)
+                        digest?.update(bytes, 0, count)
                         buffer.clear()
                         buffer.limit(count)
                         usbLock.withLock {
@@ -562,14 +594,25 @@ class UsbOtgStorageHelper(private val context: Context) {
                         checkNotCancelled()
                         check(activeDevices[key] === device) { "USB 连接已变化，请重试" }
                         file!!.close()
+                        val actualHash = digest?.digest()?.joinToString("") { "%02x".format(it) }
+                        if ((expectedSize != null && offset != expectedSize) ||
+                            (expectedHash != null && !actualHash.equals(expectedHash, ignoreCase = true))) {
+                            cachedFiles.remove(cachedFileKey(parsed, fileName))
+                            runCatching { file!!.delete() }
+                            invalidateDirectoryListing(parsed)
+                            throw IllegalStateException("写入校验失败：$fileName")
+                        }
                         cachedFiles[cachedFileKey(parsed, fileName)] = file!!
+                        invalidateDirectoryListing(parsed)
                     }
                 }
                 true
             } catch (error: Exception) {
                 usbLock.withLock {
                     if (device != null && activeDevices[key] === device) {
+                        cachedFiles.remove(cachedFileKey(parsed, fileName))
                         runCatching { file?.delete() }
+                        invalidateDirectoryListing(parsed)
                     }
                 }
                 throw error
@@ -595,13 +638,13 @@ class UsbOtgStorageHelper(private val context: Context) {
     fun deleteFile(usbUri: String, fileName: String): Boolean {
         val parsed = parseUri(usbUri)
         return withUsbRetry(parsed.vendorId, parsed.productId, parsed.instance) {
-            val dir = resolveDirectory(parsed)
-            val target = dir.listFiles().firstOrNull { !it.isDirectory && it.name == fileName }
+            val target = findFile(parsed, fileName)
             if (target == null) {
                 false
             } else {
-                clearCachedFile(parsed, fileName)
+                cachedFiles.remove(cachedFileKey(parsed, fileName))
                 target.delete()
+                invalidateDirectoryListing(parsed)
                 true
             }
         }
@@ -621,6 +664,7 @@ class UsbOtgStorageHelper(private val context: Context) {
         usbLock.withLock {
             cachedFiles.clear()
             cachedDirectories.clear()
+            cachedDirectoryEntries.clear()
             for (dev in activeDevices.values) {
                 try {
                     dev.close()

@@ -144,16 +144,34 @@ class DeviceFolder {
       }
     } else {
       _checkLocalPath();
+      final pendingFiles = <File>[];
+      Future<List<DeviceEntry>> statFiles(List<File> files) => Future.wait(
+        files.map((file) async {
+          final name = p.basename(file.path);
+          return DeviceEntry(name, false, await file.length(), this);
+        }),
+      );
       await for (final entry in Directory(location).list(followLinks: false)) {
         final name = p.basename(entry.path);
         if (!validName(name) || entry is Link) continue;
-        final directory = entry is Directory;
-        yield DeviceEntry(
-          name,
-          directory,
-          entry is File ? await entry.length() : 0,
-          directory ? _child(entry.path, name) : this,
-        );
+        if (entry is Directory) {
+          yield DeviceEntry(name, true, 0, _child(entry.path, name));
+        } else if (entry is File) {
+          pendingFiles.add(entry);
+          if (pendingFiles.length >= 32) {
+            final batch = await statFiles(pendingFiles);
+            for (final item in batch) {
+              yield item;
+            }
+            pendingFiles.clear();
+          }
+        }
+      }
+      if (pendingFiles.isNotEmpty) {
+        final batch = await statFiles(pendingFiles);
+        for (final item in batch) {
+          yield item;
+        }
       }
     }
   }
@@ -235,6 +253,8 @@ class DeviceFolder {
     String name,
     File source, {
     bool replace = false,
+    int? expectedSize,
+    String? expectedSha256,
     void Function(int)? onBytesWritten,
   }) async {
     if (!validName(name)) throw const FormatException('无效文件名');
@@ -251,6 +271,8 @@ class DeviceFolder {
         'fileName': name,
         'localPath': source.path,
         'replace': replace,
+        if (expectedSize != null) 'expectedSize': expectedSize,
+        if (expectedSha256 != null) 'expectedSha256': expectedSha256,
       }, onBytesWritten);
       if (ok != true) throw StateError('写入失败：$name');
     } else {

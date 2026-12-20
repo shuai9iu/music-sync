@@ -83,7 +83,14 @@ class AppState extends ChangeNotifier {
   bool _disposed = false;
 
   String? _syncingTargetId;
-  SyncProgress? _syncProgress;
+  final _syncProgressNotifier = ValueNotifier<SyncProgress?>(null);
+  SyncProgress? get _syncProgress => _syncProgressNotifier.value;
+  set _syncProgress(SyncProgress? progress) {
+    if (!_disposed) _syncProgressNotifier.value = progress;
+  }
+
+  ValueListenable<SyncProgress?> get syncProgressListenable =>
+      _syncProgressNotifier;
   SyncCancelToken? _syncCancelToken;
   String? _lastSyncSummary;
   List<({Track track, String reason})> _lastSyncFailedTracks = const [];
@@ -144,7 +151,6 @@ class AppState extends ChangeNotifier {
   void updateSyncProgress(SyncProgress progress) {
     if (_syncingTargetId == null) return;
     _syncProgress = progress;
-    notifyListeners();
   }
 
   void cancelActiveSync() {
@@ -184,10 +190,7 @@ class AppState extends ChangeNotifier {
         cancelToken: token,
         approveLargeDeletion: approveLargeDeletion,
         storage: storage,
-        onProgress: (p) {
-          _syncProgress = p;
-          notifyListeners();
-        },
+        onProgress: updateSyncProgress,
       );
       if (persistTarget) {
         await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
@@ -250,10 +253,7 @@ class AppState extends ChangeNotifier {
           repoRoot: repoRoot,
           target: target,
           cancelToken: token,
-          onProgress: (p) {
-            _syncProgress = p;
-            notifyListeners();
-          },
+          onProgress: updateSyncProgress,
         );
         final res = await _syncService.executeSync(
           repoRoot: repoRoot,
@@ -263,10 +263,7 @@ class AppState extends ChangeNotifier {
           localDownloadDirectory: _settings.downloadDirectory,
           localFilenameTemplate: _settings.filenameTemplate,
           cancelToken: token,
-          onProgress: (p) {
-            _syncProgress = p;
-            notifyListeners();
-          },
+          onProgress: updateSyncProgress,
         );
         totalCopied += res.copiedCount;
         totalSkipped += res.skippedCount;
@@ -800,6 +797,7 @@ class AppState extends ChangeNotifier {
     _updateCancelToken?.cancel('dispose');
     _downloadManager.removeListener(notifyListeners);
     _playerService.dispose();
+    _syncProgressNotifier.dispose();
     super.dispose();
   }
 }

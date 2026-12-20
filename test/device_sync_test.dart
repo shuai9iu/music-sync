@@ -77,11 +77,18 @@ class _Adapter implements MusicPlatformAdapter {
 }
 
 class _StagedScanFolder extends DeviceFolder {
-  _StagedScanFolder(super.location);
+  _StagedScanFolder(super.location, {this.blockedChild});
+  final _StagedScanFolder? blockedChild;
   final allowFinish = Completer<void>();
 
   @override
   Stream<DeviceEntry> entries() async* {
+    final child = blockedChild;
+    if (child != null) {
+      yield* super.entries().where((entry) => !entry.directory);
+      yield DeviceEntry('slow', true, 0, child);
+      return;
+    }
     for (var i = 0; i < 32; i++) {
       yield DeviceEntry('扫描歌曲 $i.mp3', false, 8192, this);
     }
@@ -410,12 +417,14 @@ void main() {
           currentItem: '短歌名',
           downloadBytesPerSecond: 1024,
           transferBytesPerSecond: 2048,
+          itemProgress: .4,
         ),
       );
       await tester.pump();
       final playlistTop = tester.getTopLeft(find.text('盘上歌单')).dy;
       expect(find.text('下载 1.0 KB/s'), findsOneWidget);
       expect(find.text('写入 2.0 KB/s'), findsOneWidget);
+      expect(find.text('当前歌曲 40%'), findsOneWidget);
       app.updateSyncProgress(
         SyncProgress(
           stage: '正在校验设备文件',
@@ -659,6 +668,80 @@ void main() {
     app.dispose();
   });
 
+  testWidgets('sync can stop an unfinished scan before touching the device', (
+    tester,
+  ) async {
+    final slow = _StagedScanFolder('${folder.location}/slow');
+    final root = _StagedScanFolder(folder.location, blockedChild: slow);
+    await tester.runAsync(() async {
+      final app = AppState(
+        configStore: ConfigStore(
+          baseDirectory: await Directory('${temporary.path}/scan-handoff')
+              .create(),
+        ),
+      );
+      await app.init();
+      await write(
+        DeviceManifest.filename,
+        utf8.encode(
+          jsonEncode({
+            'version': 3,
+            'name': '已读完的文件夹',
+            'tracks': {},
+            'playlists': [
+              {'platformId': 'netease', 'playlistId': '1', 'title': '已找到的歌单'},
+            ],
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DeviceLibraryView(
+              app: app,
+              root: root,
+              name: '扫描设备',
+              editConfig: (_, _, _, {required addPlaylist}) async => false,
+              onSwitchDevice: () {},
+              onHelp: () {},
+              onScanComplete: (_) async => [],
+            ),
+          ),
+        ),
+      );
+      try {
+        for (
+          var attempt = 0;
+          attempt < 45 && find.text('已找到的歌单').evaluate().isEmpty;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(find.textContaining('已找到 1 个歌单'), findsOneWidget);
+        expect(find.byTooltip('停止扫描'), findsOneWidget);
+        await tester.tap(find.byTooltip('检查并同步'));
+        await tester.pump();
+        expect(find.text('正在结束设备扫描'), findsOneWidget);
+        await tester.tap(find.text('停止'));
+        await tester.pump();
+        expect(find.text('等待当前设备操作结束'), findsOneWidget);
+        expect(app.isSyncing, isTrue);
+      } finally {
+        slow.allowFinish.complete();
+        for (var attempt = 0; attempt < 45 && app.isSyncing; attempt++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(app.isSyncing, isFalse);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.textContaining('扫描已停止'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        app.dispose();
+      }
+    });
+  });
+
   testWidgets('startup does not migrate old rules before a device is opened', (
     tester,
   ) async {
@@ -896,10 +979,7 @@ void main() {
     );
     final future = await sync.readManifest(folder.location);
     expect(future.readOnly, isTrue);
-    expect(
-      future.readOnlyReason,
-      DeviceManifestReadOnlyReason.newerVersion,
-    );
+    expect(future.readOnlyReason, DeviceManifestReadOnlyReason.newerVersion);
     expect(future.readOnlyMessage, '配置来自更高版本，暂不能修改');
   });
 

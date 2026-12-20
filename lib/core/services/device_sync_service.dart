@@ -477,45 +477,84 @@ class DeviceSyncService {
 
     var successfulPlaylists = 0;
     final playlistTotal = target.boundPlaylists.length;
-    for (
-      var playlistIndex = 0;
-      playlistIndex < target.boundPlaylists.length;
-      playlistIndex++
-    ) {
+    final playlistResults =
+        List<({PlaylistDetail? detail, Object? error})?>.filled(
+      playlistTotal,
+      null,
+    );
+    var nextPlaylist = 0;
+    var completedPlaylists = 0;
+
+    Future<void> fetchPlaylistWorker() async {
+      while (true) {
+        checkCancelled();
+        final playlistIndex = nextPlaylist++;
+        if (playlistIndex >= playlistTotal) return;
+        final pl = target.boundPlaylists[playlistIndex];
+        if (cancelToken?.isCancelled != true) {
+          report(
+            stage: '正在读取在线歌单',
+            completed: completedPlaylists,
+            total: playlistTotal,
+            currentItem: pl.title,
+          );
+        }
+        try {
+          final adapter = _registry.byId(pl.platformId);
+          if (adapter == null) throw StateError('当前版本不支持此平台');
+          final loading = adapter.getPlaylistDetail(pl.playlistId);
+          final detail = await (cancelToken?.waitFor(loading) ?? loading);
+          checkCancelled();
+          playlistResults[playlistIndex] = (detail: detail, error: null);
+        } catch (error) {
+          if (cancelToken?.isCancelled == true) rethrow;
+          playlistResults[playlistIndex] = (detail: null, error: error);
+        }
+        completedPlaylists++;
+        if (cancelToken?.isCancelled != true) {
+          report(
+            stage: '正在读取在线歌单',
+            completed: completedPlaylists,
+            total: playlistTotal,
+            currentItem: pl.title,
+          );
+        }
+      }
+    }
+
+    final playlistWorkers = playlistTotal.clamp(1, 4);
+    await Future.wait(
+      List.generate(playlistWorkers, (_) => fetchPlaylistWorker()),
+    );
+
+    for (var playlistIndex = 0; playlistIndex < playlistTotal; playlistIndex++) {
       checkCancelled();
       final pl = target.boundPlaylists[playlistIndex];
-      report(
-        stage: '正在读取在线歌单',
-        completed: playlistIndex,
-        total: playlistTotal,
-        currentItem: pl.title,
-      );
       final row = <String, dynamic>{
         ...?previousRows[pl.uniqueKey],
         ...pl.toJson(),
       };
       playlistRecords.add(row);
-      try {
-        final adapter = _registry.byId(pl.platformId);
-        if (adapter == null) throw StateError('当前版本不支持此平台');
-        final loading = adapter.getPlaylistDetail(pl.playlistId);
-        final detail = await (cancelToken?.waitFor(loading) ?? loading);
-        checkCancelled();
-        final expected = detail.summary.trackCount;
-        if (!detail.isComplete || expected > detail.tracks.length) {
-          for (final track in detail.tracks) {
-            addTrack(track);
-          }
-          throw StateError('歌单列表未完整读取，已取得 ${detail.tracks.length} 首');
-        }
-        successfulPlaylists++;
-        row['track_ids'] = detail.tracks.map(addTrack).toList();
-        row['trackCount'] = detail.tracks.length;
-        row['fetched_at'] = DateTime.now().toUtc().toIso8601String();
-      } catch (error) {
-        checkCancelled();
-        failedPlaylists.add('${pl.title} · $error');
+      final result = playlistResults[playlistIndex];
+      final detail = result?.detail;
+      if (detail == null) {
+        failedPlaylists.add('${pl.title} · ${result?.error ?? '读取失败'}');
+        continue;
       }
+      final expected = detail.summary.trackCount;
+      if (!detail.isComplete || expected > detail.tracks.length) {
+        for (final track in detail.tracks) {
+          addTrack(track);
+        }
+        failedPlaylists.add(
+          '${pl.title} · 歌单列表未完整读取，已取得 ${detail.tracks.length} 首',
+        );
+        continue;
+      }
+      successfulPlaylists++;
+      row['track_ids'] = detail.tracks.map(addTrack).toList();
+      row['trackCount'] = detail.tracks.length;
+      row['fetched_at'] = DateTime.now().toUtc().toIso8601String();
     }
     report(stage: '正在读取在线歌单', completed: playlistTotal, total: playlistTotal);
     if (successfulPlaylists == 0 && uniqueByKey.isEmpty) {
@@ -553,6 +592,14 @@ class DeviceSyncService {
     final metadataFilenames = <String, String>{};
     final metadataRecords = <String, Map<String, dynamic>>{};
     final renamedTracks = <String, String>{};
+    final metadataAudits = <
+      ({
+        Track track,
+        Map<String, dynamic>? record,
+        String filename,
+        int size,
+      })
+    >[];
     var alreadySynced = 0;
 
     final uniqueTracks = uniqueByKey.values.toList();
@@ -581,22 +628,12 @@ class DeviceSyncService {
           if (sizeOk) {
             if (p.extension(expectedName).toLowerCase() == '.mp3' &&
                 record?['metadata_complete'] != true) {
-              final missing = await _checkMp3Metadata(
-                track,
-                actualSize,
-                (count) => folder.readRange(expectedName, 0, count),
-                cancelToken: cancelToken,
-              );
-              checkCancelled();
-              if (missing == true) {
-                missingMetadataTracks.add(track);
-                metadataFilenames[track.uniqueKey] = expectedName;
-              } else if (missing == false && record != null) {
-                metadataRecords[track.uniqueKey] = {
-                  ...record,
-                  'metadata_complete': true,
-                };
-              }
+              metadataAudits.add((
+                track: track,
+                record: record,
+                filename: expectedName,
+                size: actualSize,
+              ));
             }
             alreadySynced++;
             continue;
@@ -609,22 +646,12 @@ class DeviceSyncService {
               await AudioIntegrity.isValidAudioFile(destFile)) {
             if (p.extension(expectedName).toLowerCase() == '.mp3' &&
                 record?['metadata_complete'] != true) {
-              final missing = await _checkMp3Metadata(
-                track,
-                dirFiles[expectedName]!,
-                (count) => folder.readRange(expectedName, 0, count),
-                cancelToken: cancelToken,
-              );
-              checkCancelled();
-              if (missing == true) {
-                missingMetadataTracks.add(track);
-                metadataFilenames[track.uniqueKey] = expectedName;
-              } else if (missing == false && record != null) {
-                metadataRecords[track.uniqueKey] = {
-                  ...record,
-                  'metadata_complete': true,
-                };
-              }
+              metadataAudits.add((
+                track: track,
+                record: record,
+                filename: expectedName,
+                size: dirFiles[expectedName]!,
+              ));
             }
             alreadySynced++;
             continue;
@@ -691,6 +718,64 @@ class DeviceSyncService {
       needTransfer.add(track);
     }
     checkCancelled();
+
+    if (metadataAudits.isNotEmpty) {
+      final auditResults = List<bool?>.filled(metadataAudits.length, null);
+      var nextAudit = 0;
+      var completedAudits = 0;
+
+      Future<void> auditWorker() async {
+        while (true) {
+          checkCancelled();
+          final index = nextAudit++;
+          if (index >= metadataAudits.length) return;
+          final item = metadataAudits[index];
+          bool? missing;
+          try {
+            missing = await _checkMp3Metadata(
+              item.track,
+              item.size,
+              (count) => folder.readRange(item.filename, 0, count),
+              cancelToken: cancelToken,
+            );
+          } catch (_) {
+            if (cancelToken?.isCancelled == true) rethrow;
+          }
+          auditResults[index] = missing;
+          completedAudits++;
+          if (cancelToken?.isCancelled != true) {
+            report(
+              stage: '正在检查歌曲信息',
+              completed: completedAudits,
+              total: metadataAudits.length,
+              currentItem: item.track.title,
+            );
+          }
+        }
+      }
+
+      final auditWorkers = (folder.isUsb ? 2 : 6).clamp(
+        1,
+        metadataAudits.length,
+      );
+      await Future.wait(
+        List.generate(auditWorkers, (_) => auditWorker()),
+      );
+      for (var index = 0; index < metadataAudits.length; index++) {
+        final item = metadataAudits[index];
+        final missing = auditResults[index];
+        if (missing == true) {
+          missingMetadataTracks.add(item.track);
+          metadataFilenames[item.track.uniqueKey] = item.filename;
+        } else if (missing == false && item.record != null) {
+          metadataRecords[item.track.uniqueKey] = {
+            ...item.record!,
+            'metadata_complete': true,
+          };
+        }
+      }
+    }
+
     report(
       stage: '正在检查设备歌曲',
       completed: uniqueTracks.length,
@@ -1303,7 +1388,12 @@ class DeviceSyncService {
       );
     }
 
-    Future<void> writeAudio(String name, File source) async {
+    Future<void> writeAudio(
+      String name,
+      File source, {
+      String? expectedSha256,
+      int? expectedSize,
+    }) async {
       final length = await source.length();
       final clock = Stopwatch()..start();
       var lastBytes = 0;
@@ -1315,6 +1405,8 @@ class DeviceSyncService {
         await folder.put(
           name,
           source,
+          expectedSha256: expectedSha256,
+          expectedSize: expectedSize,
           onBytesWritten: (bytes) {
             final elapsed = clock.elapsedMicroseconds;
             if (elapsed - lastTime < 180000 && bytes < length) return;
@@ -1615,6 +1707,8 @@ class DeviceSyncService {
         }
 
         Object? checkpointFailure;
+        int? remainingFreeSpace;
+        var freeSpaceLoaded = false;
         Future<void> copyWorker() async {
           var unsavedWrites = 0;
           while (!transcodersDone || copyQueue.isNotEmpty) {
@@ -1653,9 +1747,15 @@ class DeviceSyncService {
               final finalExt = ext.isEmpty ? '.mp3' : ext;
               final destName = _pickCleanFilename(track, finalExt, occupied);
               final artifactLen = await artifact.length();
-              final available = await folder.freeSpace();
-              if (available != null && available < artifactLen) {
-                throw StateError('设备空间不足，还差 ${artifactLen - available} 字节');
+              if (!freeSpaceLoaded) {
+                remainingFreeSpace = await folder.freeSpace();
+                freeSpaceLoaded = true;
+              }
+              if (remainingFreeSpace != null &&
+                  remainingFreeSpace! < artifactLen) {
+                throw StateError(
+                  '设备空间不足，还差 ${artifactLen - remainingFreeSpace!} 字节',
+                );
               }
               final digest = (await sha256.bind(artifact.openRead()).first)
                   .toString();
@@ -1687,20 +1787,33 @@ class DeviceSyncService {
                 'music_sync_transfer_',
               );
               final staged = '.music-sync-${p.basename(transaction.path)}.tmp';
+              var stagedPublished = false;
               try {
                 cancelToken?.throwIfCancelled();
-                await writeAudio(staged, artifact);
+                await writeAudio(
+                  staged,
+                  artifact,
+                  expectedSha256: digest,
+                  expectedSize: artifactLen,
+                );
                 if (cancelToken?.isCancelled == true || wasCancelled) {
                   wasCancelled = true;
                   break;
                 }
-                if (!await _matchesFile(
-                  folder,
-                  staged,
-                  record,
-                  actualSize: await folder.size(staged),
-                  isCancelled: () => cancelToken?.isCancelled == true,
-                )) {
+                // Full read-back verification before publishing. Directory
+                // lookups are cached natively, so this stays a single
+                // sequential pass instead of re-enumerating the folder.
+                final stagedSize = await folder.size(staged);
+                final stagedValid =
+                    stagedSize == artifactLen &&
+                    await _matchesFile(
+                      folder,
+                      staged,
+                      record,
+                      actualSize: stagedSize,
+                      isCancelled: () => cancelToken?.isCancelled == true,
+                    );
+                if (!stagedValid) {
                   if (cancelToken?.isCancelled == true) {
                     wasCancelled = true;
                     break;
@@ -1722,22 +1835,31 @@ class DeviceSyncService {
                   break;
                 }
                 final renamed = await folder.rename(staged, destName);
-                if (!renamed) {
+                if (renamed) {
+                  stagedPublished = true;
+                } else {
                   await folder.delete(staged);
-                  await writeAudio(destName, artifact);
+                  stagedPublished = true;
+                  await writeAudio(
+                    destName,
+                    artifact,
+                    expectedSha256: digest,
+                    expectedSize: artifactLen,
+                  );
                 }
                 final sizeOnDevice = await folder.size(destName);
                 // A rename keeps the already verified staging file. Providers
                 // that require a second copy must also verify its contents.
-                final valid = renamed
-                    ? sizeOnDevice == artifactLen
-                    : await _matchesFile(
-                        folder,
-                        destName,
-                        record,
-                        actualSize: sizeOnDevice,
-                        isCancelled: () => cancelToken?.isCancelled == true,
-                      );
+                final valid =
+                    sizeOnDevice == artifactLen &&
+                    (renamed ||
+                        await _matchesFile(
+                          folder,
+                          destName,
+                          record,
+                          actualSize: sizeOnDevice,
+                          isCancelled: () => cancelToken?.isCancelled == true,
+                        ));
                 if (!valid) {
                   if (cancelToken?.isCancelled == true) {
                     wasCancelled = true;
@@ -1745,13 +1867,18 @@ class DeviceSyncService {
                   }
                   throw StateError('目标文件校验失败：$destName');
                 }
+                if (remainingFreeSpace != null) {
+                  remainingFreeSpace = remainingFreeSpace! - artifactLen;
+                }
                 occupied.add(destName.toLowerCase());
                 tracksState[track.uniqueKey] = record;
                 journals.add(track.uniqueKey);
               } finally {
-                try {
-                  await folder.delete(staged);
-                } catch (_) {}
+                if (!stagedPublished) {
+                  try {
+                    await folder.delete(staged);
+                  } catch (_) {}
+                }
                 await transaction.delete(recursive: true);
               }
 
@@ -1969,7 +2096,13 @@ class DeviceSyncService {
     required Track track,
     required Map<String, dynamic> record,
     SyncCancelToken? cancelToken,
-    required Future<void> Function(String, File) writeAudio,
+    required Future<void> Function(
+      String,
+      File, {
+      String? expectedSha256,
+      int? expectedSize,
+    })
+    writeAudio,
   }) async {
     cancelToken?.throwIfCancelled();
     final size = await folder.size(filename);
@@ -2055,16 +2188,26 @@ class DeviceSyncService {
       final backup = '.music-sync-meta-$transaction-backup.mp3';
       var backedUp = false;
       var published = false;
+      var stagedPublished = false;
       try {
         cancelToken?.throwIfCancelled();
-        await writeAudio(staged, source);
-        if (!await _matchesFile(
-          folder,
+        await writeAudio(
           staged,
-          updated,
-          actualSize: await folder.size(staged),
-          isCancelled: () => cancelToken?.isCancelled == true,
-        )) {
+          source,
+          expectedSha256: digest,
+          expectedSize: updatedSize,
+        );
+        final stagedSize = await folder.size(staged);
+        final stagedValid =
+            stagedSize == updatedSize &&
+            await _matchesFile(
+              folder,
+              staged,
+              updated,
+              actualSize: stagedSize,
+              isCancelled: () => cancelToken?.isCancelled == true,
+            );
+        if (!stagedValid) {
           cancelToken?.throwIfCancelled();
           throw StateError('设备上的临时歌曲校验失败：$filename');
         }
@@ -2079,6 +2222,7 @@ class DeviceSyncService {
         if (!await folder.rename(staged, filename)) {
           throw StateError('设备无法替换歌曲：$filename');
         }
+        stagedPublished = true;
         published = true;
         if (await folder.size(filename) != updatedSize) {
           throw StateError('设备歌曲替换后的大小不符：$filename');
@@ -2099,9 +2243,11 @@ class DeviceSyncService {
         }
         rethrow;
       } finally {
-        try {
-          await folder.delete(staged);
-        } catch (_) {}
+        if (!stagedPublished) {
+          try {
+            await folder.delete(staged);
+          } catch (_) {}
+        }
       }
       try {
         await folder.delete(backup);
