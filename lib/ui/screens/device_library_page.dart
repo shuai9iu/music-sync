@@ -12,8 +12,10 @@ import '../../app/app_state.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
-import '../../core/models/track.dart';
+import '../../core/utils/file_utils.dart' show formatBytes;
 import '../../core/services/device_manifest.dart';
+import '../../core/services/device_health.dart';
+import '../../core/services/device_sync_batch.dart';
 import '../../core/services/device_storage.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/player_service.dart';
@@ -21,6 +23,7 @@ import '../widgets/cached_cover_image.dart';
 import '../widgets/device_sync_confirmation.dart';
 import '../widgets/device_sync_failure_dialog.dart';
 import '../widgets/device_dialog.dart';
+import '../widgets/folder_queue_sheet.dart';
 import '../widgets/md3_pill_switcher.dart';
 import 'playlist_detail_page.dart';
 
@@ -104,6 +107,13 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
   String? _error;
 
   Future<void> _openUsb(UsbOtgDevice device) async {
+    if (device.mountedBySystem) {
+      await _openSafForVolume(
+        device.mountedVolumeUuid,
+        fallbackName: device.productName,
+      );
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -131,39 +141,62 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
         setState(() => _partitions = parts);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (!mounted) return;
+      final message = '$error';
+      if (message.contains('系统已挂载') ||
+          message.contains('系统正在使用') ||
+          message.contains('系统文件授权')) {
+        setState(() => _busy = false);
+        await _openSafForVolume(
+          device.mountedVolumeUuid,
+          fallbackName: device.productName,
+        );
+        return;
+      }
+      setState(() => _error = message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _busy) setState(() => _busy = false);
     }
   }
 
   void _selectPartition(UsbOtgPartition partition) {
     Navigator.pop(context, (
-      root: DeviceFolder(partition.uri),
+      root: DeviceFolder(
+        partition.uri,
+        writeBlockReason: partition.writeBlockReason,
+      ),
       name: '$_deviceName · ${partition.label}',
     ));
   }
 
-  Future<void> _openSaf() async {
+  Future<void> _openSafForVolume(
+    String? volumeUuid, {
+    String? fallbackName,
+  }) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final uri = await PlatformStorageService.pickSafDirectory();
+      final uri = await PlatformStorageService.pickSafDirectory(
+        volumeUuid: volumeUuid,
+      );
       if (uri == null || !mounted) return;
       final name = await PlatformStorageService.safDisplayName(uri);
-      if (mounted)
+      if (mounted) {
         Navigator.pop(context, (
           root: DeviceFolder(uri),
-          name: name ?? '已授权目录',
+          name: name ?? fallbackName ?? '已授权随身听',
         ));
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Future<void> _openSaf() => _openSafForVolume(null);
 
   @override
   Widget build(BuildContext context) {
@@ -196,14 +229,22 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text('USB 直连（推荐）'),
+                          const Text('检测到随身听'),
                           if (devices.isEmpty) const Text('插入随身听后刷新设备列表。'),
                           for (final device in devices)
                             ListTile(
-                              leading: const Icon(Icons.usb_rounded),
+                              leading: Icon(
+                                device.mountedBySystem
+                                    ? Icons.sd_storage_outlined
+                                    : Icons.usb_rounded,
+                              ),
                               title: Text(device.productName),
                               subtitle: Text(
-                                device.hasPermission ? '已授权' : '轻触授权并打开',
+                                device.mountedBySystem
+                                    ? '系统已挂载 · 轻触授权整盘访问'
+                                    : device.hasPermission
+                                    ? '已授权 · USB 直连'
+                                    : '轻触授权并打开',
                               ),
                               onTap: _busy ? null : () => _openUsb(device),
                             ),
@@ -450,13 +491,14 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   );
   final _audioByFolder = <String, Map<String, DeviceAudio>>{};
   final _scannedFolders = <String>{};
+  final _scanIssues = <String, ({DeviceFolder folder, List<String> details})>{};
   Future<void>? _scanTask;
   var _scanId = 0;
   var _stoppingScan = false;
   var _refreshingAfterSync = false;
   var _scanning = false;
   var _migrating = false;
-  var _hasUnreadable = false;
+  bool get _hasUnreadable => _scanIssues.isNotEmpty;
   var _scanComplete = false;
   String _query = '';
   Timer? _connectionTimer;
@@ -474,19 +516,54 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   }
 
   Future<void> _checkConnection() async {
-    if (_checkingConnection || _disconnected) return;
+    if (_checkingConnection) return;
     _checkingConnection = true;
     try {
-      if (await widget.root.connected() || !mounted) return;
+      var connected = await widget.root.connected();
+      if (!mounted) return;
+      if (!connected) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        connected = await widget.root.connected();
+        if (!mounted) return;
+      }
+      if (connected) {
+        final remounted = widget.root.consumeMountChange();
+        if (_disconnected) {
+          if (widget.app.isSyncing || _scanTask != null) return;
+          setState(() {
+            _disconnected = false;
+            _scanComplete = false;
+          });
+          widget.app.logDevice('device.reconnected', {
+            'usb': widget.root.isUsb,
+          });
+          _notice('随身听已重新连接，正在刷新设备');
+          unawaited(_scan());
+        } else if (remounted) {
+          _notice('随身听挂载已刷新，已自动继续连接');
+        }
+        return;
+      }
+      if (_disconnected) return;
+      widget.app.logDevice('device.disconnected', {
+        'usb': widget.root.isUsb,
+        'syncing': widget.app.isSyncing,
+      });
       _scanId++;
       setState(() {
         _scanning = false;
         _scanComplete = false;
         _disconnected = true;
       });
-      widget.app.cancelActiveSync();
+      widget.app.disconnectDevice();
       await widget.app.playerService.closeDevicePlayback();
-    } catch (_) {
+      _notice('随身听连接已断开，同步已停止，正在等待重新连接');
+    } catch (error) {
+      widget.app.logDevice('device.probe_failed', {
+        'usb': widget.root.isUsb,
+        'errorType': error.runtimeType.toString(),
+        'reasonCode': error is TimeoutException ? 'timeout' : 'probe',
+      });
       // Providers can transiently fail to query metadata during a transfer.
       // Surface operation failures through scanning or sync feedback.
     } finally {
@@ -543,10 +620,11 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       setState(() {
         _scanning = true;
         _scanComplete = false;
-        _hasUnreadable = false;
+        _scanIssues.clear();
         _scannedFolders.clear();
       });
     }
+    final previousFolders = _records.keys.toSet();
     final pending = Queue<DeviceFolder>.of([onlyFolder ?? widget.root]);
     final visited = <String>{};
     final migrationFolders = <DeviceFolder, DeviceManifest>{};
@@ -555,14 +633,44 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         .toSet();
     Future<void> scanFolder(DeviceFolder folder) async {
       final audio = <String, DeviceAudio>{};
+      final issues = <String>[];
       var chunk = <String, DeviceAudio>{};
       var hasManifest = false;
+      var listingFailed = false;
+      DeviceManifest? early;
+      Future<void> readEarly() async {
+        try {
+          early = await DeviceManifest.load(folder);
+          if (!current() || early!.revision == null) return;
+          setState(
+            () =>
+                _records[folder.location] = (folder: folder, document: early!),
+          );
+        } catch (_) {
+          // The full scan below handles unreadable manifests and backups.
+        }
+      }
+
+      if (fullScan && previousFolders.contains(folder.location))
+        await readEarly();
       try {
-        await for (final item in folder.entries()) {
+        await for (final item in folder.entries().handleError((Object error) {
+          final failure = error as DeviceFileReadException;
+          issues.add('${failure.name} · ${_scanError(failure.cause)}');
+        }, test: (error) => error is DeviceFileReadException)) {
           if (!current()) return;
           if (item.directory) {
-            if (fullScan && !isSystemStorageDirectory(item.name)) {
-              pending.add(item.folder);
+            final androidPrivateDirectory =
+                folder.relativePath.toLowerCase() == 'android' &&
+                const {'data', 'obb'}.contains(item.name.toLowerCase());
+            if (fullScan &&
+                !androidPrivateDirectory &&
+                !isSystemStorageDirectory(item.name)) {
+              if (previousFolders.contains(item.folder.location)) {
+                pending.addFirst(item.folder);
+              } else {
+                pending.add(item.folder);
+              }
             }
             continue;
           }
@@ -571,6 +679,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             '${DeviceManifest.filename}.bak',
             '${DeviceManifest.filename}.v2.bak',
           }.contains(item.name)) {
+            if (fullScan && !hasManifest && early == null) await readEarly();
             hasManifest = true;
           }
           if (item.size <= 0 ||
@@ -598,79 +707,71 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             if (!current()) return;
           }
         }
-        if (!current()) return;
-        final record = hasManifest ? await DeviceManifest.load(folder) : null;
-        if (!current()) return;
-        if (fullScan &&
-            (record != null || legacyPaths.contains(folder.location))) {
-          migrationFolders[folder] = record ?? const DeviceManifest({}, null);
+      } catch (error) {
+        listingFailed = true;
+        issues.add('目录列表 · ${_scanError(error)}');
+      }
+      if (!current()) return;
+      DeviceManifest? record;
+      if (hasManifest || (listingFailed && !folder.remote)) {
+        try {
+          final loaded = early ?? await DeviceManifest.load(folder);
+          if (hasManifest ||
+              loaded.revision != null ||
+              loaded.data.isNotEmpty) {
+            record = loaded;
+          }
+        } catch (error) {
+          issues.add('歌单配置 · ${_scanError(error)}');
+        }
+      }
+      if (!current()) return;
+      if (fullScan &&
+          issues.isEmpty &&
+          (record != null || legacyPaths.contains(folder.location))) {
+        migrationFolders[folder] = record ?? const DeviceManifest({}, null);
+      }
+      if (record != null) {
+        final tracks = record.data['tracks'];
+        if (tracks is Map) {
+          for (final entry in tracks.entries) {
+            final raw = entry.value;
+            if (raw is! Map) continue;
+            final filename = raw['filename']?.toString();
+            final existing = filename == null ? null : audio[filename];
+            if (existing == null) continue;
+            audio[existing.name] = existing.withRecord(
+              entry.key.toString(),
+              raw,
+            );
+          }
+        }
+      }
+      setState(() {
+        if (audio.isEmpty) {
+          _audioByFolder.remove(folder.location);
+        } else {
+          _audioByFolder[folder.location] = audio;
         }
         if (record != null) {
-          final tracks = record.data['tracks'];
-          if (tracks is Map) {
-            for (final entry in tracks.entries) {
-              final raw = entry.value;
-              if (raw is! Map) continue;
-              final filename = raw['filename']?.toString();
-              final existing = filename == null ? null : audio[filename];
-              if (existing == null) continue;
-              final audioFilename = filename!;
-              final keyParts = entry.key.toString().split(':');
-              final platformId =
-                  raw['platformId']?.toString() ?? keyParts.first;
-              final songId =
-                  raw['songId']?.toString() ?? keyParts.skip(1).join(':');
-              final artist = raw['artist']?.toString();
-              final sourceTrack = songId.isEmpty
-                  ? null
-                  : Track(
-                      platformId: platformId,
-                      songId: songId,
-                      title: raw['title']?.toString() ?? existing.track.title,
-                      artists: artist == null || artist.isEmpty
-                          ? const []
-                          : [artist],
-                      album: raw['album']?.toString() ?? '',
-                      coverUrl: raw['coverUrl']?.toString(),
-                      durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
-                    );
-              audio[audioFilename] = DeviceAudio(
-                folder: folder,
-                name: audioFilename,
-                size: existing.size,
-                title: raw['title']?.toString(),
-                artist: artist,
-                album: raw['album']?.toString() ?? '',
-                coverUrl: raw['coverUrl']?.toString(),
-                durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
-                sourceTrack: sourceTrack,
-              );
-            }
-          }
+          _records[folder.location] = (folder: folder, document: record);
+        } else if (issues.isEmpty) {
+          _records.remove(folder.location);
         }
-        setState(() {
-          if (audio.isEmpty) {
-            _audioByFolder.remove(folder.location);
-          } else {
-            _audioByFolder[folder.location] = audio;
-          }
-          if (record == null) {
-            _records.remove(folder.location);
-          } else {
-            _records[folder.location] = (folder: folder, document: record);
-          }
+        if (issues.isEmpty) {
+          _scanIssues.remove(folder.location);
           _scannedFolders.add(folder.location);
-        });
-      } catch (_) {
-        if (!current()) return;
-        if (!_hasUnreadable) setState(() => _hasUnreadable = true);
-      }
+        } else {
+          _scanIssues[folder.location] = (folder: folder, details: issues);
+          _scannedFolders.remove(folder.location);
+        }
+      });
     }
 
     // Scan each breadth-first level in bounded batches. This avoids timers and
     // polling, so idle UI stays settleable, while still overlapping slow USB
     // directory reads.
-    final batchSize = widget.root.isUsb ? 2 : 4;
+    final batchSize = widget.root.isUsb || !widget.root.remote ? 1 : 4;
     while (pending.isNotEmpty && current()) {
       final batch = <DeviceFolder>[];
       while (pending.isNotEmpty && batch.length < batchSize) {
@@ -693,7 +794,11 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       }
     });
 
-    if (widget.app.targets.isEmpty || migrationFolders.isEmpty) return;
+    if (widget.root.writeBlockReason != null ||
+        widget.app.targets.isEmpty ||
+        migrationFolders.isEmpty) {
+      return;
+    }
     setState(() => _migrating = true);
     try {
       final migrated = await widget.onScanComplete(migrationFolders);
@@ -750,6 +855,50 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     );
   }
 
+  String _scanError(Object error) {
+    if (error is FileSystemException) {
+      final osError = error.osError;
+      if (!Platform.isWindows && osError?.errorCode == 5) {
+        return '系统返回读写错误（I/O）';
+      }
+      return osError?.message ?? error.message;
+    }
+    return userFacingDeviceError(error);
+  }
+
+  Future<void> _showScanIssues() => showDeviceDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      icon: const Icon(Icons.folder_off_outlined),
+      title: const Text('目录读取明细'),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final issue in _scanIssues.values)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  issue.folder.relativePath.isEmpty
+                      ? '设备根目录'
+                      : issue.folder.relativePath,
+                ),
+                subtitle: Text(issue.details.join('\n')),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+
   Future<void> _addPlaylist() async {
     if (_records.isEmpty) {
       await _addFolder();
@@ -767,7 +916,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final entry in _sortedRecords())
-                  if (!entry.document.readOnly)
+                  if (!entry.document.readOnly &&
+                      _scannedFolders.contains(entry.folder.location))
                     ListTile(
                       leading: const Icon(Icons.folder_special_outlined),
                       title: Text(_folderName(entry.folder, entry.document)),
@@ -808,6 +958,10 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         selectedFolder ??
         await DeviceLibraryView.pickFolder(context, widget.root);
     if (!mounted || folder == null) return;
+    if (_scanIssues.containsKey(folder.location)) {
+      _notice('该文件夹未完整读取，请重新扫描后再添加');
+      return;
+    }
 
     try {
       final document = await widget.app.syncService.readManifest(
@@ -839,8 +993,86 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     }
   }
 
-  Future<void> _sync(DeviceFolder folder, DeviceManifest document) async {
+  Future<void> _checkHealth(
+    DeviceFolder folder,
+    DeviceManifest document,
+  ) async {
+    if (widget.app.isSyncing || _disconnected) return;
+    widget.app.setSyncChecking('health', '正在读取设备歌曲');
+    final token = widget.app.syncCancelToken!;
+    late final DeviceHealthReport report;
+    try {
+      await _stopScan();
+      report = await widget.app.syncService.checkHealth(
+        folder,
+        document,
+        token,
+        widget.app.updateSyncProgress,
+      );
+    } catch (error) {
+      if (mounted && !token.isCancelled) _notice(userFacingDeviceError(error));
+      return;
+    } finally {
+      widget.app.clearSyncChecking();
+    }
+    if (!mounted || _disconnected) return;
+    final repair = await showDeviceDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.health_and_safety_outlined),
+        title: Text('已检查 ${report.checked} 首'),
+        scrollable: true,
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.check_circle_outline_rounded),
+                title: Text('检查通过 ${report.healthy} 首'),
+              ),
+              if (!report.decoded)
+                const Text('部分歌曲无法逐帧解码，已按文件结构、可用时长和同步校验值检查。'),
+              for (final issue in report.issues.entries)
+                ExpansionTile(
+                  title: Text('${issue.key} · ${issue.value.length} 首'),
+                  children: [
+                    for (final name in issue.value)
+                      ListTile(dense: true, title: Text(name)),
+                  ],
+                ),
+              if (report.canRepair) const Text('按当前歌单重新检查并补齐歌曲和信息，保留内容异常的原文件。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+          if (report.canRepair &&
+              !document.readOnly &&
+              folder.writeBlockReason == null)
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.auto_fix_high_rounded),
+              label: const Text('检查并修复'),
+            ),
+        ],
+      ),
+    );
+    if (repair == true && mounted)
+      await _sync(folder, document, repair: report);
+  }
+
+  Future<void> _sync(
+    DeviceFolder folder,
+    DeviceManifest document, {
+    DeviceHealthReport? repair,
+    Set<String>? onlyTracks,
+  }) async {
     if (widget.app.isSyncing ||
+        folder.writeBlockReason != null ||
         _migrating ||
         _disconnected ||
         !_scannedFolders.contains(folder.location)) {
@@ -855,6 +1087,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       _scanning ? '正在结束设备扫描' : '正在检查歌单和设备文件',
     );
     final token = widget.app.syncCancelToken!;
+    Set<String>? retryTracks;
     try {
       await _stopScan();
       token.throwIfCancelled();
@@ -862,13 +1095,17 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       widget.app.setSyncChecking(target.id, '正在检查歌单和设备文件');
       await folder.beginWrites();
       token.throwIfCancelled();
-      final plan = await widget.app.syncService.buildPlan(
+      var plan = await widget.app.syncService.buildPlan(
         repoRoot: widget.app.settings.repositoryDirectory,
         target: target,
         expectedManifest: document,
+        repair: repair,
+        allowAutomaticDeletion: repair == null && onlyTracks == null,
+        storage: folder,
         cancelToken: token,
         onProgress: widget.app.updateSyncProgress,
       );
+      if (onlyTracks != null) plan = plan.forTracks(onlyTracks);
       token.throwIfCancelled();
       if (!mounted) return;
       var playlistRecordsUpdated = false;
@@ -938,20 +1175,191 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         widget.app.hideSyncCheckProgress();
       }
       if (mounted && !result.cancelled && result.failedTracks.isNotEmpty) {
-        await showDeviceDialog<void>(
+        retryTracks = await showDeviceDialog<Set<String>>(
           context: context,
-          builder: (_) => DeviceSyncFailureDialog(result: result),
+          builder: (_) => DeviceSyncFailureDialog(
+            result: result,
+            allowRetry: !_disconnected,
+          ),
         );
       } else {
-        _notice(
-          '${result.cancelled ? '已停止同步 · ' : ''}已传输 ${result.copiedCount} 首，补全信息 ${result.metadataUpdatedCount} 首，已有 ${result.skippedCount} 首，失败 ${result.failedCount} 首',
-        );
+        final incomplete = result.incompletePlaylistCount;
+        final status = result.cancelled
+            ? '已停止同步 · '
+            : (incomplete > 0 ? '$incomplete 个在线歌单未读全 · ' : '');
+        final counts = [
+          '已传输 ${result.copiedCount} 首',
+          if (result.metadataPendingCount > 0)
+            '信息待补 ${result.metadataPendingCount} 首',
+          if (result.metadataUpdatedCount > 0)
+            '补全信息 ${result.metadataUpdatedCount} 首',
+          if (plan.lyricTracks.isNotEmpty)
+            '已写入 LRC 歌词 ${result.lyricsWrittenCount} 首',
+          '已有 ${result.skippedCount} 首',
+        ];
+        _notice('$status${counts.join('，')}');
       }
     } catch (error) {
       _notice(token.isCancelled ? '已停止同步' : '$error');
     } finally {
       _refreshingAfterSync = false;
       widget.app.clearSyncChecking();
+    }
+    if (mounted && !_disconnected && retryTracks?.isNotEmpty == true) {
+      final current = _records[folder.location];
+      if (current != null) {
+        await _sync(current.folder, current.document, onlyTracks: retryTracks);
+      }
+    }
+  }
+
+  List<DeviceSyncSelection> _batchCandidates() => _sortedRecords()
+      .where(
+        (entry) =>
+            !entry.document.readOnly &&
+            entry.folder.writeBlockReason == null &&
+            _scannedFolders.contains(entry.folder.location) &&
+            widget.app.syncService
+                .targetFromManifest(entry.folder.location, entry.document)
+                .boundPlaylists
+                .isNotEmpty,
+      )
+      .toList();
+
+  Future<void> _resumeFolders(List<DeviceSyncSelection> previous) async {
+    if (widget.app.isSyncing || _disconnected || _scanning) return;
+    final available = _batchCandidates();
+    final selected = <DeviceSyncSelection>[];
+    for (final job in previous) {
+      final matches = available
+          .where(
+            (current) =>
+                current.folder.relativePath == job.folder.relativePath &&
+                sameFolderRules(job.document, current.document),
+          )
+          .toList();
+      if (matches.length != 1) {
+        _notice('未找到匹配的同步文件夹，或歌单设置已变化。请重新选择设备并检查配置。');
+        return;
+      }
+      selected.add(matches.single);
+    }
+    if (selected.isEmpty) return;
+    if (identical(previous, widget.app.interruptedFolders))
+      widget.app.interruptedFolders = [];
+    try {
+      await widget.app.runDeviceBatch(selected);
+      if (mounted && !_disconnected) {
+        _notice(widget.app.lastSyncSummary ?? '任务已结束');
+        await _scan();
+      }
+    } catch (error) {
+      if (mounted) _notice(syncErrorMessage(error));
+    }
+  }
+
+  Future<void> _chooseBatch() async {
+    if (widget.app.isSyncing || _disconnected || _migrating) return;
+    final candidates = _batchCandidates();
+    final selected = {for (final entry in candidates) entry.folder.location};
+    final confirmed = await showDeviceDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          icon: const Icon(Icons.playlist_play_rounded),
+          title: const Text('批量同步歌单'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final entry in candidates)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: selected.contains(entry.folder.location),
+                  title: Text(_folderName(entry.folder, entry.document)),
+                  onChanged: (checked) => update(() {
+                    if (checked == true) {
+                      selected.add(entry.folder.location);
+                    } else {
+                      selected.remove(entry.folder.location);
+                    }
+                  }),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            ButtonM3E(
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => Navigator.pop(dialogContext, true),
+              icon: const Icon(Icons.sync_rounded),
+              label: Text('同步 ${selected.length} 个文件夹'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted || _disconnected || widget.app.isSyncing)
+      return;
+    try {
+      await _stopScan();
+      if (!mounted || _disconnected || widget.app.isSyncing) return;
+      final results = await widget.app.runDeviceBatch(
+        candidates
+            .where((entry) => selected.contains(entry.folder.location))
+            .toList(),
+      );
+      if (!mounted || _disconnected) return;
+      unawaited(_scan());
+      final failures = results
+          .where(
+            (item) =>
+                item.error != null ||
+                (item.result?.failedCount ?? 0) > 0 ||
+                (item.result?.incompletePlaylistCount ?? 0) > 0,
+          )
+          .toList();
+      if (failures.isEmpty) {
+        _notice(widget.app.lastSyncSummary ?? '批量同步已结束');
+        return;
+      }
+      await showDeviceDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          icon: const Icon(Icons.info_outline_rounded),
+          title: Text(widget.app.lastSyncSummary ?? '批量同步未完成'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final item in failures)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    _folderName(item.selection.folder, item.selection.document),
+                  ),
+                  subtitle: Text(
+                    item.error ??
+                        '${item.result?.failedCount ?? 0} 首未传输 · ${item.result?.incompletePlaylistCount ?? 0} 个在线歌单未读全',
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (error) {
+      _notice(syncErrorMessage(error));
     }
   }
 
@@ -1026,37 +1434,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       final audio = files[record['filename']];
       if (audio == null || (orderedIds == null && !seen.add(audio.name)))
         continue;
-      result.add(
-        DeviceAudio(
-          folder: folder,
-          name: audio.name,
-          size: audio.size,
-          title: record['title']?.toString(),
-          artist: record['artist']?.toString(),
-          album: record['album']?.toString() ?? '',
-          coverUrl: record['coverUrl']?.toString(),
-          durationMs: (record['durationMs'] as num?)?.toInt() ?? 0,
-          sourceTrack: _sourceTrack(id.toString(), record),
-        ),
-      );
+      result.add(audio.withRecord(id.toString(), record));
     }
     return result;
-  }
-
-  Track? _sourceTrack(String key, Map record) {
-    final keyParts = key.split(':');
-    final songId = record['songId']?.toString() ?? keyParts.skip(1).join(':');
-    if (songId.isEmpty) return null;
-    final artist = record['artist']?.toString();
-    return Track(
-      platformId: record['platformId']?.toString() ?? keyParts.first,
-      songId: songId,
-      title: record['title']?.toString() ?? '未知歌曲',
-      artists: artist == null || artist.isEmpty ? const [] : [artist],
-      album: record['album']?.toString() ?? '',
-      coverUrl: record['coverUrl']?.toString(),
-      durationMs: (record['durationMs'] as num?)?.toInt() ?? 0,
-    );
   }
 
   Future<void> _play(
@@ -1088,7 +1468,12 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       doc,
       orderedIds: hasOrder ? orderedIds : null,
     );
-    final subtitle = hasOrder
+    final incomplete = _scanIssues.containsKey(folder.location);
+    final subtitle = incomplete
+        ? audio.isEmpty
+              ? '目录未完整读取 · 暂无法确认设备曲目'
+              : '目录未完整读取 · 已找到 ${audio.length} 首'
+        : hasOrder
         ? '设备已有 ${audio.length} / ${orderedIds.length} 首'
         : audio.isNotEmpty
         ? '文件夹已同步 ${audio.length} 首 · 待补歌单顺序'
@@ -1137,173 +1522,172 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               }
             },
           ),
-          PopupMenuButton<String>(
-            tooltip: '歌单操作',
-            enabled: enabled,
-            onSelected: (_) =>
-                _removePlaylistBinding(folder, doc, summary.uniqueKey),
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'delete',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline_rounded),
-                    SizedBox(width: 12),
-                    Text('删除'),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-      onTap: () => showDeviceDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 12,
-          ),
-          icon: Icon(
-            audio.isEmpty
-                ? Icons.queue_music_rounded
-                : Icons.library_music_rounded,
-          ),
-          title: Text(summary.title),
-          content: SizedBox(
-            width: math
-                .min(460.0, MediaQuery.sizeOf(ctx).width - 40)
-                .toDouble(),
-            height: audio.isEmpty
-                ? null
-                : math
-                      .min(
-                        400.0,
-                        math.max(150.0, MediaQuery.sizeOf(ctx).height * .4),
-                      )
-                      .toDouble(),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (audio.isEmpty)
-                  Text(
-                    hasOrder && orderedIds.isEmpty
-                        ? '在线歌单在上次检查时没有曲目。可以查看在线歌单，或重新检查更新。'
-                        : '这份歌单还没有可播放的设备曲目。点「检查并同步」查看需要传入的歌曲。',
-                  )
-                else ...[
-                  if (!hasOrder)
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        '旧清单没有保存歌单顺序。这里先显示同一文件夹里已同步的歌曲，检查并同步后可按歌单顺序播放。',
-                      ),
-                    ),
-                  Flexible(
-                    child: ListView.builder(
-                      padding: EdgeInsets.zero,
-                      shrinkWrap: true,
-                      itemCount: audio.length,
-                      itemBuilder: (context, index) {
-                        final file = audio[index];
-                        void playFile() {
-                          Navigator.pop(ctx);
-                          unawaited(
-                            _play(
-                              file,
-                              audio,
-                              playlistTitle: hasOrder ? summary.title : null,
-                            ),
-                          );
-                        }
-
-                        return ListTile(
-                          dense: true,
-                          minVerticalPadding: 4,
-                          leading: IconButtonM3E(
-                            size: IconButtonM3ESize.xs,
-                            tooltip: '播放 ${file.track.title}',
-                            onPressed: playFile,
-                            icon: const Icon(Icons.play_arrow_rounded),
-                          ),
-                          title: Text(
-                            file.track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: file.artist?.isNotEmpty == true
-                              ? Text(
-                                  file.artist!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                )
-                              : null,
-                          onTap: playFile,
-                        );
-                      },
-                    ),
+          if (!doc.readOnly &&
+              folder.writeBlockReason == null &&
+              _scannedFolders.contains(folder.location))
+            PopupMenuButton<String>(
+              tooltip: '歌单操作',
+              enabled: enabled,
+              onSelected: (_) =>
+                  _removePlaylistBinding(folder, doc, summary.uniqueKey),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline_rounded),
+                      SizedBox(width: 12),
+                      Text('删除'),
+                    ],
                   ),
-                ],
+                ),
               ],
             ),
+        ],
+      ),
+      onTap: () => showDeviceList(
+        context: context,
+        title: summary.title,
+        icon: audio.isEmpty
+            ? Icons.queue_music_rounded
+            : Icons.library_music_rounded,
+        content: (ctx, scroll) => SizedBox(
+          width: math.min(460.0, MediaQuery.sizeOf(ctx).width - 40).toDouble(),
+          height: scroll != null
+              ? double.infinity
+              : audio.isEmpty
+              ? null
+              : math
+                    .min(
+                      400.0,
+                      math.max(150.0, MediaQuery.sizeOf(ctx).height * .4),
+                    )
+                    .toDouble(),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (audio.isEmpty)
+                Text(
+                  incomplete
+                      ? '这个文件夹未完整读取，暂无法确认设备上的曲目。'
+                      : hasOrder && orderedIds.isEmpty
+                      ? '在线歌单在上次检查时没有曲目。可以查看在线歌单，或重新检查更新。'
+                      : '这份歌单还没有可播放的设备曲目。点「检查并同步」查看需要传入的歌曲。',
+                )
+              else ...[
+                if (!hasOrder)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '旧清单没有保存歌单顺序。这里先显示同一文件夹里已同步的歌曲，检查并同步后可按歌单顺序播放。',
+                    ),
+                  ),
+                Flexible(
+                  child: ListView.builder(
+                    padding: EdgeInsets.zero,
+                    shrinkWrap: true,
+                    controller: scroll,
+                    itemCount: audio.length,
+                    itemBuilder: (context, index) {
+                      final file = audio[index];
+                      void playFile() {
+                        Navigator.pop(ctx);
+                        unawaited(
+                          _play(
+                            file,
+                            audio,
+                            playlistTitle: hasOrder ? summary.title : null,
+                          ),
+                        );
+                      }
+
+                      return ListTile(
+                        dense: true,
+                        minVerticalPadding: 4,
+                        leading: IconButtonM3E(
+                          size: IconButtonM3ESize.xs,
+                          tooltip: '播放 ${file.track.title}',
+                          onPressed: playFile,
+                          icon: const Icon(Icons.play_arrow_rounded),
+                        ),
+                        title: Text(
+                          file.track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: file.artist?.isNotEmpty == true
+                            ? Text(
+                                file.artist!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            : null,
+                        onTap: playFile,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('关闭'),
-            ),
-            if (adapter != null)
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => PlaylistDetailPage(
-                        appState: widget.app,
-                        adapter: adapter,
-                        initialSummary: summary,
-                        playlistId: summary.playlistId,
-                      ),
-                    ),
-                  );
-                },
-                child: const Text('查看在线歌单'),
-              ),
-            if (!doc.readOnly &&
-                !_disconnected &&
-                !widget.app.isSyncing &&
-                !_migrating &&
-                _scannedFolders.contains(folder.location) &&
-                (!hasOrder || audio.isEmpty))
-              ButtonM3E(
-                style: audio.isEmpty
-                    ? ButtonM3EStyle.filled
-                    : ButtonM3EStyle.tonal,
-                icon: const Icon(Icons.sync_rounded),
-                label: const Text('检查并同步'),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  unawaited(_sync(folder, doc));
-                },
-              ),
-            if (audio.isNotEmpty)
-              ButtonM3E(
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(hasOrder ? '播放歌单' : '播放文件夹歌曲'),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  unawaited(
-                    _play(
-                      audio.first,
-                      audio,
-                      playlistTitle: hasOrder ? summary.title : null,
-                    ),
-                  );
-                },
-              ),
-          ],
         ),
+        actions: (ctx) => [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+          if (adapter != null)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => PlaylistDetailPage(
+                      appState: widget.app,
+                      adapter: adapter,
+                      initialSummary: summary,
+                      playlistId: summary.playlistId,
+                    ),
+                  ),
+                );
+              },
+              child: const Text('查看在线歌单'),
+            ),
+          if (!doc.readOnly &&
+              folder.writeBlockReason == null &&
+              !_disconnected &&
+              !widget.app.isSyncing &&
+              !_migrating &&
+              _scannedFolders.contains(folder.location) &&
+              (!hasOrder || audio.isEmpty))
+            ButtonM3E(
+              style: audio.isEmpty
+                  ? ButtonM3EStyle.filled
+                  : ButtonM3EStyle.tonal,
+              icon: const Icon(Icons.sync_rounded),
+              label: const Text('检查并同步'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                unawaited(_sync(folder, doc));
+              },
+            ),
+          if (audio.isNotEmpty)
+            ButtonM3E(
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: Text(hasOrder ? '播放歌单' : '播放文件夹歌曲'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                unawaited(
+                  _play(
+                    audio.first,
+                    audio,
+                    playlistTitle: hasOrder ? summary.title : null,
+                  ),
+                );
+              },
+            ),
+        ],
       ),
     );
   }
@@ -1339,6 +1723,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
 
   Widget _playlists(bool syncing) {
     final records = _records.values.toList();
+    if (records.isEmpty && _scanning) return const _ScanSkeleton();
     if (records.isEmpty)
       return Center(
         child: Text(
@@ -1348,6 +1733,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               ? '扫描范围未能完整读取'
               : !_scanComplete
               ? '扫描尚未完成'
+              : widget.root.writeBlockReason != null
+              ? '设备上没有同步歌单'
               : '还没有同步歌单，点右下角添加',
         ),
       );
@@ -1362,6 +1749,10 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         final rows = doc.data['playlists'];
         final scheme = Theme.of(context).colorScheme;
         final enabled = !syncing && !_disconnected;
+        final canChange =
+            !doc.readOnly &&
+            folder.writeBlockReason == null &&
+            _scannedFolders.contains(folder.location);
         return _ScanArrival(
           key: ValueKey(folder.location),
           firstAppearance: () => _shown.add('folder:${folder.location}'),
@@ -1394,7 +1785,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!doc.readOnly)
+                        if (canChange)
                           IconButtonM3E(
                             variant: IconButtonM3EVariant.tonal,
                             size: IconButtonM3ESize.sm,
@@ -1415,7 +1806,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           ),
                           onSelected: (action) async {
                             if (widget.app.isSyncing) return;
-                            if (action == 'edit') {
+                            if (action == 'health') {
+                              await _checkHealth(folder, doc);
+                            } else if (action == 'edit') {
                               final saved = await widget.editConfig(
                                 widget.app.syncService.targetFromManifest(
                                   folder.location,
@@ -1445,7 +1838,17 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                             }
                           },
                           itemBuilder: (_) => [
-                            if (!doc.readOnly)
+                            const PopupMenuItem(
+                              value: 'health',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.health_and_safety_outlined),
+                                  SizedBox(width: 12),
+                                  Text('完整检查歌曲'),
+                                ],
+                              ),
+                            ),
+                            if (canChange)
                               const PopupMenuItem(
                                 value: 'edit',
                                 child: Row(
@@ -1466,7 +1869,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                                 ],
                               ),
                             ),
-                            if (!doc.readOnly) ...[
+                            if (canChange) ...[
                               const PopupMenuDivider(),
                               const PopupMenuItem(
                                 value: 'delete',
@@ -1538,7 +1941,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 ? Duration.zero
                 : const Duration(milliseconds: 180),
             child: files.isEmpty
-                ? Center(child: Text(_scanning ? '正在查找音乐…' : '当前范围没有匹配的音乐'))
+                ? _scanning
+                      ? const _ScanSkeleton()
+                      : const Center(child: Text('当前范围没有匹配的音乐'))
                 : ListView.builder(
                     key: const PageStorageKey('device-music'),
                     padding: const EdgeInsets.only(bottom: 88),
@@ -1733,9 +2138,19 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   ],
                 ),
                 Text(
-                  !stopping && itemProgress != null
-                      ? '当前歌曲 ${(itemProgress.clamp(0.0, 1.0) * 100).round()}%'
-                      : ' ',
+                  stopping
+                      ? ' '
+                      : [
+                          if (itemProgress != null)
+                            '当前歌曲 ${(itemProgress.clamp(0.0, 1.0) * 100).round()}%',
+                          if (progress.availableBytes case final bytes?)
+                            '可用 ${formatBytes(bytes)}',
+                          if (progress.etaSeconds case final seconds?)
+                            seconds < 60
+                                ? '约 $seconds 秒'
+                                : '约 ${(seconds / 60).ceil()} 分钟',
+                          ' ',
+                        ].join('  ').trimRight(),
                   style: figures,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -1826,6 +2241,30 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                     ),
                   ),
                   const SizedBox(width: 6),
+                  if (widget.app.folderQueue.items.isNotEmpty)
+                    IconButton(
+                      tooltip: '同步任务',
+                      icon: const Icon(Icons.list_alt_rounded),
+                      onPressed: () => showFolderQueue(
+                        context,
+                        widget.app.folderQueue,
+                        (job) => _resumeFolders([job]),
+                      ),
+                    ),
+                  if (_batchCandidates().length > 1 && !checking)
+                    ListenableBuilder(
+                      listenable: _tabs,
+                      builder: (_, _) => _tabs.index == 0
+                          ? IconButtonM3E(
+                              size: IconButtonM3ESize.sm,
+                              tooltip: '批量同步歌单',
+                              icon: const Icon(Icons.playlist_play_rounded),
+                              onPressed: checking || _disconnected
+                                  ? null
+                                  : _chooseBatch,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   IconButtonM3E(
                     size: IconButtonM3ESize.sm,
                     isSelected: _scanning,
@@ -1848,21 +2287,57 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 ],
               ),
             ),
-            if (_disconnected)
+            if (widget.app.interruptedFolders.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.usb_off_rounded),
+                title: Text('${widget.app.interruptedFolders.length} 个任务等待恢复'),
+                subtitle: Text(
+                  _disconnected ? '重新连接后可继续，已写入的歌曲会重新核对' : '继续前将核对文件夹和歌单设置',
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '结束任务',
+                      onPressed: () =>
+                          setState(() => widget.app.interruptedFolders = []),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                    FilledButton(
+                      onPressed: checking || _scanning
+                          ? null
+                          : _disconnected
+                          ? widget.onSwitchDevice
+                          : () => _resumeFolders(widget.app.interruptedFolders),
+                      child: Text(_disconnected ? '重新连接' : '继续'),
+                    ),
+                  ],
+                ),
+              )
+            else if (_disconnected)
               const ListTile(
                 leading: Icon(Icons.usb_off),
                 title: Text('设备已断开，可以切换设备'),
               ),
+            if (!_disconnected && widget.root.writeBlockReason != null)
+              ListTile(
+                leading: const Icon(Icons.lock_outline_rounded),
+                title: const Text('设备只读'),
+                subtitle: Text(widget.root.writeBlockReason!),
+              ),
             if (!_disconnected && (!checking || _scanning) && !_scanComplete)
               _scanStatus(context),
-            if (widget.root.isSaf || _hasUnreadable)
+            if (_hasUnreadable && !_disconnected)
+              ListTile(
+                leading: const Icon(Icons.folder_off_outlined),
+                title: Text('${_scanIssues.length} 个文件夹未完整读取'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _showScanIssues,
+              )
+            else if (widget.root.isSaf)
               Padding(
                 padding: const EdgeInsets.all(8),
-                child: Text(
-                  _hasUnreadable
-                      ? '部分目录无法读取，可检查设备连接或授权后重扫'
-                      : '显示系统已授权范围内的歌单和音乐',
-                ),
+                child: const Text('显示系统已授权范围内的歌单和音乐'),
               ),
             ValueListenableBuilder<SyncProgress?>(
               valueListenable: widget.app.syncProgressListenable,
@@ -1892,7 +2367,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       ],
                     ),
                   ),
-                  if (!checking && !_disconnected)
+                  if (!checking &&
+                      !_disconnected &&
+                      widget.root.writeBlockReason == null)
                     Positioned(
                       right: 18,
                       bottom: 16,
@@ -1910,6 +2387,40 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       );
     },
   );
+}
+
+class _ScanSkeleton extends StatelessWidget {
+  const _ScanSkeleton();
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.surfaceContainerHighest;
+    return ExcludeSemantics(
+      child: ListView.builder(
+        itemCount: 4,
+        physics: const NeverScrollableScrollPhysics(),
+        itemBuilder: (context, index) => ListTile(
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          title: FractionallySizedBox(
+            alignment: Alignment.centerLeft,
+            widthFactor: index.isEven ? .5 : .68,
+            child: Divider(height: 24, thickness: 10, color: color),
+          ),
+          subtitle: FractionallySizedBox(
+            alignment: Alignment.centerLeft,
+            widthFactor: .3,
+            child: Divider(height: 20, thickness: 6, color: color),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ScanArrival extends StatefulWidget {

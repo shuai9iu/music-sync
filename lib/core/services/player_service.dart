@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -10,12 +11,17 @@ import 'package:flutter/services.dart' as services;
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
+import '../models/audio_length.dart';
+import '../utils/file_utils.dart' show formatDuration;
 import '../utils/audio_integrity.dart';
-import 'device_storage.dart';
+import 'device_audio.dart';
 import 'platform_storage_service.dart';
+import 'song_metadata.dart';
 import '../models/track.dart';
 import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
+
+export 'device_audio.dart';
 
 enum PlayLoopMode {
   sequence('顺序播放'),
@@ -32,47 +38,17 @@ class _StreamTarget {
   final Map<String, String> headers;
 }
 
-class DeviceAudio {
-  const DeviceAudio({
-    required this.folder,
-    required this.name,
-    required this.size,
-    this.title,
-    this.artist,
-    this.album = '',
-    this.coverUrl,
-    this.durationMs = 0,
-    this.sourceTrack,
-  });
-  final DeviceFolder folder;
-  final String name;
-  final int size;
-  final String? title;
-  final String? artist;
-  final String album;
-  final String? coverUrl;
-  final int durationMs;
-  final Track? sourceTrack;
-
-  Track get track => Track(
-    platformId: 'device',
-    songId: '${folder.location}/$name',
-    title: title ?? p.basenameWithoutExtension(name),
-    artists: artist == null || artist!.isEmpty ? const [] : [artist!],
-    album: album,
-    coverUrl: coverUrl,
-    durationMs: durationMs,
-  );
-}
-
 class PlayerService extends ChangeNotifier {
   PlayerService({
     required PlatformRegistry registry,
     Future<void> Function(Map<String, dynamic> state)? onPersistState,
+    AudioPlayer Function()? createAudioPlayer,
   }) : _registry = registry,
+       _createAudioPlayer = createAudioPlayer ?? AudioPlayer.new,
        _onPersistState = onPersistState;
 
   final PlatformRegistry _registry;
+  final AudioPlayer Function() _createAudioPlayer;
   final Future<void> Function(Map<String, dynamic> state)? _onPersistState;
   AudioPlayer? _player;
   HttpServer? _proxyServer;
@@ -82,7 +58,8 @@ class PlayerService extends ChangeNotifier {
   int _playSeq = 0;
   bool _hasLoadedSource = false;
   DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
-  final Map<String, String> _decryptedPreviewCache = {};
+  Directory? _temporaryPlaybackDirectory;
+  ({String id, bool vip, DateTime? signedInAt})? _playingAccount;
   final Map<String, _StreamTarget> _targets = {};
   int _seq = 0;
 
@@ -117,8 +94,93 @@ class PlayerService extends ChangeNotifier {
   Track? _currentTrack;
   bool _isPlaying = false;
   bool _isLoading = false;
-  Duration _position = Duration.zero;
+  final _clock = ValueNotifier(Duration.zero);
+  ValueListenable<Duration> get clock => _clock;
+  Duration get _position => _clock.value;
+  set _position(Duration value) => _clock.value = value;
+  String? _format;
+  String? _quality;
+  String? _failureCategory;
+  int? get averageKbps {
+    final size = _deviceQueue[_currentTrack?.uniqueKey]?.size;
+    final ms = duration.inMilliseconds;
+    if (!_mediaDurationKnown || size == null || size <= 0 || ms <= 0)
+      return null;
+    return (size * 8 / ms).round();
+  }
+
+  void Function(String, Map<String, Object?>)? onLog;
+
+  String get sourceName {
+    final id = _currentTrack?.platformId;
+    if (id == 'device') return '随身听';
+    return id == null ? '未播放' : _registry.byId(id)?.displayName ?? id;
+  }
+
+  Map<String, Object?> get diagnostics => {
+    'platform': _currentTrack?.platformId,
+    'playing': _isPlaying,
+    'loading': _isLoading,
+    'durationMs': _mediaDurationKnown ? duration.inMilliseconds : null,
+    'expectedMs': _currentTrack?.durationMs,
+    'format': _format,
+    'quality': _quality,
+    'averageKbps': averageKbps,
+    if (_failureCategory != null) 'reasonCode': _failureCategory,
+    'excerpt': excerptLabel,
+    'preview': excerptLabel != null,
+    'access': _error != null
+        ? 'failed'
+        : !_hasLoadedSource
+        ? 'pending'
+        : excerptLabel != null
+        ? 'preview'
+        : _mediaDurationKnown
+        ? 'measured'
+        : 'unknown',
+    'loaded': _hasLoadedSource,
+    'temporary':
+        _temporaryPlaybackDirectory != null || _temporaryDeviceAudio != null,
+    'local': _currentTrack?.platformId == 'device',
+    'failed': _error != null,
+  };
+
+  String get mediaLabel => [
+    sourceName,
+    if (_format != null) _format,
+    if (_quality != null) _quality,
+    if (averageKbps case final kbps?) '约 $kbps kbps',
+  ].join(' · ');
+
+  Future<void> accountChanged() async {
+    if (!canRefreshPlaybackAccess || (!_hasLoadedSource && !_isLoading)) return;
+    final adapter = _registry.byId(_currentTrack!.platformId);
+    if (_accountFor(adapter) == _playingAccount) return;
+    ++_playSeq;
+    _playCancelToken?.cancel('account_changed');
+    _targets.clear();
+    _format = null;
+    _quality = null;
+    final old = _temporaryPlaybackDirectory;
+    _temporaryPlaybackDirectory = null;
+    _hasLoadedSource = false;
+    _isLoading = false;
+    _isPlaying = false;
+    _failureCategory = 'account_changed';
+    _error = '账号已变化，点击播放重新获取音源';
+    notifyListeners();
+    try {
+      await _player?.stop();
+    } catch (_) {
+      await _resetPlayer();
+    } finally {
+      await _discardTemporaryAudio(old);
+    }
+  }
+
   Duration _duration = Duration.zero;
+  bool _explicitTrial = false;
+  bool _mediaDurationKnown = false;
   String? _lyrics;
   String? _error;
 
@@ -138,6 +200,57 @@ class PlayerService extends ChangeNotifier {
   String? get lyrics => _lyrics;
   String? get error => _error;
 
+  String? get excerptLabel {
+    final track = _currentTrack;
+    if (track == null) return null;
+    final catalogue = _deviceMetadataTracks[track.uniqueKey] ?? track;
+    final actual = _mediaDurationKnown ? _duration.inMilliseconds : 0;
+    final kind = classifyAudio(
+      catalogue,
+      actual,
+      providerTrial: _explicitTrial,
+    );
+    final label = switch (kind) {
+      AudioLength.preview => '试听片段',
+      AudioLength.shortened when actual < catalogue.durationMs => '音频片段',
+      _ => null,
+    };
+    return label == null || actual <= 0
+        ? label
+        : '$label · ${formatDuration(actual)}';
+  }
+
+  bool get canRefreshPlaybackAccess {
+    final track = _currentTrack;
+    return track != null &&
+        !_deviceQueue.containsKey(track.uniqueKey) &&
+        _registry.byId(track.platformId) != null;
+  }
+
+  ({String id, bool vip, DateTime? signedInAt})? _accountFor(
+    MusicPlatformAdapter? adapter,
+  ) {
+    final account = adapter?.currentAccount;
+    if (account == null) return null;
+    return (
+      id: account.userId,
+      vip: account.isVip,
+      signedInAt: account.loggedInAt,
+    );
+  }
+
+  Future<void> refreshPlaybackAccess(Track expectedTrack) async {
+    if (_isLoading ||
+        _currentTrack?.uniqueKey != expectedTrack.uniqueKey ||
+        !canRefreshPlaybackAccess)
+      return;
+    final adapter = _registry.byId(expectedTrack.platformId);
+    await playTrack(
+      expectedTrack,
+      refreshAccess: adapter is PlaybackAccessSource,
+    );
+  }
+
   void cycleLoopMode() {
     final values = PlayLoopMode.values;
     _loopMode = values[(_loopMode.index + 1) % values.length];
@@ -146,12 +259,18 @@ class PlayerService extends ChangeNotifier {
   }
 
   Map<String, dynamic> exportState() {
+    final start = (_queueIndex - 250)
+        .clamp(0, max(0, _queue.length - 500))
+        .toInt();
     return {
-      'queue': _queue.take(500).map((t) => t.toJson()).toList(),
-      'queueIndex': _queueIndex,
+      'queue': _queue.skip(start).take(500).map((t) => t.toJson()).toList(),
+      'queueIndex': _queueIndex - start,
+      'queueSource': _queueSource,
       'loopMode': _loopMode.name,
       'positionMs': _position.inMilliseconds,
       'durationMs': _duration.inMilliseconds,
+      'mediaDurationKnown': _mediaDurationKnown,
+      'explicitTrial': _explicitTrial,
     };
   }
 
@@ -185,21 +304,33 @@ class PlayerService extends ChangeNotifier {
       ..clear()
       ..addAll(restoredQueue);
     _queueIndex = idx;
+    _queueSource = state['queueSource']?.toString();
     _loopMode = loop;
     _currentTrack = track;
     _position = Duration(milliseconds: posMs);
     _duration = Duration(milliseconds: durMs > 0 ? durMs : track.durationMs);
+    final savedDurationKnown = state['mediaDurationKnown'];
+    // Older builds stored the player's measured duration without the flag.
+    // A shorter saved duration can only have come from the audio source.
+    _mediaDurationKnown = savedDurationKnown is bool
+        ? savedDurationKnown
+        : durMs > 0 &&
+              durMs + durationTolerance(track.durationMs) < track.durationMs;
+    _explicitTrial = state['explicitTrial'] == true;
     _isPlaying = false;
     _isLoading = false;
     _hasLoadedSource = false;
+    _failureCategory = null;
     _error = null;
     notifyListeners();
 
+    final sequence = ++_playSeq;
     final adapter = _registry.byId(track.platformId);
     adapter
         ?.fetchLyrics(track)
         .then((lrc) {
-          if (_currentTrack?.uniqueKey == track.uniqueKey) {
+          if (sequence == _playSeq &&
+              _currentTrack?.uniqueKey == track.uniqueKey) {
             _lyrics = lrc;
             notifyListeners();
           }
@@ -229,16 +360,16 @@ class PlayerService extends ChangeNotifier {
 
   AudioPlayer _ensurePlayer() {
     if (_player != null) return _player!;
-    final player = AudioPlayer();
+    final player = _createAudioPlayer();
     _posSub = player.onPositionChanged.listen((d) {
       if (_isLoading) return;
       _position = d;
-      notifyListeners();
       _persistStateThrottled();
     });
     _durSub = player.onDurationChanged.listen((d) {
       if (_isLoading) return;
       _duration = d;
+      _mediaDurationKnown = d > Duration.zero;
       notifyListeners();
     });
     _stateSub = player.onPlayerStateChanged.listen((s) {
@@ -275,9 +406,9 @@ class PlayerService extends ChangeNotifier {
     final old = _player;
     _hasLoadedSource = false;
     _player = null;
-    try {
-      await old?.dispose();
-    } catch (_) {}
+    final directory = _temporaryPlaybackDirectory;
+    _temporaryPlaybackDirectory = null;
+    await _disposePlayerAudio(old, directory);
   }
 
   final _deviceQueue = <String, DeviceAudio>{};
@@ -294,6 +425,27 @@ class PlayerService extends ChangeNotifier {
         await temporary.delete();
       } catch (_) {}
     }
+  }
+
+  static Future<void> _discardTemporaryAudio(Directory? directory) async {
+    if (directory == null) return;
+    try {
+      await directory.delete(recursive: true);
+    } on FileSystemException {
+      // The player may still be releasing the file during shutdown.
+    }
+  }
+
+  static Future<void> _disposePlayerAudio(
+    AudioPlayer? player,
+    Directory? directory,
+  ) async {
+    try {
+      await player?.dispose();
+    } catch (_) {
+      // Shutdown should also clean up the temporary file if the player fails.
+    }
+    await _discardTemporaryAudio(directory);
   }
 
   Future<void> closeDevicePlayback() async {
@@ -339,6 +491,34 @@ class PlayerService extends ChangeNotifier {
       queue: queue.map((item) => item.track).toList(),
       sourceLabel: sourceLabel ?? '设备音乐',
     );
+  }
+
+  Future<void> _loadDeviceLyrics(DeviceAudio audio, int sequence) async {
+    String? lyrics;
+    final name = '${p.basenameWithoutExtension(audio.name)}.lrc';
+    try {
+      final bytes = await audio.folder.readRange(name, 0, 512 * 1024);
+      if (bytes != null) lyrics = SongMetadataSources.lrc(utf8.decode(bytes));
+    } catch (_) {
+      // Browsing a missing or unreadable sidecar does not interrupt audio.
+    }
+    if (sequence != _playSeq) return;
+    if (lyrics == null) {
+      final metadataTrack = _deviceMetadataTracks[audio.track.uniqueKey];
+      final adapter = metadataTrack == null
+          ? null
+          : _registry.byId(metadataTrack.platformId);
+      try {
+        if (metadataTrack != null && adapter != null)
+          lyrics = await adapter.fetchLyrics(metadataTrack);
+      } catch (_) {
+        return;
+      }
+    }
+    if (sequence == _playSeq && lyrics != null) {
+      _lyrics = lyrics;
+      notifyListeners();
+    }
   }
 
   Future<Source> _deviceSource(DeviceAudio audio, int playSequence) async {
@@ -486,7 +666,7 @@ class PlayerService extends ChangeNotifier {
 
       final upstreamResp = await upstreamReq.close();
       debugPrint(
-        '[PlayerProxy] ${req.method} ${req.uri.path} -> ${upstreamResp.statusCode} '
+        '[PlayerProxy] ${req.method} -> ${upstreamResp.statusCode} '
         'ct=${upstreamResp.headers.contentType}',
       );
       req.response.statusCode = upstreamResp.statusCode;
@@ -541,10 +721,14 @@ class PlayerService extends ChangeNotifier {
     List<Track>? queue,
     String? sourceLabel,
     Duration startPosition = Duration.zero,
+    bool refreshAccess = false,
   }) async {
     final adapter = _registry.byId(track.platformId);
     final deviceAudio = _deviceQueue[track.uniqueKey];
     if (adapter == null && deviceAudio == null) return;
+    if (refreshAccess &&
+        (deviceAudio != null || adapter is! PlaybackAccessSource))
+      return;
 
     if (queue != null && queue.isNotEmpty) {
       _queueSource = sourceLabel ?? adapter?.displayName;
@@ -575,15 +759,27 @@ class PlayerService extends ChangeNotifier {
     _playCancelToken = cancelToken;
 
     _currentTrack = track;
+    _targets.clear();
+    _format = deviceAudio == null
+        ? null
+        : p.extension(deviceAudio.name).replaceFirst('.', '').toUpperCase();
+    _quality = null;
     _isLoading = true;
     _hasLoadedSource = false;
+    _failureCategory = null;
     _error = null;
     _position = startPosition;
     _duration = Duration(milliseconds: track.durationMs);
+    _explicitTrial = false;
+    _mediaDurationKnown = false;
     _lyrics = null;
     notifyListeners();
     _persistStateNow();
 
+    final account = _accountFor(adapter);
+    _playingAccount = account;
+    final timer = Stopwatch()..start();
+    Directory? pendingTemporaryAudio;
     try {
       final player = _ensurePlayer();
       await player.setAudioContext(
@@ -596,78 +792,56 @@ class PlayerService extends ChangeNotifier {
         ),
       );
       await player.stop();
-
+      if (mySeq != _playSeq) return;
+      final oldDirectory = _temporaryPlaybackDirectory;
+      _temporaryPlaybackDirectory = null;
+      await _discardTemporaryAudio(oldDirectory);
+      if (mySeq != _playSeq) return;
       await _clearDeviceStream();
       if (mySeq != _playSeq) return;
       if (deviceAudio != null) {
         final source = await _deviceSource(deviceAudio, mySeq);
         if (mySeq != _playSeq) return;
         await player.play(source);
+        if (mySeq != _playSeq) return;
         if (startPosition > Duration.zero) await player.seek(startPosition);
+        if (mySeq != _playSeq) return;
         _hasLoadedSource = true;
         _isLoading = false;
         final actualDuration = await player.getDuration();
         if (mySeq == _playSeq && actualDuration != null) {
           _duration = actualDuration;
+          _mediaDurationKnown = actualDuration > Duration.zero;
         }
-        final metadataTrack = _deviceMetadataTracks[track.uniqueKey];
-        final metadataAdapter = metadataTrack == null
-            ? null
-            : _registry.byId(metadataTrack.platformId);
-        if (metadataTrack != null && metadataAdapter != null) {
-          metadataAdapter
-              .fetchLyrics(metadataTrack)
-              .then((lyrics) {
-                if (_currentTrack?.uniqueKey == track.uniqueKey) {
-                  _lyrics = lyrics;
-                  notifyListeners();
-                }
-              })
-              .catchError((_) {});
-        }
+        unawaited(_loadDeviceLyrics(deviceAudio, mySeq));
         notifyListeners();
         return;
       }
       if (adapter == null) return;
 
-      final cachedPath = _decryptedPreviewCache[track.uniqueKey];
-      if (cachedPath != null && await File(cachedPath).exists()) {
-        adapter
-            .fetchLyrics(track)
-            .then((lrc) {
-              if (_currentTrack?.uniqueKey == track.uniqueKey) {
-                _lyrics = lrc;
-                notifyListeners();
-              }
-            })
-            .catchError((_) {});
-        try {
-          await player.play(DeviceFileSource(cachedPath));
-          if (startPosition > Duration.zero) {
-            await player.seek(startPosition);
-          }
-          _hasLoadedSource = true;
-          _isLoading = false;
-          notifyListeners();
-          return;
-        } catch (_) {
-          // Evict broken cached file and re-resolve/re-download cleanly.
-          _decryptedPreviewCache.remove(track.uniqueKey);
-          await _resetPlayer();
-          if (mySeq != _playSeq) return;
+      final stream = refreshAccess
+          ? await (adapter as PlaybackAccessSource).refreshPlaybackSource(track)
+          : await adapter.resolveTrackStream(track, AudioQuality.standard);
+      if (mySeq != _playSeq) return;
+      if (refreshAccess) {
+        final uri = Uri.tryParse(stream.url);
+        if (stream.decryptKey != null ||
+            uri == null ||
+            !uri.hasAuthority ||
+            uri.userInfo.isNotEmpty ||
+            !const {'https', 'http'}.contains(uri.scheme)) {
+          throw PlatformException('当前账号未获得可用的播放源');
         }
       }
-
-      final stream = await adapter.resolveTrackStream(
-        track,
-        AudioQuality.standard,
-      );
-      if (mySeq != _playSeq) return;
+      _explicitTrial = stream.isTrial;
+      _quality = stream.actualQuality.shortLabel;
+      _format = stream.extension.replaceFirst('.', '').toUpperCase();
 
       adapter
           .fetchLyrics(track)
           .then((lrc) {
-            if (_currentTrack?.uniqueKey == track.uniqueKey) {
+            if (mySeq == _playSeq &&
+                _currentTrack?.uniqueKey == track.uniqueKey) {
               _lyrics = lrc;
               notifyListeners();
             }
@@ -678,6 +852,7 @@ class PlayerService extends ChangeNotifier {
         final tempDir = await Directory.systemTemp.createTemp(
           'music_sync_play_',
         );
+        pendingTemporaryAudio = tempDir;
         final rawPath = p.join(tempDir.path, 'preview${stream.extension}');
         final directDio = _ensureDirectDio();
         try {
@@ -714,11 +889,10 @@ class PlayerService extends ChangeNotifier {
         if (startPosition > Duration.zero) {
           await activePlayer.seek(startPosition);
         }
+        if (mySeq != _playSeq) return;
+        _temporaryPlaybackDirectory = tempDir;
+        pendingTemporaryAudio = null;
         _hasLoadedSource = true;
-        if (_decryptedPreviewCache.length >= 24) {
-          _decryptedPreviewCache.remove(_decryptedPreviewCache.keys.first);
-        }
-        _decryptedPreviewCache[track.uniqueKey] = finalPath;
       } else {
         final localUrl = await _registerStreamProxy(
           stream.url,
@@ -727,16 +901,39 @@ class PlayerService extends ChangeNotifier {
         );
         if (mySeq != _playSeq) return;
         final activePlayer = _ensurePlayer();
-        await activePlayer.play(UrlSource(localUrl));
-        if (startPosition > Duration.zero) {
-          await activePlayer.seek(startPosition);
+        final source = UrlSource(localUrl);
+        if (stream.previewDurationLimit != null) {
+          await activePlayer.setSource(source);
+          if (mySeq != _playSeq) return;
+          final preparedDuration = await activePlayer.getDuration();
+          if (mySeq != _playSeq) return;
+          if (!stream.permitsPreparedPreview(preparedDuration)) {
+            await activePlayer.stop();
+            if (mySeq == _playSeq) await _clearDeviceStream();
+            throw PlatformException('这首歌的试听请在官方客户端中播放');
+          }
+          if (startPosition > Duration.zero &&
+              startPosition < preparedDuration!) {
+            await activePlayer.seek(startPosition);
+          }
+          if (mySeq != _playSeq) return;
+          await activePlayer.resume();
+        } else {
+          await activePlayer.play(source);
+          if (startPosition > Duration.zero && mySeq == _playSeq) {
+            await activePlayer.seek(startPosition);
+          }
         }
+        if (mySeq != _playSeq) return;
         _hasLoadedSource = true;
       }
       final actualDuration = await player.getDuration();
       if (mySeq == _playSeq && actualDuration != null) {
         _duration = actualDuration;
+        _mediaDurationKnown = actualDuration > Duration.zero;
       }
+      if (mySeq != _playSeq) return;
+      _playingAccount = account;
       _isLoading = false;
       notifyListeners();
     } catch (e) {
@@ -744,7 +941,27 @@ class PlayerService extends ChangeNotifier {
       if (e is DioException && CancelToken.isCancel(e)) return;
       _isLoading = false;
       _isPlaying = false;
-      if (e is PlatformException) {
+      _failureCategory = switch (e) {
+        DioException() when e.response?.statusCode == 401 => 'login',
+        DioException() when e.response?.statusCode == 403 => 'access',
+        DioException() => 'network',
+        TimeoutException() => 'timeout',
+        SocketException() => 'connection',
+        FileSystemException() => 'storage',
+        PlatformException() => 'platform',
+        _ => 'player',
+      };
+      if (e is DioException) {
+        _error = switch (e.response?.statusCode) {
+          401 => '登录已失效，请重新登录',
+          403 => '当前账号没有播放权限，或播放链接已过期',
+          _ => '无法连接音乐平台，请检查网络后重试',
+        };
+      } else if (e is TimeoutException || e is SocketException) {
+        _error = '连接超时，请检查网络或设备后重试';
+      } else if (e is FileSystemException) {
+        _error = '无法读取音频文件，请检查设备连接和文件权限';
+      } else if (e is PlatformException) {
         _error = e.message;
       } else if (e is services.PlatformException) {
         await _resetPlayer();
@@ -757,14 +974,34 @@ class PlayerService extends ChangeNotifier {
           await _resetPlayer();
           _error = '播放流加载失败，请检查网络连接或稍后重试';
         } else {
-          _error = msg;
+          _error = deviceAudio == null ? '音源加载失败，请重试' : '设备音频无法播放，请检查文件是否损坏';
         }
       }
       notifyListeners();
+    } finally {
+      if (mySeq == _playSeq) {
+        onLog?.call('playback.result', {
+          ...diagnostics,
+          'elapsedMs': timer.elapsedMilliseconds,
+        });
+      }
+      await _discardTemporaryAudio(pendingTemporaryAudio);
     }
   }
 
   Future<void> togglePlayPause() async {
+    if (_isLoading) return;
+    final track = _currentTrack;
+    if (!_isPlaying && track != null && canRefreshPlaybackAccess) {
+      final adapter = _registry.byId(track.platformId);
+      final accountChanged =
+          _hasLoadedSource && _accountFor(adapter) != _playingAccount;
+      final retry = excerptLabel != null || _error != null;
+      if (accountChanged || retry) {
+        await refreshPlaybackAccess(track);
+        return;
+      }
+    }
     if (!_hasLoadedSource) {
       final track = _currentTrack;
       if (track != null) {
@@ -791,7 +1028,6 @@ class PlayerService extends ChangeNotifier {
   Future<void> seek(Duration position) async {
     if (!_hasLoadedSource) {
       _position = position;
-      notifyListeners();
       _persistStateNow();
       return;
     }
@@ -808,10 +1044,15 @@ class PlayerService extends ChangeNotifier {
     _durSub?.cancel();
     _stateSub?.cancel();
     _completeSub?.cancel();
-    _player?.dispose();
+    ++_playSeq;
+    _playCancelToken?.cancel('player_disposed');
+    final directory = _temporaryPlaybackDirectory;
+    _temporaryPlaybackDirectory = null;
+    unawaited(_disposePlayerAudio(_player, directory));
     unawaited(_clearDeviceStream());
     _proxyServer?.close(force: true);
     _directHttp?.close(force: true);
+    _clock.dispose();
     super.dispose();
   }
 }

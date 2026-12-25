@@ -14,7 +14,8 @@ import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 import 'netease_crypto.dart';
 
-class NeteasePlatform extends MusicPlatformAdapter {
+class NeteasePlatform extends MusicPlatformAdapter
+    implements AuthorizedDownloadSource, PlaybackAccessSource {
   NeteasePlatform({Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
@@ -554,6 +555,11 @@ class NeteasePlatform extends MusicPlatformAdapter {
           (song['duration'] as num?)?.toInt() ??
           0,
       maxQualityHint: hint,
+      extra: {
+        if (song['no'] case final int number when number > 0 && number <= 65535) 'trackNumber': number,
+        if (song['publishTime'] case final int time when time > 0 && time < 253402300800000)
+          'year': DateTime.fromMillisecondsSinceEpoch(time, isUtc:true).year,
+      },
       isVip: fee == 1,
     );
   }
@@ -877,16 +883,72 @@ class NeteasePlatform extends MusicPlatformAdapter {
   }
 
   @override
+  bool get canResolveDownloads => true;
+
+  Future<Map<String, dynamic>?> _downloadMediaItem(
+    int songId,
+    AudioQuality quality,
+  ) async {
+    final result = await _eapi('/song/enhance/download/url/v1', {
+      'id': songId,
+      'level': _mapLevel(quality),
+      'encodeType': 'flac',
+      if (quality == AudioQuality.surround) 'immerseType': 'c51',
+    });
+    final data = result['data'];
+    return data is Map<String, dynamic> ? data : null;
+  }
+
+  @override
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality requested,
+  ) async {
+    final songId = int.tryParse(track.songId);
+    if (songId == null) throw PlatformException('无效网易云歌曲 ID');
+    for (final quality in requested.fallbackChain()) {
+      final item = await _downloadMediaItem(songId, quality);
+      final url = item?['url']?.toString().trim();
+      if (url == null || url.isEmpty || item?['freeTrialInfo'] != null)
+        continue;
+      if (item?['code'] case final int code when code != 200) continue;
+      final type = (item?['type']?.toString() ?? 'mp3').toLowerCase();
+      return ResolvedMediaStream(
+        url: url,
+        extension: type.startsWith('.') ? type : '.$type',
+        actualQuality: _parseLevel(
+          item?['level']?.toString() ?? _mapLevel(quality),
+          quality,
+        ),
+        expectedSize: (item?['size'] as num?)?.toInt(),
+        headers: const {'User-Agent': _userAgent},
+      );
+    }
+    throw DownloadSourceUnavailable('网易云当前账号未获得该歌曲的完整下载地址');
+  }
+
+  @override
+  Future<ResolvedMediaStream> refreshPlaybackSource(Track track) =>
+      _resolvePlayback(track, AudioQuality.standard, playbackOnly: true);
+
+  @override
   Future<ResolvedMediaStream> resolveTrackStream(
     Track track,
     AudioQuality requestedQuality,
-  ) async {
+  ) => _resolvePlayback(track, requestedQuality);
+
+  Future<ResolvedMediaStream> _resolvePlayback(
+    Track track,
+    AudioQuality requestedQuality, {
+    bool playbackOnly = false,
+  }) async {
     final songId = int.tryParse(track.songId);
     if (songId == null) {
       throw PlatformException('无效歌曲 ID: ${track.songId}');
     }
 
     var sawTrial = false;
+    ResolvedMediaStream? excerpt;
     for (final q in requestedQuality.fallbackChain()) {
       final level = _mapLevel(q);
       final params = <String, dynamic>{
@@ -905,15 +967,9 @@ class NeteasePlatform extends MusicPlatformAdapter {
       var isTrial = item?['freeTrialInfo'] != null;
 
       // Official desktop client fallback to download/url/v1 when player returns empty or trial
-      if (url.isEmpty || isTrial) {
+      if (!playbackOnly && (url.isEmpty || isTrial)) {
         try {
-          final dlRes = await _eapi('/song/enhance/download/url/v1', {
-            'id': songId,
-            'level': level,
-            'encodeType': 'flac',
-            if (q == AudioQuality.surround) 'immerseType': 'c51',
-          });
-          final dlData = dlRes['data'] as Map<String, dynamic>?;
+          final dlData = await _downloadMediaItem(songId, q);
           final dlUrl = dlData?['url']?.toString() ?? '';
           if (dlUrl.isNotEmpty && dlData?['freeTrialInfo'] == null) {
             item = dlData;
@@ -924,20 +980,31 @@ class NeteasePlatform extends MusicPlatformAdapter {
       }
 
       if (isTrial) sawTrial = true;
-      if (url.isNotEmpty && !isTrial) {
+      if (url.isNotEmpty) {
         final rawType = (item?['type']?.toString() ?? 'mp3').toLowerCase();
         final ext = rawType.startsWith('.') ? rawType : '.$rawType';
         final actualLevel = item?['level']?.toString() ?? level;
-        return ResolvedMediaStream(
+        final trial = item?['freeTrialInfo'];
+        final start = trial is Map ? trial['start'] : null;
+        final end = trial is Map ? trial['end'] : null;
+        final limit = start is num && end is num && start >= 0 && end > start &&
+                start.isFinite && end.isFinite && end - start <= 600
+            ? Duration(milliseconds: ((end - start) * 1000).round())
+            : null;
+        final stream = ResolvedMediaStream(
           url: url,
           extension: ext,
           actualQuality: _parseLevel(actualLevel, q),
           headers: const {'User-Agent': _userAgent},
           expectedSize: (item?['size'] as num?)?.toInt(),
-          isTrial: false,
+          isTrial: isTrial,
+          previewDurationLimit: limit,
         );
+        if (!isTrial) return stream;
+        if (limit != null) excerpt ??= stream;
       }
     }
+    if (excerpt != null) return excerpt;
 
     if (sawTrial || track.isVip) {
       throw PlatformException(

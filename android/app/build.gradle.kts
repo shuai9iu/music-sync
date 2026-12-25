@@ -12,6 +12,13 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "29.0.14206865"
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

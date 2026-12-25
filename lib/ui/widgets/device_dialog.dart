@@ -28,3 +28,59 @@ Future<T?> showDeviceDialog<T>({
     },
   );
 }
+
+Future<void> showDeviceList({
+  required BuildContext context,
+  required String title,
+  required IconData icon,
+  required Widget Function(BuildContext, ScrollController?) content,
+  required List<Widget> Function(BuildContext) actions,
+}) {
+  if (MediaQuery.sizeOf(context).width >= 600) {
+    return showDeviceDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(icon),
+        title: Text(title),
+        content: content(ctx, null),
+        actions: actions(ctx),
+      ),
+    );
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (ctx) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: .76,
+      minChildSize: .5,
+      maxChildSize: .94,
+      builder: (context, scroll) => SafeArea(
+        child: Column(
+          children: [
+            ListTile(
+              leading: Icon(icon),
+              title: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+            ),
+            Expanded(child: content(ctx, scroll)),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                children: actions(ctx),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}

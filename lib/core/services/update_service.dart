@@ -340,7 +340,7 @@ class UpdateService {
       if (latest == null || latestVersion == null) return null;
 
       final tag = latest['tag_name']?.toString().trim() ?? '';
-      final htmlUrl = latest['html_url']?.toString().trim() ?? releasesUrl;
+
       final name = latest['name']?.toString().trim() ?? tag;
       final body = latest['body']?.toString().trim() ?? '';
       final rawAssets = latest['assets'];
@@ -363,7 +363,7 @@ class UpdateService {
           version: latestVersion,
           name: name,
           body: body,
-          htmlUrl: htmlUrl.isEmpty ? releasesUrl : htmlUrl,
+          htmlUrl: '$releasesUrl/tag/${Uri.encodeComponent(tag)}',
           hasUpdate: isNewerVersion(latestVersion, currentVersion),
           assets: assets,
         ),
@@ -395,10 +395,6 @@ class UpdateService {
       final entry = match.group(1) ?? '';
       final title = _firstElementText(entry, 'title');
       final id = _firstElementText(entry, 'id');
-      final link = RegExp(
-        r'<link\b[^>]*\bhref="([^"]+)"',
-        caseSensitive: false,
-      ).firstMatch(entry)?.group(1);
       final tag = _releaseTagFromAtom(title: title, id: id);
       final version = _normalizedVersion(tag);
       if (version == null) continue;
@@ -407,7 +403,7 @@ class UpdateService {
       }
 
       final content = _firstElementText(entry, 'content');
-      final href = _decodeXmlEntities(link ?? '').trim();
+
       final body = _htmlToText(_decodeXmlEntities(content)).trim();
       latestVersion = version;
       latest = ReleaseInfo(
@@ -415,7 +411,7 @@ class UpdateService {
         version: version,
         name: tag,
         body: body,
-        htmlUrl: href.isEmpty ? releasesUrl : href,
+        htmlUrl: '$releasesUrl/tag/${Uri.encodeComponent(tag)}',
         hasUpdate: isNewerVersion(version, currentVersion),
       );
     }
@@ -540,6 +536,54 @@ class UpdateService {
     return value;
   }
 
+  // Mirror metadata is for discovery only. Pin the package to a digest
+  // received directly from the repository before using either download route.
+  static final _confirmed = <String, ReleaseAsset>{};
+
+  static Future<ReleaseAsset?> _trustedAsset(ReleaseInfo release) async {
+    final asset = release.preferredAsset;
+    if (asset == null ||
+        !RegExp(r'^[a-zA-Z0-9_-]+[.](apk|zip|tar[.]gz)$')
+            .hasMatch(asset.name) ||
+        !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$').hasMatch(release.tagName))
+      return null;
+    final expected = '$releasesUrl/download/${release.tagName}/${asset.name}';
+    if (asset.downloadUrl != expected) return null;
+    if (!release.mirrorRecommended && asset.sha256 != null) return asset;
+    if (_confirmed.containsKey(expected)) return _confirmed[expected];
+    final dio = _buildMetadataDio(
+      connectTimeout: const Duration(seconds: 5),
+      receiveTimeout: const Duration(seconds: 8),
+    );
+    try {
+      final response = await dio.get<Map<String, dynamic>>(
+        'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
+        options: Options(followRedirects: false),
+      );
+      final data = response.data;
+      if (response.statusCode != 200 ||
+          data == null ||
+          data['tag_name'] != release.tagName ||
+          data['draft'] != false ||
+          data['assets'] is! List)
+        return null;
+      for (final raw
+          in (data['assets'] as List).whereType<Map<String, dynamic>>()) {
+        final value = ReleaseAsset.fromJson(raw);
+        if (value.downloadUrl == expected &&
+            value.name == asset.name &&
+            value.sha256 != null) {
+          return _confirmed[expected] = value;
+        }
+      }
+    } catch (_) {
+      return null;
+    } finally {
+      dio.close();
+    }
+    return null;
+  }
+
   static Future<String?> findDownloadedUpdate(
     ReleaseInfo release, {
     String? targetDirectory,
@@ -548,7 +592,9 @@ class UpdateService {
     if (asset == null || asset.name.isEmpty) return null;
     final directory = await _updateDownloadDirectory(targetDirectory);
     final file = File(p.join(directory.path, p.basename(asset.name)));
-    if (await file.exists() && await _verifyUpdateFile(file, asset)) {
+    if (!await file.exists()) return null;
+    final trusted = await _trustedAsset(release);
+    if (trusted != null && await _verifyUpdateFile(file, trusted)) {
       return file.path;
     }
     return null;
@@ -565,9 +611,10 @@ class UpdateService {
     Duration slowCheckInterval = const Duration(seconds: 1),
     double minSpeedBytesPerSecond = 32 * 1024,
   }) async {
-    final asset = release.preferredAsset;
-    if (asset == null || asset.name.isEmpty || asset.downloadUrl.isEmpty) {
-      throw StateError('当前平台没有可下载的更新包');
+    final asset = await _trustedAsset(release);
+    if (cancelToken?.isCancelled == true) throw const UpdateDownloadCancelled();
+    if (asset == null) {
+      throw StateError('无法从 GitHub 确认更新包的来源和校验值，请稍后重试或前往发布页');
     }
     final directory = await _updateDownloadDirectory(targetDirectory);
     await directory.create(recursive: true);
@@ -658,6 +705,8 @@ class UpdateService {
             ),
           );
           final valid = await _verifyUpdateFile(partFile, asset);
+          if (cancelToken?.isCancelled == true)
+            throw const UpdateDownloadCancelled();
           if (!valid) {
             try {
               await partFile.delete();
@@ -838,7 +887,7 @@ class UpdateService {
 
       final totalBytes =
           asset.size ?? (contentLength > 0 ? baseOffset + contentLength : 0);
-      final sink = partFile.openSync(
+      final sink = await partFile.open(
         mode: isAppend ? FileMode.append : FileMode.write,
       );
       var received = baseOffset;
@@ -885,7 +934,7 @@ class UpdateService {
               throw const UpdateDownloadCancelled();
             }
             if (slowAbort) break;
-            sink.writeFromSync(chunk);
+            await sink.writeFrom(chunk);
             received += chunk.length;
             final now = DateTime.now();
             final emitElapsed = now.difference(lastEmitTime).inMilliseconds;
@@ -906,7 +955,7 @@ class UpdateService {
               lastEmitTime = now;
             }
           }
-          sink.flushSync();
+          await sink.flush();
         } catch (_) {
           if (userCancelToken?.isCancelled == true) {
             throw const UpdateDownloadCancelled();
@@ -916,7 +965,7 @@ class UpdateService {
         }
       } finally {
         monitor.cancel();
-        sink.closeSync();
+        await sink.close();
       }
 
       if (userCancelToken?.isCancelled == true) {
@@ -976,11 +1025,9 @@ class UpdateService {
         }
       }
       final expectedSha = asset.sha256;
-      if (expectedSha != null && expectedSha.isNotEmpty) {
-        final actual = (await sha256.bind(file.openRead()).first).toString();
-        if (actual.toLowerCase() != expectedSha.toLowerCase()) return false;
-      }
-      return true;
+      if (expectedSha == null || expectedSha.length != 64) return false;
+      final actual = (await sha256.bind(file.openRead()).first).toString();
+      return actual == expectedSha.toLowerCase();
     } catch (_) {
       return false;
     }

@@ -82,22 +82,27 @@ class _ExpressivePolygonPlayButtonState
   );
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.isPlaying && !widget.isLoading) {
-      _spinCtrl.repeat();
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _animate();
   }
 
   @override
   void didUpdateWidget(covariant ExpressivePolygonPlayButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying != oldWidget.isPlaying) {
-      if (widget.isPlaying) {
-        _morphCtrl.forward();
-      } else {
-        _morphCtrl.reverse();
-      }
+    _animate();
+  }
+
+  void _animate() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _spinCtrl.stop();
+      _morphCtrl.value = widget.isPlaying ? 1 : 0;
+      return;
+    }
+    if (widget.isPlaying && !_morphCtrl.isForwardOrCompleted) {
+      _morphCtrl.forward();
+    } else if (!widget.isPlaying && _morphCtrl.isForwardOrCompleted) {
+      _morphCtrl.reverse();
     }
     if (widget.isPlaying && !widget.isLoading) {
       if (!_spinCtrl.isAnimating) _spinCtrl.repeat();
@@ -128,52 +133,56 @@ class _ExpressivePolygonPlayButtonState
         width: targetSize,
         height: targetSize,
         child: Center(
-          child: AnimatedBuilder(
-            animation: Listenable.merge([_morphCtrl, _spinCtrl]),
-            builder: (context, child) {
-              final reduceMotion = MediaQuery.disableAnimationsOf(context);
-              final t = reduceMotion
-                  ? (widget.isPlaying ? 1.0 : 0.0)
-                  : Curves.easeOutBack
-                        .transform(_morphCtrl.value)
-                        .clamp(0.0, 1.0);
-              final rot = reduceMotion ? 0.0 : _spinCtrl.value * math.pi * 2;
-              final shape = ExpressivePolygonShapeBorder(
-                morph: _morph,
-                progress: t,
-                rotation: rot * t,
-              );
-              return Material(
-                color: bg,
-                shape: shape,
-                clipBehavior: Clip.antiAlias,
-                elevation: widget.isPlaying ? 2 : 0,
-                child: InkWell(
-                  onTap: widget.isLoading ? null : widget.onPressed,
-                  customBorder: shape,
-                  child: SizedBox(
-                    width: widget.size,
-                    height: widget.size,
-                    child: child,
-                  ),
-                ),
-              );
-            },
-            child: Center(
-              child: widget.isLoading
-                  ? LoadingIndicatorM3E(
-                      color: fg,
-                      constraints: BoxConstraints.tight(
-                        Size(widget.size * 0.45, widget.size * 0.45),
-                      ),
-                    )
-                  : Icon(
-                      widget.isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      size: widget.size * 0.50,
-                      color: fg,
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_morphCtrl, _spinCtrl]),
+              builder: (context, child) {
+                final reduceMotion = MediaQuery.disableAnimationsOf(context);
+                final t = reduceMotion
+                    ? (widget.isPlaying ? 1.0 : 0.0)
+                    : Curves.easeOutBack
+                          .transform(_morphCtrl.value)
+                          .clamp(0.0, 1.0);
+                final rot = reduceMotion ? 0.0 : _spinCtrl.value * math.pi * 2;
+                final shape = ExpressivePolygonShapeBorder(
+                  morph: _morph,
+                  progress: t,
+                  rotation: rot * t,
+                );
+                return Material(
+                  // Only the explicit polygon morph should interpolate the shape.
+                  animationDuration: Duration.zero,
+                  color: bg,
+                  shape: shape,
+                  clipBehavior: Clip.antiAlias,
+                  elevation: widget.isPlaying ? 2 : 0,
+                  child: InkWell(
+                    onTap: widget.isLoading ? null : widget.onPressed,
+                    customBorder: shape,
+                    child: SizedBox(
+                      width: widget.size,
+                      height: widget.size,
+                      child: child,
                     ),
+                  ),
+                );
+              },
+              child: Center(
+                child: widget.isLoading
+                    ? LoadingIndicatorM3E(
+                        color: fg,
+                        constraints: BoxConstraints.tight(
+                          Size(widget.size * 0.45, widget.size * 0.45),
+                        ),
+                      )
+                    : Icon(
+                        widget.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: widget.size * 0.50,
+                        color: fg,
+                      ),
+              ),
             ),
           ),
         ),

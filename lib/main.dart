@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 
 import 'app/app_state.dart';
+import 'app/cli_server.dart';
 import 'app/theme.dart';
 import 'ui/home_shell.dart';
 
@@ -22,16 +24,33 @@ class MusicSyncApp extends StatefulWidget {
 
 class _MusicSyncAppState extends State<MusicSyncApp> {
   late final AppState _appState;
+  MusicSyncCliServer? _cliServer;
 
   @override
   void initState() {
     super.initState();
     _appState = widget.appState ?? AppState();
-    _appState.init();
+    unawaited(_initialize());
+  }
+
+  Future<void> _initialize() async {
+    await _appState.init();
+    if (!mounted || widget.appState != null) return;
+    try {
+      final server = await MusicSyncCliServer.start(_appState);
+      if (mounted) {
+        _cliServer = server;
+      } else {
+        await server?.close();
+      }
+    } catch (error) {
+      debugPrint('Music Sync CLI: ${error.runtimeType}');
+    }
   }
 
   @override
   void dispose() {
+    unawaited(_cliServer?.close());
     if (widget.appState == null) {
       _appState.dispose();
     }

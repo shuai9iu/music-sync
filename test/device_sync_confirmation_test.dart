@@ -83,6 +83,53 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'failure details are folded and one song can be selected for retry',
+    (tester) async {
+      Set<String>? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                selected = await showDialog<Set<String>>(
+                  context: context,
+                  builder: (_) => const DeviceSyncFailureDialog(
+                    allowRetry: true,
+                    result: SyncProgress(
+                      stage: '同步未完成',
+                      completed: 1,
+                      total: 1,
+                      failedCount: 1,
+                      failedTracks: [
+                        (
+                          track: _track,
+                          reason: 'SocketException: test.invalid',
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+              child: const Text('显示'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('显示'));
+      await tester.pumpAndSettle();
+      expect(find.text('SocketException: test.invalid'), findsNothing);
+      expect(find.text('网络连接超时，请检查网络后重试'), findsOneWidget);
+      await tester.tap(find.text('查看 1 首歌曲'));
+      await tester.pumpAndSettle();
+      expect(find.text('SocketException: test.invalid'), findsOneWidget);
+      await tester.tap(find.byTooltip('重试这首歌'));
+      await tester.pumpAndSettle();
+      expect(selected, {_track.uniqueKey});
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('shows sync counts, output format and start action', (
     tester,
   ) async {

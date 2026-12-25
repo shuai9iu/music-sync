@@ -16,11 +16,13 @@ import '../core/platform/music_platform.dart';
 import '../core/platform/platform_registry.dart';
 import '../core/services/config_store.dart';
 import '../core/services/device_sync_service.dart';
+import '../core/services/device_sync_batch.dart';
 import '../core/services/device_manifest.dart';
 import '../core/services/device_storage.dart';
 import '../core/services/download_manager.dart';
 import '../core/services/platform_storage_service.dart';
 import '../core/services/player_service.dart';
+import '../core/services/sync_log.dart';
 import '../core/services/update_service.dart';
 import '../core/utils/file_utils.dart';
 import '../platforms/bodian/bodian_platform.dart';
@@ -53,7 +55,6 @@ class AppState extends ChangeNotifier {
       registry: _registry,
       onPersistTasks: (tasks) => _configStore.saveDownloadTasks(tasks),
     );
-    _downloadManager.addListener(notifyListeners);
     _playerService = PlayerService(
       registry: _registry,
       onPersistState: (state) => _configStore.savePlaybackState(state),
@@ -81,6 +82,27 @@ class AppState extends ChangeNotifier {
   UpdateDownloadState? _updateDownload;
   CancelToken? _updateCancelToken;
   bool _disposed = false;
+  SyncLog? _syncLog;
+  void logDevice(String event, Map<String, Object?> values) =>
+      _syncLog?.event(event, values);
+
+  Map<String, Object?> diagnostics({bool includeEvents = false}) => {
+    'version': UpdateService.currentVersion,
+    'os': Platform.operatingSystem,
+    'player': _playerService.diagnostics,
+    'accounts': {
+      for (final adapter in _registry.all)
+        adapter.id: {
+          'signedIn': adapter.currentAccount != null,
+          'reportedVip': adapter.currentAccount?.isVip,
+        },
+    },
+    'syncing': isSyncing,
+    'activeDownloads': _downloadManager.activeCount,
+    if (includeEvents) 'events': _syncLog?.recent ?? [],
+  };
+
+  String? get syncLogPath => _syncLog?.file.path;
 
   String? _syncingTargetId;
   final _syncProgressNotifier = ValueNotifier<SyncProgress?>(null);
@@ -142,6 +164,7 @@ class AppState extends ChangeNotifier {
   }
 
   void clearSyncChecking() {
+    _activeFolders = [];
     _syncCancelToken = null;
     _syncingTargetId = null;
     _syncProgress = null;
@@ -161,6 +184,84 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  final folderQueue = FolderQueue(
+    onInterrupt: () => unawaited(PlatformStorageService.usbCancelWrite()),
+  );
+  List<DeviceSyncSelection> interruptedFolders = [];
+  List<DeviceSyncSelection> _activeFolders = [];
+  void disconnectDevice() {
+    if (_activeFolders.isNotEmpty && _syncCancelToken?.isCancelled == false) {
+      interruptedFolders = _activeFolders
+          .where(
+            (entry) =>
+                _syncingTargetId != 'batch' ||
+                folderQueue.items.any(
+                  (item) =>
+                      item.selection == entry &&
+                      const {
+                        FolderJobState.running,
+                        FolderJobState.queued,
+                        FolderJobState.checking,
+                      }.contains(item.state),
+                ),
+          )
+          .toList();
+    }
+    cancelActiveSync();
+  }
+
+  Future<List<DeviceSyncBatchItem>> runDeviceBatch(
+    List<DeviceSyncSelection> selections, {
+    bool planOnly = false,
+  }) async {
+    if (isSyncing) throw StateError('已有同步任务正在运行');
+    if (selections.isEmpty) return [];
+    _activeFolders = planOnly ? [] : selections;
+    setSyncChecking('batch', '正在检查同步文件夹');
+    _lastSyncSummary = null;
+    _lastSyncFailedTracks = const [];
+    final token = _syncCancelToken!;
+    try {
+      final items = await syncDeviceFolders(
+        service: _syncService,
+        selections: selections,
+        settings: _settings,
+        token: token,
+        planOnly: planOnly,
+        queue: folderQueue,
+        onProgress: updateSyncProgress,
+      );
+      if (planOnly) return items;
+      if (folderQueue.disconnected) {
+        interruptedFolders = [
+          for (final item in items)
+            if (item.state != FolderJobState.done) item.selection,
+        ];
+      }
+      final results = items.map((item) => item.result).nonNulls.toList();
+      final copied = results.fold(0, (sum, result) => sum + result.copiedCount);
+      final finished = results
+          .where(
+            (result) =>
+                !result.cancelled &&
+                result.failedCount == 0 &&
+                result.incompletePlaylistCount == 0,
+          )
+          .length;
+      final status = token.isCancelled
+          ? '批量同步已停止'
+          : (finished == items.length ? '批量同步完成' : '批量同步未完成');
+      _lastSyncSummary =
+          '$status · 已传 $copied 首 · 完成 $finished/${items.length} 个文件夹';
+      _lastSyncFailedTracks = [
+        for (final result in results) ...result.failedTracks,
+      ];
+      return items;
+    } finally {
+      clearSyncChecking();
+    }
+  }
+
   Future<SyncProgress> runSingleSync({
     required SyncTarget target,
     required SyncPlan plan,
@@ -168,6 +269,20 @@ class AppState extends ChangeNotifier {
     bool approveLargeDeletion = false,
     DeviceFolder? storage,
   }) async {
+    if (storage != null) {
+      _activeFolders = [
+        (
+          folder: storage,
+          document: DeviceManifest({
+            'target_id': target.id,
+            'format': target.format.id,
+            'playlists': target.boundPlaylists.map((p) => p.toJson()).toList(),
+            'delete_orphaned': target.deleteOrphanedOnDevice,
+            'download_lyrics': target.downloadLyrics,
+          }, plan.revision),
+        ),
+      ];
+    }
     final needsSetup = _syncCancelToken == null;
     final token = _syncCancelToken ??= SyncCancelToken();
     _syncingTargetId = target.id;
@@ -192,15 +307,29 @@ class AppState extends ChangeNotifier {
         storage: storage,
         onProgress: updateSyncProgress,
       );
-      if (persistTarget) {
+      if (persistTarget &&
+          !result.cancelled &&
+          result.failedCount == 0 &&
+          result.incompletePlaylistCount == 0) {
         await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
       }
       _lastSyncFailedTracks = result.failedTracks;
+      final incomplete = result.incompletePlaylistCount;
       _lastSyncSummary = result.cancelled
           ? '已停止「${target.name}」同步（已完成 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首）'
-          : '「${target.name}」同步完成：传输 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首';
+          : '「${target.name}」${result.stage}：传输 ${result.copiedCount} 首，跳过 ${result.skippedCount} 首，失败 ${result.failedCount} 首'
+                '${incomplete == 0 ? '' : '，$incomplete 个在线歌单未读全'}';
       return result;
     } catch (e) {
+      if (!token.isCancelled &&
+          storage != null &&
+          await deviceUnavailable(storage, e)) {
+        disconnectDevice();
+      }
+      _syncService.onLog?.call('sync.failed', {
+        'folder': target.name,
+        'errorType': e.runtimeType.toString(),
+      });
       _lastSyncSummary = '「${target.name}」同步失败：$e';
       rethrow;
     } finally {
@@ -228,6 +357,7 @@ class AppState extends ChangeNotifier {
     var totalCopied = 0;
     var totalSkipped = 0;
     var totalFailed = 0;
+    var incompletePlaylists = 0;
     final allFailed = <({Track track, String reason})>[];
     var cancelled = false;
     final repoRoot = _settings.repositoryDirectory;
@@ -268,17 +398,26 @@ class AppState extends ChangeNotifier {
         totalCopied += res.copiedCount;
         totalSkipped += res.skippedCount;
         totalFailed += res.failedCount;
+        incompletePlaylists += res.incompletePlaylistCount;
         allFailed.addAll(res.failedTracks);
-        await addOrUpdateTarget(target.copyWith(lastSyncedAt: DateTime.now()));
         if (res.cancelled) {
           cancelled = true;
           break;
         }
+        if (res.failedCount == 0 && res.incompletePlaylistCount == 0) {
+          await addOrUpdateTarget(
+            target.copyWith(lastSyncedAt: DateTime.now()),
+          );
+        }
       }
       _lastSyncFailedTracks = List.unmodifiable(allFailed);
+      final status = totalFailed == 0 && incompletePlaylists == 0
+          ? '全部同步完成'
+          : '同步未完成';
       _lastSyncSummary = cancelled
           ? '已停止全部同步：已传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首'
-          : '全部同步完成：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首';
+          : '$status：传输 $totalCopied 首，跳过 $totalSkipped 首，失败 $totalFailed 首'
+                '${incompletePlaylists == 0 ? '' : '，$incompletePlaylists 个在线歌单未读全'}';
       return (
         copied: totalCopied,
         skipped: totalSkipped,
@@ -290,6 +429,7 @@ class AppState extends ChangeNotifier {
       _lastSyncSummary = '批量同步中断：$e';
       rethrow;
     } finally {
+      _activeFolders = [];
       _syncCancelToken = null;
       _syncingTargetId = null;
       _syncProgress = null;
@@ -420,6 +560,19 @@ class AppState extends ChangeNotifier {
   Future<bool> openUpdatePackage() async {
     final path = _updateDownload?.filePath;
     if (path == null || path.isEmpty) return false;
+    final current = _updateDownload!;
+    if (await UpdateService.findDownloadedUpdate(current.release) != path) {
+      if (_updateDownload == current) {
+        _updateDownload = UpdateDownloadState(
+          release: current.release,
+          status: UpdateDownloadStatus.failed,
+          stage: '更新包校验失败，请重新下载',
+        );
+        notifyListeners();
+      }
+      return false;
+    }
+    if (_updateDownload != current) return false;
     return UpdateService.openDownloadedUpdate(path);
   }
 
@@ -436,6 +589,25 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     if (_initialized) return;
     _settings = await _configStore.loadSettings();
+    try {
+      final data = await _configStore.getBaseDirectory();
+      final logs = await Directory(p.join(data.path, 'logs')).create();
+      _syncLog = SyncLog(
+        File(
+          p.join(
+            logs.path,
+            'sync-${DateTime.now().millisecondsSinceEpoch}-$pid.jsonl',
+          ),
+        ),
+        verbose: kDebugMode,
+      );
+      _syncService.onLog = _syncLog!.event;
+      _playerService.onLog = _syncLog!.event;
+      _downloadManager.onLog = _syncLog!.event;
+      _syncLog!.event('session.started', {'debug': kDebugMode});
+    } on FileSystemException {
+      // An unavailable log directory must not prevent application startup.
+    }
     if (_settings.preferredQuality.priority > AudioQuality.hires.priority) {
       _settings = _settings.copyWith(preferredQuality: AudioQuality.hires);
     }
@@ -486,6 +658,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyPlatformSettings(AppSettings s) {
+    _downloadManager.metadata.includeTranslations = s.includeTranslatedLyrics;
     final soda = _registry.byId('soda');
     if (soda is SodaPlatform) {
       soda.configureSigner(url: s.sodaSignerUrl, token: s.sodaSignerToken);
@@ -501,6 +674,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> persistSessions() async {
+    await _playerService.accountChanged();
     final map = <String, dynamic>{};
     for (final adapter in _registry.all) {
       final exported = adapter.exportSession();
@@ -795,7 +969,9 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _updateCancelToken?.cancel('dispose');
-    _downloadManager.removeListener(notifyListeners);
+    folderQueue.dispose();
+    _syncService.onLog = null;
+    unawaited(_syncLog?.close());
     _playerService.dispose();
     _syncProgressNotifier.dispose();
     super.dispose();

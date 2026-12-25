@@ -24,8 +24,12 @@ class DownloadTask {
     this.totalBytes = 0,
     this.speedBytesPerSec = 0,
     this.actualQuality,
+    this.audioSourcePlatformId,
+    this.audioSourceSongId,
     this.outputPath,
     this.errorMessage,
+    this.metadataIssue,
+    this.metadataRetryAt,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -40,8 +44,14 @@ class DownloadTask {
   int totalBytes;
   double speedBytesPerSec;
   AudioQuality? actualQuality;
+  String? audioSourcePlatformId;
+  String? audioSourceSongId;
+  bool searchingOtherSources = false;
   String? outputPath;
   String? errorMessage;
+  String? metadataIssue;
+  DateTime? metadataRetryAt;
+  bool repairingMetadata = false;
   final DateTime createdAt;
 
   double? get progress {
@@ -66,8 +76,12 @@ class DownloadTask {
         'receivedBytes': receivedBytes,
         'totalBytes': totalBytes,
         'actualQuality': actualQuality?.id,
+        'audioSourcePlatformId': audioSourcePlatformId,
+        'audioSourceSongId': audioSourceSongId,
         'outputPath': outputPath,
         'errorMessage': errorMessage,
+        'metadataIssue': metadataIssue,
+        'metadataRetryAt': metadataRetryAt?.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
       };
 
@@ -99,8 +113,12 @@ class DownloadTask {
       totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
       actualQuality:
           actualQ != null && actualQ.isNotEmpty ? AudioQuality.fromId(actualQ) : null,
+      audioSourcePlatformId: json['audioSourcePlatformId'] as String?,
+      audioSourceSongId: json['audioSourceSongId'] as String?,
       outputPath: json['outputPath']?.toString(),
       errorMessage: json['errorMessage']?.toString(),
+      metadataIssue: json['metadataIssue']?.toString(),
+      metadataRetryAt: DateTime.tryParse(json['metadataRetryAt']?.toString() ?? ''),
       createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? ''),
     );
   }

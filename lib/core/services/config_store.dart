@@ -16,6 +16,8 @@ class ConfigStore {
 
   final Directory? _overrideDir;
   Directory? _resolvedDir;
+  final Map<String, Future<void>> _writeChains = {};
+  int _writeSequence = 0;
 
   Future<Directory> getBaseDirectory() async {
     if (_resolvedDir != null) return _resolvedDir!;
@@ -52,7 +54,8 @@ class ConfigStore {
         return p.join(dl.path, 'MusicSync');
       }
     } catch (_) {}
-    final home = Platform.environment['HOME'] ??
+    final home =
+        Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         '.';
     return p.join(home, 'Music', 'MusicSync');
@@ -100,16 +103,35 @@ class ConfigStore {
     }
   }
 
-  Future<void> _writeJson(String filename, Object data) async {
-    final base = await getBaseDirectory();
-    await base.create(recursive: true);
-    final file = File(p.join(base.path, filename));
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(data),
-      flush: true,
-    );
-    await tmp.rename(file.path);
+  Future<void> _writeJson(String filename, Object data) {
+    final previous = _writeChains[filename] ?? Future<void>.value();
+    late final Future<void> current;
+    current = previous.catchError((_) {}).then((_) async {
+      final base = await getBaseDirectory();
+      await base.create(recursive: true);
+      final file = File(p.join(base.path, filename));
+      final tmp = File(
+        '${file.path}.${DateTime.now().microsecondsSinceEpoch}.${_writeSequence++}.tmp',
+      );
+      try {
+        await tmp.writeAsString(
+          const JsonEncoder.withIndent('  ').convert(data),
+          flush: true,
+        );
+        await tmp.rename(file.path);
+      } catch (_) {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+        rethrow;
+      }
+    });
+    _writeChains[filename] = current;
+    return current.whenComplete(() {
+      if (identical(_writeChains[filename], current)) {
+        _writeChains.remove(filename);
+      }
+    });
   }
 
   Future<AppSettings> loadSettings() async {
@@ -165,10 +187,7 @@ class ConfigStore {
   }
 
   Future<void> saveSyncTargets(List<SyncTarget> targets) async {
-    await _writeJson(
-      'targets.json',
-      targets.map((t) => t.toJson()).toList(),
-    );
+    await _writeJson('targets.json', targets.map((t) => t.toJson()).toList());
   }
 
   Future<List<PlaylistSummary>> loadBookmarkedPlaylists() async {

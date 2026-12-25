@@ -47,6 +47,14 @@ class DeviceManifest {
   static String? revisionOf(Uint8List? raw) =>
       raw == null ? null : sha256.convert(raw).toString();
 
+  static Future<void> verifyStableRead(DeviceFolder folder, String? revision) async {
+    if (revision == null) return;
+    final persisted = await folder.hashOnDisk(filename);
+    if (persisted != null && persisted != revision) {
+      throw const DeviceVerificationException(filename);
+    }
+  }
+
   static String decodeText(Uint8List raw) {
     if (raw.length >= 2 &&
         ((raw[0] == 0xff && raw[1] == 0xfe) ||
@@ -159,6 +167,54 @@ class DeviceManifest {
                 )));
   }
 
+  static String? _decodeLenient(Uint8List? raw) {
+    if (raw == null) return null;
+    try {
+      return decodeText(raw);
+    } catch (_) {
+      return utf8.decode(raw, allowMalformed: true);
+    }
+  }
+
+  static Map<String, dynamic> _sanitizeSalvage(Map<String, dynamic> salvage) {
+    final result = Map<String, dynamic>.from(salvage);
+    final tracks = result['tracks'];
+    if (tracks is Map) {
+      result['tracks'] = <String, dynamic>{
+        for (final e in tracks.entries)
+          if (e.key is String &&
+              e.value is Map &&
+              (e.value['filename'] == null ||
+                  DeviceFolder.validName(e.value['filename'].toString())))
+            e.key as String: e.value,
+      };
+    }
+    final playlists = result['playlists'];
+    if (playlists is List) {
+      result['playlists'] = playlists
+          .where(
+            (value) =>
+                value is Map &&
+                value['platformId'] is String &&
+                value['playlistId'] != null,
+          )
+          .toList();
+    } else {
+      result.remove('playlists');
+    }
+    return result;
+  }
+
+  static bool _hasSalvageData(Map<String, dynamic> data) {
+    final tracks = data['tracks'];
+    final playlists = data['playlists'];
+    return (tracks is Map && tracks.isNotEmpty) ||
+        (playlists is List && playlists.isNotEmpty) ||
+        data['name'] != null ||
+        data['format'] != null ||
+        data['target_id'] != null;
+  }
+
   static Future<DeviceManifest> load(DeviceFolder folder) async {
     final primary = await folder.readBytes(filename);
     final revision = revisionOf(primary);
@@ -179,39 +235,26 @@ class DeviceManifest {
     }
 
     for (final suffix in ['.bak', '.v2.bak']) {
-      final backup = await _decode(await folder.readBytes('$filename$suffix'));
+      final rawBackup = await folder.readBytes('$filename$suffix');
+      final backup = await _decode(rawBackup);
       final fallback = backup == null ? null : parse(backup);
       if (fallback != null && !_invalid(fallback)) {
         return DeviceManifest(fallback, revision, recovered: true);
       }
+      final backupText = backup ?? _decodeLenient(rawBackup);
+      if (backupText != null) {
+        final salvaged = _sanitizeSalvage(recover(backupText));
+        if (_hasSalvageData(salvaged)) {
+          return DeviceManifest(salvaged, revision, recovered: true);
+        }
+      }
     }
     if (primary == null) return const DeviceManifest({}, null);
-    final salvage =
-        parsed ?? (text == null ? <String, dynamic>{} : recover(text));
-    final tracks = salvage['tracks'];
-    if (tracks is Map) {
-      salvage['tracks'] = <String, dynamic>{
-        for (final e in tracks.entries)
-          if (e.key is String &&
-              e.value is Map &&
-              (e.value['filename'] == null ||
-                  DeviceFolder.validName(e.value['filename'].toString())))
-            e.key as String: e.value,
-      };
-    }
-    final playlists = salvage['playlists'];
-    if (playlists is List) {
-      salvage['playlists'] = playlists
-          .where(
-            (value) =>
-                value is Map &&
-                value['platformId'] is String &&
-                value['playlistId'] != null,
-          )
-          .toList();
-    } else {
-      salvage.remove('playlists');
-    }
+    final primaryText = text ?? _decodeLenient(primary);
+    final salvage = _sanitizeSalvage(
+      parsed ??
+          (primaryText == null ? <String, dynamic>{} : recover(primaryText)),
+    );
     return DeviceManifest(salvage, revision, recovered: true);
   }
 
@@ -319,6 +362,7 @@ class DeviceManifest {
     final existing = await folder.readBytes(filename);
     if (revisionOf(existing) != expectedRevision)
       throw StateError('随身听配置已变化，请刷新后重试');
+    await verifyStableRead(folder, expectedRevision);
     final previous = await _decode(existing);
     final parsed = previous == null ? null : parse(previous);
     if (_schemaOf(parsed) > version) {
@@ -328,6 +372,15 @@ class DeviceManifest {
     final temp = await Directory.systemTemp.createTemp('music_sync_manifest_');
     final staged = '.music-sync-${p.basename(temp.path)}.tmp';
     try {
+      Future<void> verify(String name, Uint8List value) async {
+        final persisted = await folder.hashOnDisk(name, flush: true);
+        if (persisted != null
+            ? persisted != revisionOf(value)
+            : !listEquals(await folder.readBytes(name), value)) {
+          throw DeviceVerificationException(name);
+        }
+      }
+
       Future<void> putVerified(
         String name,
         Uint8List value, {
@@ -336,8 +389,7 @@ class DeviceManifest {
         final file = await File(p.join(temp.path, 'payload'))
             .writeAsBytes(value, flush: true);
         await folder.put(name, file, replace: replace);
-        if (!listEquals(await folder.readBytes(name), value))
-          throw StateError('清单写入校验失败');
+        await verify(name, value);
       }
 
       if (existing != null && parsed != null && !_invalid(parsed)) {
@@ -359,9 +411,9 @@ class DeviceManifest {
       // independently verified previous revision before replacing the primary.
       if (!await folder.rename(staged, filename, replace: !folder.remote)) {
         await putVerified(filename, bytes, replace: true);
+      } else {
+        await verify(filename, bytes);
       }
-      if (!listEquals(await folder.readBytes(filename), bytes))
-        throw StateError('清单写入校验失败');
       return revisionOf(bytes)!;
     } finally {
       try {

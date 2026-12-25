@@ -181,7 +181,7 @@ void main() {
 
     expect(release?.tagName, 'v8.0.0-beta.10');
     expect(release?.name, 'Next beta');
-    expect(release?.htmlUrl, 'https://example.test/beta10');
+    expect(release?.htmlUrl, 'https://github.com/shuai9iu/music-sync/releases/tag/v8.0.0-beta.10');
     expect(release?.hasUpdate, isTrue);
   });
 

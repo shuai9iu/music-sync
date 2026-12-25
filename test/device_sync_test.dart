@@ -15,20 +15,32 @@ import 'package:music_sync/core/services/config_store.dart';
 import 'package:music_sync/ui/screens/device_library_page.dart';
 import 'package:music_sync/ui/screens/sync_manager_screen.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
+import 'package:music_sync/core/models/audio_length.dart';
+import 'package:music_sync/core/models/app_settings.dart';
 import 'package:music_sync/core/models/playlist.dart';
+import 'package:music_sync/core/models/platform_account.dart';
 import 'package:music_sync/core/models/sync_target.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/platform/music_platform.dart';
 import 'package:music_sync/core/platform/platform_registry.dart';
 import 'package:music_sync/core/services/device_manifest.dart';
+import 'package:music_sync/core/services/device_health.dart';
+import 'package:music_sync/core/services/sync_log.dart';
 import 'package:music_sync/core/services/device_storage.dart';
+import 'package:music_sync/core/services/device_sync_batch.dart';
 import 'package:music_sync/core/services/device_sync_service.dart';
 import 'package:music_sync/core/services/download_manager.dart';
+import 'package:music_sync/core/services/download_sources.dart';
+import 'package:music_sync/platforms/kuwo/kuwo_platform.dart';
 import 'package:music_sync/core/services/metadata_tagger.dart';
+import 'package:music_sync/core/services/player_service.dart';
+import 'package:music_sync/core/services/song_metadata.dart';
 
-class _Adapter implements MusicPlatformAdapter {
+class _Adapter implements MusicPlatformAdapter, AuthorizedDownloadSource {
   @override
   String get id => 'test';
+  @override
+  PlatformAccount? get currentAccount => null;
   final playlists = <String, List<Track>>{};
   final incomplete = <String>{};
   Future<void>? playlistGate;
@@ -49,6 +61,15 @@ class _Adapter implements MusicPlatformAdapter {
 
   @override
   Future<String?> fetchLyrics(Track track) async => null;
+
+  @override
+  bool get canResolveDownloads => true;
+
+  @override
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality quality,
+  ) => resolveTrackStream(track, quality);
 
   @override
   Future<ResolvedMediaStream> resolveTrackStream(
@@ -76,6 +97,46 @@ class _Adapter implements MusicPlatformAdapter {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _DownloadCatalog extends _Adapter {
+  _DownloadCatalog(this.id);
+  @override
+  final String id;
+  @override
+  PlatformCapabilities get capabilities => const PlatformCapabilities();
+  final songs = <Track>[];
+  final downloadUrls = <String>[];
+  int searches = 0;
+
+  @override
+  Future<List<Track>> searchTracks(
+    String keyword, {
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    searches++;
+    return songs;
+  }
+
+  @override
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality quality,
+  ) async {
+    downloadUrls.add(track.songId);
+    return ResolvedMediaStream(
+      url: 'https://alternate.invalid/${track.songId}.mp3',
+      extension: '.mp3',
+      actualQuality: AudioQuality.standard,
+    );
+  }
+}
+
+class _SodaCatalogueOnly extends _DownloadCatalog {
+  _SodaCatalogueOnly() : super('soda');
+  @override
+  bool get canResolveDownloads => false;
+}
+
 class _StagedScanFolder extends DeviceFolder {
   _StagedScanFolder(super.location, {this.blockedChild});
   final _StagedScanFolder? blockedChild;
@@ -94,6 +155,26 @@ class _StagedScanFolder extends DeviceFolder {
     }
     await allowFinish.future;
     yield DeviceEntry('最后一首.mp3', false, 8192, this);
+  }
+}
+
+class _PartialScanFolder extends DeviceFolder {
+  const _PartialScanFolder(super.location);
+
+  @override
+  Stream<DeviceEntry> entries() async* {
+    const error = FileSystemException('read failed', null, OSError('I/O', 5));
+    yield DeviceEntry(
+      'Android',
+      true,
+      0,
+      DeviceFolder('$location/Android', relativePath: 'Android'),
+    );
+    yield* Stream<DeviceEntry>.error(
+      const DeviceFileReadException('不可读.mp3', error),
+    );
+    yield DeviceEntry('可读歌曲.mp3', false, 8192, this);
+    throw error;
   }
 }
 
@@ -148,6 +229,19 @@ class _RejectMetadataPublish extends DeviceFolder {
     }
     return super.rename(from, to, replace: replace);
   }
+}
+
+class _UnstableReadFolder extends DeviceFolder {
+  const _UnstableReadFolder(super.location, this.unstableName);
+
+  final String unstableName;
+
+  @override
+  Future<String?> hashOnDisk(
+    String name, {
+    bool flush = false,
+    bool Function()? isCancelled,
+  }) async => name == unstableName ? 'different-content' : null;
 }
 
 PlaylistSummary _playlist(String id) =>
@@ -230,6 +324,304 @@ void main() {
       ),
     );
   }
+
+  test('full audit detects same-size replacement, missing file and preview without writing', () async {
+    final original = Uint8List.fromList(_audio);
+    original[original.length - 1] ^= 1;
+    await write('changed.mp3', original);
+    await write('clip.mp3', _audio);
+    await write('manual.mp3', _audio);
+    await seed(
+      tracks: {
+        'test:1': trackRecord('changed.mp3'),
+        'soda:2': {...trackRecord('clip.mp3'), 'durationMs': 161803},
+        'test:3': trackRecord('missing.mp3'),
+      },
+    );
+    final doc = await DeviceManifest.load(folder);
+    final probe = DownloadManager(
+      registry: PlatformRegistry([adapter]),
+      probeDuration: (_) async => 30000,
+    );
+    addTearDown(probe.dispose);
+    final result = await inspectDeviceMusic(
+      folder: folder,
+      document: doc,
+      downloads: probe,
+      token: SyncCancelToken(),
+      progress: (_) {},
+      decode: (_) async => true,
+    );
+    expect(result.checked, 3);
+    expect(result.issues['试听片段'], ['clip.mp3']);
+    expect(result.issues['文件内容与同步记录不符'], ['changed.mp3']);
+    expect(result.issues['文件丢失'], ['missing.mp3']);
+    expect(result.replace, {'test:1', 'test:3', 'soda:2'});
+    expect((await DeviceManifest.load(folder)).revision, doc.revision);
+    expect(await File(folder.filePath('manual.mp3')).readAsBytes(), _audio);
+  });
+
+  test('recheck file changed after audit even when the original timestamp was trusted', () async {
+    final file = await write('a.mp3', _audio);
+    adapter.playlists['one'] = [_track];
+    final stamp = (await file.stat()).modified.millisecondsSinceEpoch;
+    await seed(
+      tracks: {
+        _track.uniqueKey: {...trackRecord('a.mp3'), 'verified_mtime_ms': stamp},
+      },
+    );
+    final doc = await DeviceManifest.load(folder);
+    final report = await inspectDeviceMusic(
+      folder: folder,
+      document: doc,
+      downloads: downloads,
+      token: SyncCancelToken(),
+      progress: (_) {},
+      decode: (_) async => true,
+    );
+    expect(report.verified[_track.uniqueKey], stamp);
+    final other = Uint8List.fromList(_audio);
+    other.last ^= 1;
+    await file.writeAsBytes(other);
+    await file.setLastModified(
+      DateTime.fromMillisecondsSinceEpoch(stamp + 5000),
+    );
+    final plan = await sync.buildPlan(
+      repoRoot: temporary.path,
+      target: target(['one']),
+      storage: folder,
+      expectedManifest: doc,
+      repair: report,
+    );
+    expect(plan.needTransferTracks, [_track]);
+    expect(plan.missingMetadataTracks, isEmpty);
+    expect(await file.readAsBytes(), other);
+  });
+
+  test('metadata caches misses until explicit retry and keeps trusted year and track number', () async {
+    final sources = SongMetadataSources();
+    var calls = 0;
+    Future<String?> source() async {
+      calls++;
+      return null;
+    }
+
+    await sources.resolve(_track, originalLyrics: source, needLyrics: true);
+    await sources.resolve(_track, originalLyrics: source, needLyrics: true);
+    expect(calls, 1);
+    sources.invalidate(_track);
+    await sources.resolve(_track, originalLyrics: source, needLyrics: true);
+    expect(calls, 2);
+    final tagged = Track.fromJson({
+      ..._track.toJson(),
+      'extra': {'year': 1999, 'trackNumber': 4},
+    });
+    final file = await write('tags.mp3', _streamAudio);
+    await MetadataTagger.embedMetadata(
+      filePath: file.path,
+      track: tagged,
+      fillMissingOnly: true,
+    );
+    final first = await file.readAsBytes();
+    expect(latin1.decode(first), contains('TYER'));
+    expect(latin1.decode(first), contains('TRCK'));
+    final conflicting = Track.fromJson({
+      ..._track.toJson(),
+      'extra': {'year': 2001, 'trackNumber': 7},
+    });
+    await MetadataTagger.embedMetadata(
+      filePath: file.path,
+      track: conflicting,
+      fillMissingOnly: true,
+    );
+    expect(await file.readAsBytes(), first);
+  });
+
+  test(
+    'queued playback overtakes directory reads without overlapping them',
+    () async {
+      final queue = DeviceReadQueue();
+      final gate = Completer<void>();
+      final order = <int>[];
+      final first = queue.run(() async {
+        await gate.future;
+        order.add(1);
+      });
+      final second = queue.run(() async => order.add(2));
+      final urgent = queue.run(() async => order.add(3), playback: true);
+      expect(order, isEmpty);
+      gate.complete();
+      await Future.wait([first, second, urgent]);
+      expect(order, [1, 3, 2]);
+    },
+  );
+
+  test(
+    'diagnostics exclude identifiable paths, session data and source URLs',
+    () async {
+      final file = File('${temporary.path}/session.log');
+      final log = SyncLog(file, verbose: true);
+      log.event('track.stage', {
+        'phase': 'prepare',
+        'track': 'private-song',
+        'folder': 'private-folder',
+        'cookie': 'private-cookie',
+        'url': 'https://example.invalid/private',
+        'elapsedMs': 42,
+      });
+      await log.close();
+      for (final data in [jsonEncode(log.recent), await file.readAsString()]) {
+        expect(data, isNot(contains('private')));
+        expect(data, contains('42'));
+      }
+    },
+  );
+
+  test('diagnostic files rotate and close drains accepted events', () async {
+    final file = File('${temporary.path}/bounded.jsonl');
+    final log = SyncLog(file, verbose: true, maxFileBytes: 1024);
+    for (var i = 0; i < 200; i++) {
+      log.event('test.event', {'elapsedMs': i});
+    }
+    await log.close();
+    expect(await file.length(), lessThanOrEqualTo(1024));
+    final backup = File('${file.path}.1');
+    expect(await backup.length(), lessThanOrEqualTo(1024));
+    final rows = (await file.readAsLines())
+        .map((line) => jsonDecode(line))
+        .toList();
+    expect(rows.last['elapsedMs'], 199);
+    expect(log.recent.length, 200);
+  });
+
+  test('folder resume checks identity, format, binding and ignores refreshed snapshots', () {
+    final data = {
+      'target_id': 'one',
+      'format': 'original',
+      'playlists': [_playlist('demo').toJson()],
+    };
+    final doc = DeviceManifest(data, 'first');
+    bool matches(Map<String, dynamic> change) =>
+        sameFolderRules(doc, DeviceManifest({...data, ...change}, 'second'));
+    expect(matches({'tracks': {}}), isTrue);
+    expect(matches({'target_id': 'two'}), isFalse);
+    expect(matches({'format': 'mp3_192'}), isFalse);
+    expect(
+      matches({
+        'playlists': [_playlist('different').toJson()],
+      }),
+      isFalse,
+    );
+  });
+
+  test(
+    'batch pause does not block the other folder, stop wakes the waiting queue',
+    () async {
+      adapter.playlists['ok'] = [_track];
+      await sync.saveFolderConfig(
+        target(['ok']),
+        const DeviceManifest({}, null),
+        storage: folder,
+      );
+      final doc = await DeviceManifest.load(folder);
+      final queue = FolderQueue();
+      final cancel = SyncCancelToken();
+      var paused = false;
+      queue.addListener(() {
+        if (queue.running && !paused) {
+          paused = true;
+          queue.setStateFor(queue.items.first, FolderJobState.paused);
+        }
+      });
+      final other = DeviceFolder(
+        (await Directory('${temporary.path}/other').create()).path,
+      );
+      await File(other.filePath(DeviceManifest.filename))
+          .writeAsString(jsonEncode(doc.data));
+      final results = await syncDeviceFolders(
+        service: sync,
+        selections: [
+          (folder: folder, document: doc),
+          (folder: other, document: await DeviceManifest.load(other)),
+        ],
+        settings: AppSettings(repositoryDirectory: temporary.path),
+        token: cancel,
+        queue: queue,
+        planOnly: false,
+        onProgress: (progress) {
+          if (progress.stage == '任务已暂停') scheduleMicrotask(cancel.cancel);
+        },
+      ).timeout(const Duration(seconds: 5));
+      expect(results.first.state, FolderJobState.stopped);
+      expect(results.last.plan, isNotNull);
+      expect(queue.running, isFalse);
+    },
+  );
+
+  test(
+    'metadata merge keeps original timestamp when translation is disabled',
+    () {
+      const sample = '[00:02.00]B\n[00:01.00]A\n[00:01.000]译文';
+      expect(
+        SongMetadataSources.combineLyrics(sample, translations: false),
+        '[00:01.00]A\n[00:02.00]B',
+      );
+      expect(
+        SongMetadataSources.combineLyrics(sample, translations: true),
+        contains('A\n[00:01.000]译文'),
+      );
+    },
+  );
+
+  test(
+    'batch checks multiple folders and keeps syncing when one cannot be read',
+    () async {
+      adapter.playlists['ok'] = [_track];
+      final cache = await sync.mastersDir(temporary.path).create();
+      final cached = await File('${cache.path}/原始 [test_1].mp3')
+          .writeAsBytes(_streamAudio);
+      Future<DeviceSyncSelection> makeFolder(
+        String name,
+        String playlist,
+      ) async {
+        final path = await Directory('${temporary.path}/$name').create();
+        final storage = await DeviceFolder.openLocal(path.path);
+        await File(storage.filePath(DeviceManifest.filename)).writeAsString(
+          jsonEncode({
+            'version': 3,
+            'name': name,
+            'format': 'original',
+            'playlists': [_playlist(playlist).toJson()],
+            'tracks': {},
+          }),
+        );
+        return (folder: storage, document: await DeviceManifest.load(storage));
+      }
+
+      final selections = [
+        await makeFolder('第一个', 'ok'),
+        await makeFolder('无法读取', 'unavailable'),
+        await makeFolder('第二个', 'ok'),
+      ];
+      final results = await syncDeviceFolders(
+        service: sync,
+        selections: selections,
+        settings: AppSettings(repositoryDirectory: temporary.path),
+        token: SyncCancelToken(),
+        planOnly: false,
+        onProgress: (_) {},
+      );
+      expect(results[0].result?.copiedCount, 1);
+      expect(results[1].error, isNotNull);
+      expect(
+        results[2].result?.copiedCount,
+        1,
+        reason: results[2].result?.failedTracks.toString(),
+      );
+      expect(await cached.exists(), isTrue);
+      expect(adapter.resolveTrackStreamCalls, 0);
+    },
+  );
 
   test(
     'stopping a check returns while the online playlist is still loading',
@@ -615,6 +1007,79 @@ void main() {
     },
   );
 
+  testWidgets('partial scan keeps songs and config and exposes its errors', (
+    tester,
+  ) async {
+    late AppState app;
+    await tester.runAsync(() async {
+      app = AppState(
+        configStore: ConfigStore(
+          baseDirectory: await Directory('${temporary.path}/partial-scan')
+              .create(),
+        ),
+      );
+      await app.init();
+      for (final path in ['Android/data/应用私有.mp3', 'Android/media/公开音乐.mp3']) {
+        final file = File('${folder.location}/$path');
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(_audio);
+      }
+      await write(
+        DeviceManifest.filename,
+        utf8.encode(
+          jsonEncode({
+            'version': 3,
+            'name': '从路径读取的配置',
+            'tracks': {},
+            'playlists': [
+              {'platformId': 'netease', 'playlistId': '1', 'title': '仍可浏览的歌单'},
+            ],
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DeviceLibraryView(
+              app: app,
+              root: _PartialScanFolder(folder.location),
+              name: '部分可读设备',
+              editConfig: (_, _, _, {required addPlaylist}) async => false,
+              onSwitchDevice: () {},
+              onHelp: () {},
+              onScanComplete: (_) async => [],
+            ),
+          ),
+        ),
+      );
+      for (
+        var attempt = 0;
+        attempt < 80 && find.byTooltip('重新扫描').evaluate().isEmpty;
+        attempt++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    });
+    expect(find.byTooltip('重新扫描'), findsOneWidget);
+    expect(find.text('仍可浏览的歌单'), findsOneWidget);
+    expect(find.text('目录未完整读取 · 暂无法确认设备曲目'), findsOneWidget);
+    expect(find.byTooltip('检查并同步'), findsNothing);
+    await tester.tap(find.text('1 个文件夹未完整读取'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不可读.mp3'), findsOneWidget);
+    expect(find.textContaining('目录列表'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设备音乐'));
+    await tester.pumpAndSettle();
+    expect(find.text('可读歌曲'), findsOneWidget);
+    expect(find.text('公开音乐'), findsOneWidget);
+    expect(find.text('应用私有'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('device music appears before the scan completes', (tester) async {
     final staged = _StagedScanFolder(folder.location);
     late AppState app;
@@ -873,7 +1338,11 @@ void main() {
       expect(await sync.finishPlaylistCheck(plan, folder), isTrue);
       final after = await DeviceManifest.load(folder);
       expect(after.data['tracks'], {
-        'test:1': {...beforeTracks['test:1'] as Map, 'metadata_complete': true},
+        'test:1': {
+          ...beforeTracks['test:1'] as Map,
+          'metadata_complete': true,
+          'metadata_schema': 1,
+        },
       });
       expect(after.data['playlists'][0]['track_ids'], ['test:1']);
       expect(after.data['ownership_verified'], isTrue);
@@ -1035,6 +1504,40 @@ void main() {
     expect(diff.orphanedTracks, isEmpty);
   });
 
+  test('an incomplete playlist keeps the sync result incomplete', () async {
+    await write('已有.mp3', _audio);
+    await seed(tracks: {'test:1': trackRecord('已有.mp3')});
+    adapter.playlists['partial'] = [_track];
+    adapter.incomplete.add('partial');
+    final plan = await sync.buildPlan(
+      repoRoot: temporary.path,
+      target: target(['partial']),
+    );
+    expect(plan.needTransferCount, 0);
+    final result = await sync.executeSync(
+      repoRoot: temporary.path,
+      plan: plan,
+      masterQuality: AudioQuality.standard,
+    );
+    expect(result.stage, '同步未完成');
+    expect(result.incompletePlaylistCount, 1);
+  });
+
+  test('checking stops when the uncached manifest differs', () async {
+    await seed(tracks: {});
+    final original = await folder.readBytes(DeviceManifest.filename);
+    await expectLater(
+      sync.buildPlan(
+        repoRoot: temporary.path,
+        target: target(['1']),
+        storage: _UnstableReadFolder(folder.location, DeviceManifest.filename),
+      ),
+      throwsA(isA<DeviceVerificationException>()),
+    );
+    expect(await folder.readBytes(DeviceManifest.filename), original);
+    expect(await folder.size('${DeviceManifest.filename}.bak'), isNull);
+  });
+
   test('keep shared and hand-copied files and require approval to clean all old records', () async {
     await write('留存.mp3', _audio);
     await write('手抄.mp3', _audio);
@@ -1121,6 +1624,70 @@ void main() {
       sha256.convert(syncedAudio).toString(),
     );
   });
+
+  test('retry one song retains full playlist snapshots and never deletes other songs', () async {
+    const other = Track(
+      platformId: 'test',
+      songId: '2',
+      title: '另一首',
+      artists: ['歌手'],
+    );
+    adapter.playlists['1'] = [_track, other];
+    await write('旧歌.mp3', _audio);
+    await seed(tracks: {'test:old': trackRecord('旧歌.mp3')});
+    final cache = await sync.mastersDir(temporary.path).create();
+    await File('${cache.path}/原始 [test_1].mp3').writeAsBytes(_audio);
+    final full = await sync.buildPlan(
+      repoRoot: temporary.path,
+      target: target(['1'], cleanup: true),
+    );
+    expect(full.orphanedTracks, isNotEmpty);
+    final selected = full.forTracks({_track.uniqueKey});
+    expect(selected.uniqueTracks, [_track]);
+    expect(selected.orphanedTracks, isEmpty);
+    expect(selected.playlistRecords.single['track_ids'], ['test:1', 'test:2']);
+    final result = await sync.executeSync(
+      repoRoot: temporary.path,
+      plan: selected,
+      masterQuality: AudioQuality.standard,
+      keepLocalCache: true,
+      approveLargeDeletion: true,
+    );
+    expect(result.failedCount, 0);
+    expect(result.copiedCount, 1);
+    final saved = await DeviceManifest.load(folder);
+    expect(saved.data['playlists'].single['track_ids'], ['test:1', 'test:2']);
+    expect(saved.data['tracks'].containsKey('test:2'), isFalse);
+    expect(saved.data['tracks']['test:old'], trackRecord('旧歌.mp3'));
+    expect(await folder.readBytes('旧歌.mp3'), _audio);
+  });
+
+  test('published audio that fails readback is uncommitted and keeps its cache', () async {
+    await seed(tracks: {});
+    final cache = await sync.mastersDir(temporary.path).create();
+    final original = await File('${cache.path}/原始 [test_1].mp3')
+        .writeAsBytes(_audio);
+    adapter.playlists['1'] = [_track];
+    final plan = await sync.buildPlan(
+      repoRoot: temporary.path,
+      target: target(['1']),
+    );
+    await expectLater(
+      sync.executeSync(
+        repoRoot: temporary.path,
+        plan: plan,
+        masterQuality: AudioQuality.standard,
+        storage: _UnstableReadFolder(folder.location, '歌手 - 歌.mp3'),
+      ),
+      throwsA(isA<DeviceVerificationException>()),
+    );
+    expect(await original.exists(), isTrue);
+    expect((await DeviceManifest.load(folder)).data['tracks'], isEmpty);
+    final journal =
+        '.music-sync-pending-${sha256.convert(utf8.encode(_track.uniqueKey))}.json';
+    expect(await folder.size(journal), isNotNull);
+  });
+
   test('sync writes an MP3 staged under an alias of the local cache', () async {
     final storage = await folder.createFolder('导歌');
     final cache = await sync.mastersDir(temporary.path).create();
@@ -1259,6 +1826,485 @@ void main() {
       countedDownloads.dispose();
     }
   });
+
+  test('Soda excerpt uses the real playback length and a short full song stays full', () {
+    const track = Track(
+      platformId: 'soda',
+      songId: '1',
+      title: '整首歌曲',
+      artists: ['歌手'],
+      durationMs: 240000,
+    );
+    const shortSong = Track(
+      platformId: 'soda',
+      songId: '2',
+      title: '短歌',
+      artists: ['歌手'],
+      durationMs: 60300,
+    );
+    expect(classifyAudio(track, 60000), AudioLength.preview);
+    expect(classifyAudio(track, 0), AudioLength.unknown);
+    expect(classifyAudio(shortSong, 60000), AudioLength.full);
+    final player = PlayerService(registry: PlatformRegistry([]));
+    addTearDown(player.dispose);
+    player.restoreState({
+      'queue': [track.toJson()],
+      'mediaDurationKnown': true,
+      'durationMs': 60000,
+    });
+    expect(player.excerptLabel, '试听片段 · 01:00');
+    player.restoreState({
+      'queue': [shortSong.toJson()],
+      'mediaDurationKnown': true,
+      'durationMs': 60000,
+    });
+    expect(player.excerptLabel, isNull);
+  });
+
+  test('legacy Soda clip is not counted as synced and a full local export replaces it', () async {
+    const song = Track(
+      platformId: 'soda',
+      songId: '1',
+      title: '整首歌曲',
+      artists: ['歌手'],
+      durationMs: 240000,
+    );
+    const playlist = PlaylistSummary(
+      platformId: 'soda',
+      playlistId: '1',
+      title: '测试歌单',
+    );
+    const name = '歌手 - 整首歌曲.mp3';
+    final localRoot = await Directory('${temporary.path}/exports').create();
+    final clips = await Directory('${localRoot.path}/old').create();
+    final exports = await Directory('${localRoot.path}/kugou').create();
+    final preview = [..._streamAudio, 60];
+    final full = [..._streamAudio, 240];
+    await write(name, preview);
+    await File('${clips.path}/$name').writeAsBytes(preview);
+    await File('${exports.path}/$name').writeAsBytes(full);
+    await seed(
+      tracks: {
+        song.uniqueKey: {
+          ...trackRecord(name),
+          'size': preview.length,
+          'sha256': sha256.convert(preview).toString(),
+          'metadata_complete': true,
+        },
+      },
+    );
+    final platform = _SodaCatalogueOnly()..playlists['1'] = [song];
+    final registry = PlatformRegistry([platform]);
+    final metadata = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                response: Response<dynamic>(
+                  requestOptions: options,
+                  statusCode: 404,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    addTearDown(metadata.close);
+    final manager = DownloadManager(
+      registry: registry,
+      metadataSources: SongMetadataSources(dio: metadata),
+      probeDuration: (file) async => (await file.readAsBytes()).last * 1000,
+    );
+    addTearDown(manager.dispose);
+    final service = DeviceSyncService(
+      registry: registry,
+      downloadManager: manager,
+    );
+    final config = target(['1']).copyWith(boundPlaylists: [playlist]);
+    final plan = await service.buildPlan(
+      repoRoot: temporary.path,
+      target: config,
+    );
+    expect(plan.alreadySyncedCount, 0);
+    expect(plan.needTransferTracks.single.uniqueKey, song.uniqueKey);
+    final result = await service.executeSync(
+      repoRoot: temporary.path,
+      plan: plan,
+      masterQuality: AudioQuality.standard,
+      localDownloadDirectory: localRoot.path,
+    );
+    expect(result.copiedCount, 1, reason: result.failedTracks.toString());
+    expect(platform.downloadUrls, isEmpty);
+    final record =
+        (await DeviceManifest.load(folder)).data['tracks'][song.uniqueKey]
+            as Map;
+    expect(record['verified_duration_ms'], 240000);
+    expect((await folder.readBytes(record['filename'] as String))!.last, 240);
+    expect(await folder.readBytes(name), preview);
+  });
+
+  for (final trial in [false, true]) {
+    test(
+      'download source selection honors full original and validates replacements: trial=$trial',
+      () async {
+        const origin = Track(
+          platformId: 'test',
+          songId: '123',
+          title: '测试・歌曲',
+          artists: ['演唱者'],
+          album: '录音室专辑',
+          durationMs: 200000,
+        );
+        Track alternate(String id, String album, int ms) => Track(
+          platformId: 'alternate',
+          songId: id,
+          title: '测试歌曲',
+          artists: ['演唱者'],
+          album: album,
+          durationMs: ms,
+        );
+        final other = _DownloadCatalog('alternate')
+          ..songs.addAll([
+            alternate('live', '演唱会', 200000),
+            alternate('clip', origin.album, 200000),
+            alternate('full', origin.album, 201000),
+          ]);
+        expect(
+          DownloadSources.matchesRecording(origin, other.songs.first),
+          isFalse,
+        );
+        adapter.mediaStream = ResolvedMediaStream(
+          url: 'https://original.invalid/song.mp3',
+          extension: '.mp3',
+          actualQuality: AudioQuality.standard,
+          isTrial: trial,
+        );
+        final requested = <String>[];
+        final network = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (options, handler) {
+                final path = options.uri.path;
+                requested.add(path);
+                final bytes = Uint8List.fromList([
+                  ..._streamAudio,
+                  path == '/clip.mp3' ? 22 : 200,
+                ]);
+                handler.resolve(
+                  Response<ResponseBody>(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: ResponseBody.fromBytes(bytes, 200),
+                  ),
+                );
+              },
+            ),
+          );
+        final publicMetadata = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (options, handler) {
+                handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    response: Response<dynamic>(
+                      requestOptions: options,
+                      statusCode: 404,
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        addTearDown(network.close);
+        addTearDown(publicMetadata.close);
+        final registry = PlatformRegistry([adapter, other]);
+        final manager = DownloadManager(
+          registry: registry,
+          dio: network,
+          metadataSources: SongMetadataSources(dio: publicMetadata),
+          probeDuration: (file) async => (await file.readAsBytes()).last * 1000,
+        );
+        addTearDown(manager.dispose);
+        final service = DeviceSyncService(
+          registry: registry,
+          downloadManager: manager,
+        );
+        adapter.playlists['1'] = [origin];
+        final config = target(['1']);
+        final plan = await service.buildPlan(
+          repoRoot: temporary.path,
+          target: config,
+        );
+        final result = await service.executeSync(
+          repoRoot: temporary.path,
+          plan: plan,
+          masterQuality: AudioQuality.standard,
+        );
+        expect(
+          result.copiedCount,
+          1,
+          reason:
+              '${result.failedTracks} ${manager.tasks.map((task) => task.errorMessage)} $requested',
+        );
+        expect(requested, trial ? ['/clip.mp3', '/full.mp3'] : ['/song.mp3']);
+        expect(other.searches, trial ? 1 : 0);
+        expect(other.downloadUrls, trial ? ['clip', 'full'] : isEmpty);
+        final record =
+            (await DeviceManifest.load(folder)).data['tracks'][origin.uniqueKey]
+                as Map;
+        expect(record['audio_source'], {
+          'platformId': trial ? 'alternate' : 'test',
+          'songId': trial ? 'full' : '123',
+        });
+        expect(record['title'], origin.title);
+        expect(record['filename'], contains('测试'));
+      },
+    );
+  }
+
+  test('guest Kuwo download uses its own public endpoint only for free catalog entries', () async {
+    final network = Dio();
+    addTearDown(network.close);
+    final calls = <String>[];
+    network.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          calls.add(options.uri.path);
+          final payload = options.uri.path.contains('search')
+              ? {
+                  'abslist': [
+                    {
+                      'MUSICRID': 'MUSIC_1',
+                      'SONGNAME': '免费歌曲',
+                      'ARTIST': '歌手',
+                      'DURATION': '200',
+                      'payInfo': {'play': 0, 'download': 0},
+                    },
+                    {
+                      'MUSICRID': 'MUSIC_2',
+                      'SONGNAME': '付费歌曲',
+                      'ARTIST': '歌手',
+                      'DURATION': '200',
+                      'payInfo': {'play': 1100, 'download': 1100},
+                    },
+                  ],
+                }
+              : {
+                  'code': 200,
+                  'data': {'url': 'https://cdn.kuwo.cn/free.mp3'},
+                };
+          handler.resolve(
+            Response<dynamic>(
+              requestOptions: options,
+              statusCode: 200,
+              data: payload,
+            ),
+          );
+        },
+      ),
+    );
+    final kuwo = KuwoPlatform(dio: network);
+    final songs = await kuwo.searchTracks('歌曲');
+    final free = await kuwo.resolveDownloadStream(
+      songs.first,
+      AudioQuality.standard,
+    );
+    expect(free.url, 'https://cdn.kuwo.cn/free.mp3');
+    await expectLater(
+      kuwo.resolveDownloadStream(songs.last, AudioQuality.standard),
+      throwsA(isA<DownloadSourceUnavailable>()),
+    );
+    expect(calls.where((path) => path.endsWith('/playUrl')), hasLength(1));
+  });
+
+  test(
+    'public metadata sources reject alternate recordings before choosing art',
+    () async {
+      const song = Track(
+        platformId: 'test',
+        songId: '1',
+        title: '歌',
+        artists: ['歌手'],
+        album: '唱片',
+        durationMs: 200000,
+      );
+      const releaseId = '016bdc5d-3382-4f88-9d91-87bdd44e39a8';
+      final http = Dio();
+      addTearDown(http.close);
+      http.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: options.uri.host == 'lrclib.net'
+                    ? {
+                        'trackName': song.title,
+                        'artistName': song.artistDisplay,
+                        'albumName': song.album,
+                        'duration': 210,
+                        'syncedLyrics': '[00:02.00] 别的版本',
+                      }
+                    : {
+                        'recordings': [
+                          {
+                            'title': '歌 (Live)',
+                            'length': 200000,
+                            'artist-credit': [
+                              {'name': '歌手'},
+                            ],
+                            'releases': [
+                              {
+                                'title': '唱片',
+                                'status': 'Official',
+                                'id': '20313715-f990-4872-8b6c-bf03b2d31872',
+                              },
+                            ],
+                          },
+                          {
+                            'title': song.title,
+                            'length': 200900,
+                            'artist-credit': [
+                              {'name': '歌手'},
+                            ],
+                            'releases': [
+                              {
+                                'title': '唱片',
+                                'status': 'Official',
+                                'id': releaseId,
+                              },
+                            ],
+                          },
+                        ],
+                      },
+              ),
+            );
+          },
+        ),
+      );
+      final result = await SongMetadataSources(dio: http)
+          .resolve(song, needCover: true);
+      expect(result.lyrics, isNull);
+      expect(
+        result.track.coverUrl,
+        'https://coverartarchive.org/release/$releaseId/front-500',
+      );
+    },
+  );
+
+  for (final removal in ['linked', 'manualEdit', 'externallyDeleted']) {
+    test('LRC backfill and cleanup: $removal', () async {
+      const song = Track(
+        platformId: 'test',
+        songId: '1',
+        title: '歌',
+        artists: ['歌手'],
+        album: '唱片',
+        durationMs: 200000,
+      );
+      const timed = '[00:02.00] 测试歌词';
+      final http = Dio();
+      http.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.uri.host, 'lrclib.net');
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'trackName': song.title,
+                  'artistName': song.artistDisplay,
+                  'albumName': song.album,
+                  'duration': 200,
+                  'syncedLyrics': timed,
+                },
+              ),
+            );
+          },
+        ),
+      );
+      addTearDown(http.close);
+      final registry = PlatformRegistry([adapter]);
+      final manager = DownloadManager(
+        registry: registry,
+        metadataSources: SongMetadataSources(dio: http),
+      );
+      addTearDown(manager.dispose);
+      final service = DeviceSyncService(
+        registry: registry,
+        downloadManager: manager,
+      );
+      const audio = '歌手 - 歌.mp3';
+      const lyrics = '歌手 - 歌.lrc';
+      await write(audio, _audio);
+      adapter.playlists['1'] = [song];
+      await seed(
+        tracks: {
+          song.uniqueKey: {
+            ...trackRecord(audio),
+            'metadata_complete': true,
+            'metadata_schema': 1,
+          },
+        },
+      );
+      final config = target(['1']).copyWith(downloadLyrics: true);
+      final plan = await service.buildPlan(
+        repoRoot: temporary.path,
+        target: config,
+      );
+      expect(plan.needTransferCount, 0);
+      expect(plan.lyricTracks.single.uniqueKey, song.uniqueKey);
+      final result = await service.executeSync(
+        repoRoot: temporary.path,
+        plan: plan,
+        masterQuality: AudioQuality.standard,
+      );
+      expect(result.lyricsWrittenCount, 1);
+      expect(await folder.readBytes(audio), _audio);
+      expect(utf8.decode((await folder.readBytes(lyrics))!), '$timed\n');
+      final document = await DeviceManifest.load(folder);
+      expect(
+        service.targetFromManifest(folder.location, document).downloadLyrics,
+        true,
+      );
+      final next = await service.buildPlan(
+        repoRoot: temporary.path,
+        target: config,
+      );
+      expect(next.lyricTracks, isEmpty);
+      if (removal == 'externallyDeleted') {
+        await folder.delete(audio);
+        adapter.playlists['1'] = [];
+        final stale = await service.buildPlan(
+          repoRoot: temporary.path,
+          target: config,
+        );
+        expect(stale.orphanedLyrics, [song.uniqueKey]);
+        await service.executeSync(
+          repoRoot: temporary.path,
+          plan: stale,
+          masterQuality: AudioQuality.standard,
+        );
+      } else {
+        if (removal == 'manualEdit') {
+          await write(lyrics, utf8.encode('[00:02.00] 手动修改'));
+        }
+        await service.removePlaylistBinding(
+          folder,
+          document,
+          'test:1',
+          deleteUnreferencedAudio: true,
+        );
+      }
+      expect(await folder.size(audio), isNull);
+      expect(await folder.size(lyrics) != null, removal == 'manualEdit');
+    });
+  }
 
   for (final failPublish in [false, true]) {
     test(

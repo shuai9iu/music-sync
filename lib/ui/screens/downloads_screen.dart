@@ -93,8 +93,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     DownloadManager dm,
     List<DownloadTask> tasks,
   ) async {
-    final selected =
-        tasks.where((t) => _selectedIds.contains(t.id)).toList();
+    final selected = tasks.where((t) => _selectedIds.contains(t.id)).toList();
     if (selected.isEmpty) return;
 
     final hasFiles = selected.any(
@@ -135,10 +134,16 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.appState.downloadManager,
+    builder: (context, _) => _buildDownloads(context),
+  );
+
+  Widget _buildDownloads(BuildContext context) {
     final dm = widget.appState.downloadManager;
-    final tasks = List<DownloadTask>.from(dm.tasks)
-      ..sort((a, b) => _statusOrder(a.status).compareTo(_statusOrder(b.status)));
+    final tasks = List<DownloadTask>.from(
+      dm.tasks,
+    )..sort((a, b) => _statusOrder(a.status).compareTo(_statusOrder(b.status)));
     final validIds = tasks.map((t) => t.id).toSet();
     _selectedIds.removeWhere((id) => !validIds.contains(id));
 
@@ -146,8 +151,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         .where((t) => t.status == DownloadStatus.downloading)
         .fold<double>(0, (sum, t) => sum + t.speedBytesPerSec);
     final scheme = Theme.of(context).colorScheme;
-    final allSelected =
-        tasks.isNotEmpty && _selectedIds.length == tasks.length;
+    final allSelected = tasks.isNotEmpty && _selectedIds.length == tasks.length;
 
     return Column(
       children: [
@@ -252,14 +256,19 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     color: scheme.secondaryContainer.withValues(alpha: 0.65),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       child: Wrap(
                         spacing: 8,
                         runSpacing: 6,
                         children: [
                           FilledButton.tonalIcon(
                             onPressed: () => _batchStart(dm, tasks),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                            icon: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 18,
+                            ),
                             label: const Text('开始'),
                           ),
                           FilledButton.tonalIcon(
@@ -278,8 +287,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               foregroundColor: scheme.onErrorContainer,
                             ),
                             onPressed: () => _batchDelete(context, dm, tasks),
-                            icon: const Icon(Icons.delete_outline_rounded,
-                                size: 18),
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                            ),
                             label: const Text('删除'),
                           ),
                         ],
@@ -309,7 +320,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   ),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
                   itemCount: tasks.length,
                   itemBuilder: (context, index) {
                     final task = tasks[index];
@@ -351,7 +365,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                          fontWeight: FontWeight.w600),
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -359,6 +374,26 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                 ],
                               ),
                               const SizedBox(height: 8),
+                              if (!task.isActive &&
+                                  task.metadataIssue != null &&
+                                  task.outputPath != null)
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: TextButton.icon(
+                                    onPressed: task.repairingMetadata
+                                        ? null
+                                        : () => dm.retryMetadata(task),
+                                    icon: const Icon(
+                                      Icons.auto_fix_high_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      task.repairingMetadata
+                                          ? '正在补全信息…'
+                                          : '${task.metadataIssue} · 重试补全',
+                                    ),
+                                  ),
+                                ),
                               if (task.isActive)
                                 LinearProgressIndicatorM3E(
                                   value: task.progress,
@@ -374,8 +409,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        color: task.status ==
-                                                DownloadStatus.failed
+                                        color:
+                                            task.status == DownloadStatus.failed
                                             ? scheme.error
                                             : scheme.onSurfaceVariant,
                                         fontSize: 12,
@@ -396,8 +431,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                           task.status == DownloadStatus.paused)
                                         IconButton(
                                           onPressed: () => dm.retry(task.id),
-                                          icon:
-                                              const Icon(Icons.refresh_rounded),
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                          ),
                                           tooltip: '重试',
                                         ),
                                       if (task.outputPath != null &&
@@ -405,39 +441,46 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                         IconButton(
                                           onPressed: () async {
                                             final ok =
-                                                await PlatformStorageService
-                                                    .openLocalFile(
-                                                        task.outputPath!);
+                                                await PlatformStorageService.openLocalFile(
+                                                  task.outputPath!,
+                                                );
                                             if (!ok && context.mounted) {
                                               ScaffoldMessenger.of(context)
                                                   .showSnackBar(
-                                                const SnackBar(
-                                                  content: Text(
-                                                      '无法打开该文件，可能已被移动或删除'),
-                                                ),
-                                              );
+                                                    const SnackBar(
+                                                      content: Text(
+                                                        '无法打开该文件，可能已被移动或删除',
+                                                      ),
+                                                    ),
+                                                  );
                                             }
                                           },
                                           icon: const Icon(
-                                              Icons.open_in_new_rounded),
+                                            Icons.open_in_new_rounded,
+                                          ),
                                           tooltip: '打开方式',
                                         ),
                                         if (!kIsWeb && !Platform.isAndroid)
                                           IconButton(
                                             onPressed: () =>
-                                                PlatformStorageService
-                                                    .openContainingFolder(
-                                                        task.outputPath!),
+                                                PlatformStorageService.openContainingFolder(
+                                                  task.outputPath!,
+                                                ),
                                             icon: const Icon(
-                                                Icons.folder_open_rounded),
+                                              Icons.folder_open_rounded,
+                                            ),
                                             tooltip: '打开所在目录',
                                           ),
                                       ],
                                       IconButton(
                                         onPressed: () => _confirmDeleteTask(
-                                            context, dm, task),
+                                          context,
+                                          dm,
+                                          task,
+                                        ),
                                         icon: const Icon(
-                                            Icons.delete_outline_rounded),
+                                          Icons.delete_outline_rounded,
+                                        ),
                                         tooltip: '删除',
                                       ),
                                     ],
@@ -469,9 +512,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除下载项'),
-        content: Text(
-          '要如何处理「${task.track.title}」？',
-        ),
+        content: Text('要如何处理「${task.track.title}」？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
@@ -501,7 +542,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       DownloadStatus.resolving => '解析中',
       DownloadStatus.downloading =>
         task.actualQuality?.shortLabel ?? task.requestedQuality.shortLabel,
-      DownloadStatus.processing => '解密/处理',
+      DownloadStatus.processing => '校验中',
       DownloadStatus.completed =>
         '${task.actualQuality?.shortLabel ?? ''} 完成'.trim(),
       DownloadStatus.skipped => '已存在',
@@ -511,8 +552,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final bg = switch (task.status) {
       DownloadStatus.failed => scheme.errorContainer,
       DownloadStatus.completed ||
-      DownloadStatus.skipped =>
-        scheme.primaryContainer,
+      DownloadStatus.skipped => scheme.primaryContainer,
       _ => scheme.secondaryContainer,
     };
     return Chip(
@@ -524,16 +564,24 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   String _subtitleText(DownloadTask task) {
-    return switch (task.status) {
+    final details = switch (task.status) {
       DownloadStatus.queued => '等待空闲线程...',
-      DownloadStatus.resolving => '正在解析音频流与最高可用音质...',
+      DownloadStatus.resolving =>
+        task.searchingOtherSources ? '正在查找其他平台的同一版本' : '正在获取下载音源…',
       DownloadStatus.downloading =>
         '${formatBytes(task.receivedBytes)} / ${task.totalBytes > 0 ? formatBytes(task.totalBytes) : "?"} · ${formatBytes(task.speedBytesPerSec.round())}/s',
-      DownloadStatus.processing => '正在解密/写入歌词与封面标签...',
+      DownloadStatus.processing => '正在核对音频并补全歌曲信息…',
       DownloadStatus.completed => task.outputPath ?? '下载完成',
       DownloadStatus.skipped => task.errorMessage ?? '已跳过',
       DownloadStatus.failed => task.errorMessage ?? '下载失败',
       DownloadStatus.paused => '已暂停',
     };
+    final source = task.audioSourcePlatformId;
+    if (source == null ||
+        source == task.track.platformId ||
+        task.status == DownloadStatus.resolving)
+      return details;
+    final label = widget.appState.registry.byId(source)?.displayName ?? source;
+    return '音源：$label · $details';
   }
 }

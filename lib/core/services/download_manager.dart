@@ -1,35 +1,50 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/audio_quality.dart';
+import '../models/audio_length.dart';
 import '../models/download_task.dart';
+import '../models/sync_target.dart';
 import '../models/track.dart';
+import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
 import '../utils/audio_integrity.dart';
+import 'download_sources.dart';
 import 'metadata_tagger.dart';
+import 'song_metadata.dart';
 
 class DownloadManager extends ChangeNotifier {
   DownloadManager({
     required PlatformRegistry registry,
     Dio? dio,
+    SongMetadataSources? metadataSources,
+    Future<int?> Function(File)? probeDuration,
     int maxConcurrent = 4,
     void Function(List<DownloadTask> tasks)? onPersistTasks,
-  })  : _registry = registry,
-        _onPersistTasks = onPersistTasks,
-        _maxConcurrent = maxConcurrent.clamp(1, 32),
-        _dio = dio ?? _buildDefaultDio();
+  }) : _registry = registry,
+       _onPersistTasks = onPersistTasks,
+       _sources = DownloadSources(registry),
+       _probeDuration = probeDuration ?? _readDuration,
+       metadata = metadataSources ?? SongMetadataSources(),
+       _maxConcurrent = maxConcurrent.clamp(1, 32),
+       _dio = dio ?? _buildDefaultDio();
 
   static Dio _buildDefaultDio() {
-    final client = Dio(BaseOptions(
-      connectTimeout: const Duration(seconds: 12),
-      receiveTimeout: const Duration(seconds: 45),
-    ));
+    final client = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 45),
+      ),
+    );
     if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
       (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
         final http = HttpClient();
@@ -41,7 +56,11 @@ class DownloadManager extends ChangeNotifier {
     return client;
   }
 
+  void Function(String, Map<String, Object?>)? onLog;
   final PlatformRegistry _registry;
+  final SongMetadataSources metadata;
+  final DownloadSources _sources;
+  final Future<int?> Function(File) _probeDuration;
   final Dio _dio;
   final void Function(List<DownloadTask> tasks)? _onPersistTasks;
   int _maxConcurrent;
@@ -97,7 +116,10 @@ class DownloadManager extends ChangeNotifier {
     required String filenameTemplate,
   }) {
     final existing = _tasks.where(
-      (t) => t.track.uniqueKey == track.uniqueKey && t.targetDirectory == targetDirectory && t.isActive,
+      (t) =>
+          t.track.uniqueKey == track.uniqueKey &&
+          t.targetDirectory == targetDirectory &&
+          t.isActive,
     );
     if (existing.isNotEmpty) {
       return existing.first;
@@ -126,12 +148,14 @@ class DownloadManager extends ChangeNotifier {
   }) {
     final created = <DownloadTask>[];
     for (final track in tracks) {
-      created.add(enqueue(
-        track: track,
-        targetDirectory: targetDirectory,
-        quality: quality,
-        filenameTemplate: filenameTemplate,
-      ));
+      created.add(
+        enqueue(
+          track: track,
+          targetDirectory: targetDirectory,
+          quality: quality,
+          filenameTemplate: filenameTemplate,
+        ),
+      );
     }
     return created;
   }
@@ -142,7 +166,6 @@ class DownloadManager extends ChangeNotifier {
     final task = _tasks[idx];
     _pending.removeWhere((t) => t.id == taskId);
     _cancelTokens[taskId]?.cancel('用户暂停');
-    _cancelTokens.remove(taskId);
     if (task.status != DownloadStatus.completed) {
       task.status = DownloadStatus.paused;
       task.speedBytesPerSec = 0;
@@ -201,7 +224,11 @@ class DownloadManager extends ChangeNotifier {
 
   void _pumpQueue() {
     while (_activeWorkers < _maxConcurrent && _pending.isNotEmpty) {
-      final next = _pending.removeFirst();
+      final next = _pending
+          .where((task) => !_cancelTokens.containsKey(task.id))
+          .firstOrNull;
+      if (next == null) return;
+      _pending.remove(next);
       if (next.status != DownloadStatus.queued) continue;
       _activeWorkers++;
       unawaited(_runTask(next));
@@ -213,97 +240,101 @@ class DownloadManager extends ChangeNotifier {
     _cancelTokens[task.id] = cancelToken;
 
     try {
-      final adapter = _registry.byId(task.track.platformId);
-      if (adapter == null) {
-        throw StateError('未注册平台适配器: ${task.track.platformId}');
-      }
-
       task.status = DownloadStatus.resolving;
+      task.searchingOtherSources = false;
       notifyListeners();
 
-      final stream = await adapter.resolveTrackStream(
-        task.track,
-        task.requestedQuality,
-      );
-      if (cancelToken.isCancelled) return;
-
-      task.actualQuality = stream.actualQuality;
       final dir = Directory(task.targetDirectory);
       await dir.create(recursive: true);
-
-      final filename = task.track.formatFilename(
-        task.filenameTemplate,
-        stream.extension,
-      );
-      final destPath = p.join(dir.path, filename);
-      final destFile = File(destPath);
-      if (await destFile.exists()) {
-        if (await AudioIntegrity.isValidAudioFile(destFile)) {
-          task.status = DownloadStatus.skipped;
-          task.outputPath = destPath;
-          task.errorMessage = '文件已存在且完整，已跳过';
-          notifyListeners();
+      final previous = _tasks
+          .where(
+            (item) =>
+                item.track.uniqueKey == task.track.uniqueKey &&
+                item.targetDirectory == task.targetDirectory &&
+                item.filenameTemplate == task.filenameTemplate &&
+                item.outputPath != null &&
+                (item.actualQuality?.priority ?? -1) >=
+                    task.requestedQuality.priority,
+          )
+          .firstOrNull;
+      final previousPath = previous?.outputPath;
+      task.outputPath = null;
+      if (previousPath != null) {
+        final file = File(previousPath);
+        if (await AudioIntegrity.isValidAudioFile(file) &&
+            await _matchesDuration(file, task.track, cancelToken)) {
+          if (previous?.metadataRetryAt?.isAfter(DateTime.now()) == true) {
+            task.metadataIssue = previous?.metadataIssue;
+            task.metadataRetryAt = previous?.metadataRetryAt;
+          } else {
+            await _tagDownloaded(task, file.path, cancelToken);
+          }
+          if (cancelToken.isCancelled) return;
+          _skipExisting(task, file, previous);
           return;
-        } else {
-          // Corrupted or truncated file: remove and re-download.
-          await destFile.delete();
         }
       }
-
-      final partPath = '$destPath.part';
-      final partFile = File(partPath);
-      final existingBytes = await partFile.exists() ? await partFile.length() : 0;
-
-      task.status = DownloadStatus.downloading;
-      task.receivedBytes = existingBytes;
-      notifyListeners();
-
-      await _downloadWithResume(
-        url: stream.url,
-        headers: stream.headers,
-        partFile: partFile,
-        existingBytes: existingBytes,
-        expectedSize: stream.expectedSize,
-        cancelToken: cancelToken,
-        task: task,
-      );
-
-      if (cancelToken.isCancelled) return;
-      await partFile.rename(destPath);
-
-      task.status = DownloadStatus.processing;
-      task.speedBytesPerSec = 0;
-      notifyListeners();
-
-      final finalPath = await adapter.postProcessDownloadedFile(
-        destPath,
-        task.track,
-        stream,
-      );
-
-      if (!await AudioIntegrity.isValidAudioFile(File(finalPath))) {
-        try {
-          await File(finalPath).delete();
-        } catch (_) {}
-        throw StateError('下载文件损坏或格式无效，已自动清理');
+      String? rejectedAudio;
+      try {
+        await for (final source in _sources.candidates(
+          task.track,
+          task.requestedQuality,
+          cancelToken,
+          tryLocal: () async {
+            for (final extension in AudioIntegrity.audioExtensions) {
+              if (cancelToken.isCancelled) throw cancelToken.cancelError!;
+              final name = task.track.formatFilename(
+                task.filenameTemplate,
+                extension,
+              );
+              final existing = File(p.join(dir.path, name));
+              if (!await AudioIntegrity.isValidAudioFile(existing)) continue;
+              final length = await inspectAudioLength(
+                existing,
+                task.track,
+                cancel: cancelToken,
+              );
+              if (length == AudioLength.preview) rejectedAudio = '已有文件是试听片段';
+              if (length != AudioLength.full) continue;
+              if (cancelToken.isCancelled) throw cancelToken.cancelError!;
+              _skipExisting(task, existing, null);
+              return true;
+            }
+            return false;
+          },
+          onSearching: () {
+            task.status = DownloadStatus.resolving;
+            task.searchingOtherSources = true;
+            task.speedBytesPerSec = 0;
+            notifyListeners();
+          },
+        )) {
+          if (cancelToken.isCancelled) return;
+          try {
+            await _downloadCandidate(task, source, cancelToken);
+            return;
+          } on DownloadSourceUnavailable catch (error) {
+            rejectedAudio = error.message;
+          } on DioException catch (error) {
+            if (!const {
+              401,
+              403,
+              404,
+              410,
+            }.contains(error.response?.statusCode))
+              rethrow;
+            rejectedAudio = '音源地址已失效或无下载权限';
+          }
+        }
+      } on DownloadSourceUnavailable catch (error) {
+        throw DownloadSourceUnavailable(
+          rejectedAudio == null
+              ? error.message
+              : '$rejectedAudio。${error.message}',
+        );
       }
-
-      final lyrics = await adapter
-          .fetchLyrics(task.track)
-          .timeout(const Duration(seconds: 5), onTimeout: () => null)
-          .catchError((_) => null);
-      await MetadataTagger.embedMetadata(
-        filePath: finalPath,
-        track: task.track,
-        lyrics: lyrics,
-        dio: _dio,
-      ).timeout(const Duration(seconds: 8), onTimeout: () {});
-
-      task.outputPath = finalPath;
-      task.status = DownloadStatus.completed;
-      notifyListeners();
-      _persistNow();
     } on DioException catch (e) {
+      if (cancelToken.isCancelled) return;
       if (CancelToken.isCancel(e)) {
         task.status = DownloadStatus.paused;
       } else {
@@ -314,15 +345,306 @@ class DownloadManager extends ChangeNotifier {
       notifyListeners();
       _persistNow();
     } catch (e) {
+      if (cancelToken.isCancelled) return;
       task.status = DownloadStatus.failed;
       task.errorMessage = e.toString();
       task.speedBytesPerSec = 0;
       notifyListeners();
       _persistNow();
     } finally {
+      task.searchingOtherSources = false;
       _cancelTokens.remove(task.id);
       _activeWorkers--;
       _pumpQueue();
+    }
+  }
+
+  Future<void> _downloadCandidate(
+    DownloadTask task,
+    DownloadSource source,
+    CancelToken cancel,
+  ) async {
+    final stream = source.stream;
+    final ext = DownloadSources.fileExtension(stream.extension);
+    final name = task.track.formatFilename(task.filenameTemplate, ext);
+    final destPath = p.join(task.targetDirectory, name);
+    final existing = File(destPath);
+    if (await AudioIntegrity.isValidAudioFile(existing) &&
+        await _matchesDuration(existing, task.track, cancel)) {
+      final previous = _tasks
+          .where(
+            (item) =>
+                item != task &&
+                item.outputPath == destPath &&
+                item.track.uniqueKey == task.track.uniqueKey,
+          )
+          .firstOrNull;
+      await _tagDownloaded(task, destPath, cancel);
+      if (cancel.isCancelled) return;
+      _skipExisting(task, existing, previous);
+      return;
+    }
+    task
+      ..actualQuality = stream.actualQuality
+      ..audioSourcePlatformId = source.track.platformId
+      ..audioSourceSongId = source.track.songId;
+    // Never resume the previous account/platform/version's bytes.
+    final identity = sha256
+        .convert(
+          utf8.encode(
+            [
+              task.track.uniqueKey,
+              source.track.uniqueKey,
+              _registry.byId(source.track.platformId)?.currentAccount?.userId,
+              stream.actualQuality.id,
+              stream.expectedSize,
+            ].join('\n'),
+          ),
+        )
+        .toString()
+        .substring(0, 20);
+    final candidate = File(
+      p.join(task.targetDirectory, '.music-sync-$identity$ext.part'),
+    );
+    final offset = await candidate.exists() ? await candidate.length() : 0;
+
+    task.status = DownloadStatus.downloading;
+    task.receivedBytes = offset;
+    task.totalBytes = stream.expectedSize ?? 0;
+    task.speedBytesPerSec = 0;
+    notifyListeners();
+    await _downloadWithResume(
+      url: stream.url,
+      headers: stream.headers,
+      partFile: candidate,
+      existingBytes: offset,
+      expectedSize: stream.expectedSize,
+      cancelToken: cancel,
+      task: task,
+    );
+    if (cancel.isCancelled) return;
+
+    task.status = DownloadStatus.processing;
+    task.speedBytesPerSec = 0;
+    notifyListeners();
+    final goodHeader = await AudioIntegrity.isValidAudioFile(
+      candidate,
+      audioExtension: ext,
+    );
+    final length = goodHeader
+        ? await inspectAudioLength(candidate, task.track, cancel: cancel)
+        : AudioLength.unknown;
+    if (cancel.isCancelled) return;
+    if (!goodHeader || !acceptsAudioLength(task.track, length)) {
+      if (await candidate.exists()) await candidate.delete();
+      throw DownloadSourceUnavailable(
+        !goodHeader
+            ? '音源返回了无法识别的音频文件'
+            : switch (length) {
+                AudioLength.preview => '仅找到试听片段，未下载整首',
+                AudioLength.shortened => '音频时长与歌单版本不符',
+                _ => '无法确认音频是完整版本',
+              },
+      );
+    }
+
+    final finalFile = await candidate.rename(destPath);
+    await _tagDownloaded(task, finalFile.path, cancel);
+    if (cancel.isCancelled) return;
+    task.outputPath = finalFile.path;
+    task.status = DownloadStatus.completed;
+    task.errorMessage = null;
+    notifyListeners();
+    _persistNow();
+  }
+
+  void _skipExisting(DownloadTask task, File existing, DownloadTask? previous) {
+    task
+      ..actualQuality = previous?.actualQuality
+      ..audioSourcePlatformId = previous?.audioSourcePlatformId
+      ..audioSourceSongId = previous?.audioSourceSongId
+      ..outputPath = existing.path
+      ..errorMessage = '文件已存在，已跳过'
+      ..status = DownloadStatus.skipped;
+    notifyListeners();
+    _persistNow();
+  }
+
+  /// Unverified catalogue entries remain compatible with older downloads.
+  /// A Soda entry without its catalogue duration cannot verify a local clip.
+  static bool acceptsAudioLength(Track track, AudioLength length) =>
+      length == AudioLength.full ||
+      (length == AudioLength.unknown &&
+          track.durationMs <= 0 &&
+          !track.isTrialOnly &&
+          track.platformId != 'soda');
+
+  Future<AudioLength> inspectAudioLength(
+    File file,
+    Track track, {
+    CancelToken? cancel,
+    SyncCancelToken? syncCancel,
+  }) async {
+    if (track.durationMs <= 0) return classifyAudio(track, 0);
+    try {
+      final probe = _probeDuration(file).timeout(const Duration(seconds: 5));
+      final actual = await Future.any<int?>([
+        probe,
+        if (cancel != null)
+          cancel.whenCancel.then<int?>((error) => throw error),
+        if (syncCancel != null)
+          syncCancel.whenCancelled.then<int?>(
+            (_) => throw const SyncCancelledException(),
+          ),
+      ]);
+      return classifyAudio(track, actual ?? 0);
+    } on TimeoutException {
+      return AudioLength.unknown;
+    }
+  }
+
+  Future<bool> _matchesDuration(
+    File file,
+    Track track,
+    CancelToken cancel,
+  ) async => acceptsAudioLength(
+    track,
+    await inspectAudioLength(file, track, cancel: cancel),
+  );
+
+  static Future<int?> _readDuration(File file) async {
+    if (Platform.isLinux || Platform.isWindows) {
+      try {
+        final result = await Process.run('ffprobe', [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'default=noprint_wrappers=1:nokey=1',
+          file.path,
+        ]);
+        final seconds = double.tryParse(result.stdout.toString().trim());
+        if (result.exitCode == 0 && seconds != null && seconds.isFinite) {
+          return (seconds * 1000).round();
+        }
+      } on ProcessException {
+        // Desktop builds can also use the platform media backend.
+      }
+    }
+    final player = AudioPlayer();
+    final audioName = file.path.endsWith('.part')
+        ? file.path.substring(0, file.path.length - '.part'.length)
+        : file.path;
+    try {
+      await player
+          .setSourceDeviceFile(
+            file.path,
+            mimeType: AudioIntegrity.mimeTypeForExtension(
+              p.extension(audioName),
+            ),
+          )
+          .timeout(const Duration(seconds: 4));
+      return (await player.getDuration().timeout(const Duration(seconds: 1)))
+          ?.inMilliseconds;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await player.dispose().timeout(const Duration(seconds: 1));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> retryMetadata(DownloadTask task) async {
+    final path = task.outputPath;
+    if (path == null ||
+        task.isActive ||
+        task.repairingMetadata ||
+        !_tasks.contains(task))
+      return;
+    task.repairingMetadata = true;
+    notifyListeners();
+    try {
+      metadata.invalidate(task.track);
+      await _tagDownloaded(task, path, CancelToken());
+    } finally {
+      task.repairingMetadata = false;
+      _persistNow();
+      notifyListeners();
+    }
+  }
+
+  Future<void> _tagDownloaded(
+    DownloadTask task,
+    String finalPath,
+    CancelToken cancelToken,
+  ) async {
+    final adapter = _registry.byId(task.track.platformId);
+    final tagCancel = SyncCancelToken();
+    unawaited(cancelToken.whenCancel.then((_) => tagCancel.cancel()));
+    try {
+      final file = File(finalPath);
+      if (!MetadataTagger.supportedExtensions.contains(
+        p.extension(finalPath).toLowerCase(),
+      ))
+        return;
+      final fields = await MetadataTagger.missingFileFields(file);
+      task.metadataIssue = null;
+      task.metadataRetryAt = null;
+      if (fields.isEmpty &&
+          task.track.extra['year'] == null &&
+          task.track.extra['trackNumber'] == null)
+        return;
+      final request = metadata.resolve(
+        task.track,
+        needLyrics: fields.contains('lyrics'),
+        originalLyrics:
+            adapter != null && SongMetadataSources.hasOriginalLyrics(task.track)
+            ? () => adapter.fetchLyrics(task.track)
+            : null,
+        needAlbum: fields.contains('album') && task.track.album.isEmpty,
+        needCover:
+            fields.contains('cover') && task.track.coverUrl?.isNotEmpty != true,
+      );
+      final song = await tagCancel.waitFor(request);
+      tagCancel.throwIfCancelled();
+      await MetadataTagger.embedMetadata(
+        filePath: finalPath,
+        track: song.track,
+        lyrics: song.lyrics,
+        fillMissingOnly: true,
+        cancelToken: tagCancel,
+      );
+      final missing = await MetadataTagger.missingFileFields(file);
+      if (missing.isNotEmpty) {
+        const labels = {
+          'title': '歌名',
+          'artist': '歌手',
+          'album': '专辑',
+          'cover': '封面',
+          'lyrics': '歌词',
+        };
+        task.metadataIssue =
+            '缺少${missing.map((key) => labels[key] ?? key).join('、')}';
+        onLog?.call('metadata.incomplete', {
+          'track': task.track.uniqueKey,
+          for (final key in missing) key: true,
+        });
+      }
+    } on SyncCancelledException {
+      return;
+    } catch (error) {
+      task.metadataIssue = error is FileSystemException
+          ? '无法读写本地文件'
+          : '歌曲信息写入失败';
+      onLog?.call('metadata.failed', {
+        'track': task.track.uniqueKey,
+        'errorType': error.runtimeType.toString(),
+      });
+    }
+    if (task.metadataIssue != null) {
+      task.metadataRetryAt = DateTime.now().add(const Duration(minutes: 10));
     }
   }
 
@@ -354,8 +676,14 @@ class DownloadManager extends ChangeNotifier {
       );
 
       final status = response.statusCode ?? 200;
-      if (status == 416) {
+      final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$')
+          .firstMatch(response.headers.value('content-range') ?? '');
+      if (status == 416 ||
+          status == 206 &&
+              (range == null || int.tryParse(range.group(1)!) != offset)) {
         // Range invalid or file already complete: restart cleanly from 0.
+        final ignored = response.data?.stream.listen(null);
+        await ignored?.cancel();
         if (await partFile.exists()) await partFile.delete();
         offset = 0;
         continue;
@@ -369,11 +697,12 @@ class DownloadManager extends ChangeNotifier {
 
       final contentLen =
           int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
-      task.totalBytes = contentLen > 0
-          ? baseOffset + contentLen
-          : (expectedSize ?? 0);
+      final totalSize = range == null ? null : int.tryParse(range.group(3)!);
+      task.totalBytes =
+          totalSize ??
+          (contentLen > 0 ? baseOffset + contentLen : (expectedSize ?? 0));
 
-      final sink = partFile.openSync(
+      final sink = await partFile.open(
         mode: isAppend ? FileMode.append : FileMode.write,
       );
       var received = baseOffset;
@@ -383,7 +712,7 @@ class DownloadManager extends ChangeNotifier {
       try {
         await for (final chunk in response.data!.stream) {
           if (cancelToken.isCancelled) break;
-          sink.writeFromSync(chunk);
+          await sink.writeFrom(chunk);
           received += chunk.length;
           task.receivedBytes = received;
           final now = DateTime.now();
@@ -397,18 +726,21 @@ class DownloadManager extends ChangeNotifier {
             _persistThrottled();
           }
         }
-        sink.flushSync();
+        await sink.flush();
       } finally {
-        sink.closeSync();
+        await sink.close();
       }
 
       if (cancelToken.isCancelled) return;
 
       final finalLen = await partFile.length();
-      if (contentLen > 0 && finalLen < baseOffset + contentLen) {
-        throw StateError('下载未完成（$finalLen / ${baseOffset + contentLen} 字节），可点击重试继续断点续传');
+      if (task.totalBytes > 0 && finalLen < task.totalBytes) {
+        throw StateError(
+          '下载未完成（$finalLen / ${task.totalBytes} 字节），可点击重试继续断点续传',
+        );
       }
       return;
     }
+    throw DownloadSourceUnavailable('音源未返回可用的下载数据');
   }
 }

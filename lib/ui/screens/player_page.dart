@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
@@ -192,10 +193,21 @@ class _PlayerPageState extends State<PlayerPage> {
             child: SafeArea(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  if (constraints.maxWidth >= 720) {
-                    return _buildExpandedLayout(player, track, scheme);
-                  }
-                  return _buildCompactLayout(player, track, scheme);
+                  final wide = constraints.maxWidth >= 800;
+                  final layout = wide
+                      ? _buildExpandedLayout(player, track, scheme)
+                      : _buildCompactLayout(player, track, scheme);
+                  final scaled =
+                      MediaQuery.textScalerOf(context).scale(16) / 16;
+                  final minimum =
+                      (wide ? 560.0 : 590.0) +
+                      (scaled - 1).clamp(0, 3) * 230 +
+                      (player.error != null ? 120 : 0) +
+                      (player.excerptLabel != null ? 80 : 0);
+                  if (constraints.maxHeight >= minimum) return layout;
+                  return SingleChildScrollView(
+                    child: SizedBox(height: minimum, child: layout),
+                  );
                 },
               ),
             ),
@@ -331,6 +343,10 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
                 GestureDetector(
                   onTap: () => _goCompactTab(2),
+                  onVerticalDragEnd: (details) {
+                    if ((details.primaryVelocity ?? 0) > 450)
+                      Navigator.maybePop(context);
+                  },
                   behavior: HitTestBehavior.opaque,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -513,12 +529,15 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ],
         ),
-        child: CachedCoverImage(
-          url: track.coverUrl,
-          width: double.infinity,
-          height: double.infinity,
-          borderRadius: 24,
-          fallbackIconSize: 72,
+        child: Hero(
+          tag: 'player-art-${track.uniqueKey}',
+          child: CachedCoverImage(
+            url: track.coverUrl,
+            width: double.infinity,
+            height: double.infinity,
+            borderRadius: 24,
+            fallbackIconSize: 72,
+          ),
         ),
       ),
     );
@@ -602,31 +621,140 @@ class _PlayerPageState extends State<PlayerPage> {
     final totalMs = player.duration.inMilliseconds > 0
         ? player.duration.inMilliseconds
         : (track.durationMs > 0 ? track.durationMs : 1);
-    final posMs = player.position.inMilliseconds.clamp(0, totalMs);
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        WavySeekSlider(
-          value: posMs.toDouble(),
-          max: totalMs.toDouble(),
-          isPlaying: player.isPlaying && !player.isLoading,
-          onChanged: (v) => player.seek(Duration(milliseconds: v.round())),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                formatDuration(posMs),
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            onPressed: () => showModalBottomSheet<void>(
+              context: context,
+              showDragHandle: true,
+              useSafeArea: true,
+              builder: (_) => SafeArea(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.graphic_eq_rounded),
+                      title: Text(player.mediaLabel),
+                      subtitle: Text(player.queueSource ?? track.title),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.timer_outlined),
+                      title: Text(player.excerptLabel ?? '播放时长'),
+                      subtitle: Text(
+                        '实际 ${player.diagnostics['durationMs'] == null ? '待确认' : formatDuration(totalMs)} · 曲库 ${track.durationMs > 0 ? formatDuration(track.durationMs) : '未知'}',
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.storage_rounded),
+                      title: Text(
+                        player.diagnostics['temporary'] == true
+                            ? '本次播放临时缓存'
+                            : player.diagnostics['local'] == true
+                            ? '设备文件'
+                            : player.diagnostics['loaded'] == true
+                            ? '在线播放'
+                            : '尚未加载',
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              Text(
-                formatDuration(totalMs),
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
-              ),
-            ],
+            ),
+            icon: Icon(
+              track.platformId == 'device'
+                  ? Icons.sd_storage_rounded
+                  : Icons.graphic_eq_rounded,
+              size: 16,
+            ),
+            label: Text(
+              player.mediaLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
+        ),
+        if (player.excerptLabel != null ||
+            (player.error != null && player.canRefreshPlaybackAccess))
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 12, bottom: 6),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  if (player.excerptLabel case final label?)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(color: scheme.onSecondaryContainer),
+                        ),
+                      ),
+                    ),
+                  if (player.canRefreshPlaybackAccess)
+                    TextButton.icon(
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('重新获取音源'),
+                      onPressed: player.isLoading
+                          ? null
+                          : () => player.refreshPlaybackAccess(track),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ValueListenableBuilder<Duration>(
+          valueListenable: player.clock,
+          builder: (context, position, _) {
+            final posMs = position.inMilliseconds.clamp(0, totalMs);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                WavySeekSlider(
+                  value: posMs.toDouble(),
+                  max: totalMs.toDouble(),
+                  isPlaying: player.isPlaying && !player.isLoading,
+                  onChanged: (v) =>
+                      player.seek(Duration(milliseconds: v.round())),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        formatDuration(posMs),
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                      Text(
+                        formatDuration(totalMs),
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -707,6 +835,9 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  String? _lastLyrics;
+  List<({int ms, String text, String? translation})> _parsedLyrics = [];
+
   Widget _buildLyricsView(PlayerService player, ColorScheme scheme) {
     final raw = player.lyrics;
     if (raw == null || raw.trim().isEmpty) {
@@ -723,7 +854,11 @@ class _PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    final timedLyrics = _parseTimedLyrics(raw);
+    if (_lastLyrics != raw) {
+      _lastLyrics = raw;
+      _parsedLyrics = _parseTimedLyrics(raw);
+    }
+    final timedLyrics = _parsedLyrics;
     if (timedLyrics.isEmpty) {
       return Card.filled(
         key: const ValueKey('lyrics_plain'),
@@ -746,16 +881,6 @@ class _PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    final posMs = player.position.inMilliseconds;
-    var activeIdx = 0;
-    for (var i = 0; i < timedLyrics.length; i++) {
-      if (timedLyrics[i].ms <= posMs) {
-        activeIdx = i;
-      } else {
-        break;
-      }
-    }
-
     return Card.filled(
       key: const ValueKey('lyrics_timed'),
       color: scheme.surfaceContainerHigh,
@@ -763,7 +888,7 @@ class _PlayerPageState extends State<PlayerPage> {
       clipBehavior: Clip.antiAlias,
       child: _TimedLyricsList(
         lines: timedLyrics,
-        activeIdx: activeIdx,
+        clock: player.clock,
         scheme: scheme,
         onSeek: (ms) => player.seek(Duration(milliseconds: ms)),
       ),
@@ -840,13 +965,13 @@ class _PlayerPageState extends State<PlayerPage> {
 class _TimedLyricsList extends StatefulWidget {
   const _TimedLyricsList({
     required this.lines,
-    required this.activeIdx,
+    required this.clock,
     required this.scheme,
     required this.onSeek,
   });
 
   final List<({int ms, String text, String? translation})> lines;
-  final int activeIdx;
+  final ValueListenable<Duration> clock;
   final ColorScheme scheme;
   final ValueChanged<int> onSeek;
 
@@ -859,52 +984,70 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
   late List<GlobalKey> _keys;
   DateTime? _pauseUntil;
 
+  int _activeIdx = 0;
+
+  int _lineAtPosition() {
+    final ms = widget.clock.value.inMilliseconds;
+    var low = 0;
+    var high = widget.lines.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (widget.lines[mid].ms <= ms) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low == 0 ? 0 : low - 1;
+  }
+
+  void _tick() {
+    final index = _lineAtPosition();
+    if (index == _activeIdx) return;
+    setState(() => _activeIdx = index);
+    if (_pauseUntil?.isAfter(DateTime.now()) == true) return;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _scrollToActive(animated: true),
+    );
+  }
+
+  void _resetLines() {
+    _activeIdx = _lineAtPosition();
+    _keys = List.generate(widget.lines.length, (_) => GlobalKey());
+    _pauseUntil = null;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _scrollToActive(animated: false),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    _keys = List.generate(widget.lines.length, (_) => GlobalKey());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollToActive(animated: false);
-    });
+    _resetLines();
+    widget.clock.addListener(_tick);
   }
 
   @override
   void didUpdateWidget(covariant _TimedLyricsList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final linesChanged =
-        widget.lines.length != oldWidget.lines.length ||
-        (widget.lines.isNotEmpty &&
-            oldWidget.lines.isNotEmpty &&
-            widget.lines.first.text != oldWidget.lines.first.text);
-    if (linesChanged) {
-      _keys = List.generate(widget.lines.length, (_) => GlobalKey());
-      _pauseUntil = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToActive(animated: false);
-      });
-      return;
+    if (oldWidget.clock != widget.clock) {
+      oldWidget.clock.removeListener(_tick);
+      widget.clock.addListener(_tick);
     }
-    if (widget.activeIdx != oldWidget.activeIdx) {
-      final paused =
-          _pauseUntil != null && DateTime.now().isBefore(_pauseUntil!);
-      if (!paused) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _scrollToActive(animated: true);
-        });
-      }
-    }
+    if (oldWidget.lines != widget.lines) _resetLines();
   }
 
   @override
   void dispose() {
+    widget.clock.removeListener(_tick);
     _scrollCtrl.dispose();
     super.dispose();
   }
 
   void _scrollToActive({required bool animated}) {
     if (!mounted || !_scrollCtrl.hasClients) return;
-    if (widget.activeIdx < 0 || widget.activeIdx >= _keys.length) return;
-    final ctx = _keys[widget.activeIdx].currentContext;
+    if (_activeIdx < 0 || _activeIdx >= _keys.length) return;
+    final ctx = _keys[_activeIdx].currentContext;
     if (ctx == null) return;
     Scrollable.ensureVisible(
       ctx,
@@ -948,13 +1091,13 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                       AnimatedDefaultTextStyle(
                         duration: const Duration(milliseconds: 220),
                         style: TextStyle(
-                          color: i == widget.activeIdx
+                          color: i == _activeIdx
                               ? widget.scheme.primary
                               : widget.scheme.onSurfaceVariant.withValues(
                                   alpha: 0.78,
                                 ),
-                          fontSize: i == widget.activeIdx ? 18 : 15,
-                          fontWeight: i == widget.activeIdx
+                          fontSize: i == _activeIdx ? 18 : 15,
+                          fontWeight: i == _activeIdx
                               ? FontWeight.w700
                               : FontWeight.w400,
                           height: 1.4,
@@ -969,13 +1112,13 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
                         AnimatedDefaultTextStyle(
                           duration: const Duration(milliseconds: 220),
                           style: TextStyle(
-                            color: i == widget.activeIdx
+                            color: i == _activeIdx
                                 ? widget.scheme.primary.withValues(alpha: 0.84)
                                 : widget.scheme.onSurfaceVariant.withValues(
                                     alpha: 0.56,
                                   ),
-                            fontSize: i == widget.activeIdx ? 14 : 12.5,
-                            fontWeight: i == widget.activeIdx
+                            fontSize: i == _activeIdx ? 14 : 12.5,
+                            fontWeight: i == _activeIdx
                                 ? FontWeight.w500
                                 : FontWeight.w400,
                             height: 1.35,

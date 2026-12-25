@@ -16,6 +16,7 @@ class AppSettings {
     this.themeMode = ThemeMode.system,
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
+    this.includeTranslatedLyrics = true,
     this.keepSyncLocalCache = false,
     this.dismissedUpdateVersion = '',
     this.sodaSignerUrl = defaultSodaSignerUrl,
@@ -30,6 +31,7 @@ class AppSettings {
   final ThemeMode themeMode;
   final String kugouApiBaseUrl;
   final bool autoCreatePlaylistSubfolder;
+  final bool includeTranslatedLyrics;
   final bool keepSyncLocalCache;
   final String dismissedUpdateVersion;
   final String sodaSignerUrl;
@@ -44,6 +46,7 @@ class AppSettings {
     ThemeMode? themeMode,
     String? kugouApiBaseUrl,
     bool? autoCreatePlaylistSubfolder,
+    bool? includeTranslatedLyrics,
     bool? keepSyncLocalCache,
     String? dismissedUpdateVersion,
     String? sodaSignerUrl,
@@ -60,6 +63,7 @@ class AppSettings {
       kugouApiBaseUrl: kugouApiBaseUrl ?? this.kugouApiBaseUrl,
       autoCreatePlaylistSubfolder:
           autoCreatePlaylistSubfolder ?? this.autoCreatePlaylistSubfolder,
+      includeTranslatedLyrics: includeTranslatedLyrics ?? this.includeTranslatedLyrics,
       keepSyncLocalCache: keepSyncLocalCache ?? this.keepSyncLocalCache,
       dismissedUpdateVersion:
           dismissedUpdateVersion ?? this.dismissedUpdateVersion,
@@ -77,6 +81,7 @@ class AppSettings {
         'themeMode': themeMode.name,
         'kugouApiBaseUrl': kugouApiBaseUrl,
         'autoCreatePlaylistSubfolder': autoCreatePlaylistSubfolder,
+        'includeTranslatedLyrics': includeTranslatedLyrics,
         'keepSyncLocalCache': keepSyncLocalCache,
         'dismissedUpdateVersion': dismissedUpdateVersion,
         'sodaSignerUrl': sodaSignerUrl,
@@ -102,6 +107,7 @@ class AppSettings {
       kugouApiBaseUrl: json['kugouApiBaseUrl'] as String? ?? '',
       autoCreatePlaylistSubfolder:
           json['autoCreatePlaylistSubfolder'] as bool? ?? true,
+      includeTranslatedLyrics: json['includeTranslatedLyrics'] as bool? ?? true,
       keepSyncLocalCache: json['keepSyncLocalCache'] as bool? ?? false,
       dismissedUpdateVersion:
           json['dismissedUpdateVersion'] as String? ?? '',

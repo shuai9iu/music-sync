@@ -38,10 +38,11 @@ class MainActivity : FlutterActivity() {
     // Repeated stat/read calls used to re-query the whole SAF directory, which
     // is O(N) per file. Keep a short-lived per-directory listing so a sync
     // operation does not become O(N^2), and refresh it on every mutation.
-    private class SafListing(val timestamp: Long, val children: Map<String, Pair<Uri, Long>>)
+    private class SafListing(val timestamp: Long, val children: Map<String, Triple<Uri, Long, Long>>)
     private val safListings = java.util.concurrent.ConcurrentHashMap<String, SafListing>()
     private val usbOtgHelper by lazy { UsbOtgStorageHelper(this) }
     private val safWriteCancelled = AtomicBoolean(false)
+    private val audits = java.util.concurrent.ConcurrentHashMap<Long, AtomicBoolean>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -61,6 +62,27 @@ class MainActivity : FlutterActivity() {
                     report
                 }
                 when (call.method) {
+                    "auditAudio" -> {
+                        val id = call.argument<Number>("id")!!.toLong()
+                        val path = call.argument<String>("path").orEmpty()
+                        val cancel = AtomicBoolean(false)
+                        audits[id] = cancel
+                        Thread {
+                            val outcome = try {
+                                AudioAudit.check(File(path), cancel)
+                            } catch (_: Exception) {
+                                null // An unsupported codec is not proof of corruption.
+                            } finally {
+                                audits.remove(id)
+                            }
+                            runOnUiThread { result.success(outcome) }
+                        }.start()
+                    }
+                    "cancelAudioAudit" -> {
+                        val id = call.argument<Number>("id")!!.toLong()
+                        audits[id]?.set(true)
+                        result.success(true)
+                    }
                     "openSafLocation" -> {
                         val treeUri = Uri.parse(call.argument<String>("treeUri").orEmpty())
                         try {
@@ -153,10 +175,13 @@ class MainActivity : FlutterActivity() {
                                     }
                                     "deviceStat" -> {
                                         require(validFileName(name))
+                                        val details = call.argument<Boolean>("details") == true
                                         if (isUsb) {
                                             val stat = usbOtgHelper.statFile(folder, name)
-                                            if (stat["exists"] == true) stat["size"] else null
-                                        } else findChildDocument(Uri.parse(folder), name)?.second
+                                            if (stat["exists"] != true) null else if (details) stat else stat["size"]
+                                        } else findChildDocument(Uri.parse(folder), name)?.let {
+                                            if (details) mapOf("size" to it.second, "modifiedMs" to it.third) else it.second
+                                        }
                                     }
                                     "deviceList" -> if (isUsb) usbOtgHelper.listEntries(folder) else listSafEntries(Uri.parse(folder))
                                     "deviceFreeSpace" -> if (isUsb) usbOtgHelper.freeSpace(folder) else safFreeSpace(Uri.parse(folder))
@@ -783,20 +808,21 @@ class MainActivity : FlutterActivity() {
         safListings.remove(safListingKey(treeUri))
     }
 
-    private fun querySafChildren(treeUri: Uri): Map<String, Pair<Uri, Long>> {
+    private fun querySafChildren(treeUri: Uri): Map<String, Triple<Uri, Long, Long>> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folderDocumentId(treeUri))
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         return contentResolver.query(children, projection, null, null, null)?.use { cursor ->
-            val map = LinkedHashMap<String, Pair<Uri, Long>>()
+            val map = LinkedHashMap<String, Triple<Uri, Long, Long>>()
             while (cursor.moveToNext()) {
                 val id = cursor.getString(0)
                 val name = cursor.getString(1) ?: continue
                 val size = if (cursor.isNull(2)) 0L else cursor.getLong(2)
-                map[name] = Pair(DocumentsContract.buildDocumentUriUsingTree(treeUri, id), size)
+                map[name] = Triple(DocumentsContract.buildDocumentUriUsingTree(treeUri, id), size, if (cursor.isNull(3)) 0L else cursor.getLong(3))
             }
             map
         } ?: throw IllegalStateException("无法读取授权目录")
@@ -808,7 +834,8 @@ class MainActivity : FlutterActivity() {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         return contentResolver.query(children, columns, null, null, null)?.use { cursor ->
             buildList {
@@ -819,6 +846,7 @@ class MainActivity : FlutterActivity() {
                     if (validFileName(name)) add(mapOf(
                         "name" to name, "directory" to directory,
                         "size" to if (cursor.isNull(3)) 0L else cursor.getLong(3),
+                        "modifiedMs" to if (cursor.isNull(4)) 0L else cursor.getLong(4),
                         "location" to DocumentsContract.buildDocumentUriUsingTree(folder, id).toString()
                     ))
                 }
@@ -844,7 +872,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun findChildDocument(treeUri: Uri, displayName: String): Pair<Uri, Long>? {
+    private fun findChildDocument(treeUri: Uri, displayName: String): Triple<Uri, Long, Long>? {
         val key = safListingKey(treeUri)
         val now = android.os.SystemClock.elapsedRealtime()
         val cached = safListings[key]

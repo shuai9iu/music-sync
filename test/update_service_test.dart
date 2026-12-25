@@ -53,7 +53,7 @@ Dio _downloadDio(_StubHttpAdapter adapter) {
 ReleaseAsset _assetFromBytes(
   String name,
   Uint8List bytes, {
-  String url = 'https://github.com/shuai9iu/music-sync/releases/download/v9.9.9/test.apk',
+  String url = 'https://github.com/shuai9iu/music-sync/releases/download/v9.9.9/music_sync-android-arm64-v8a.apk',
 }) {
   return ReleaseAsset(
     name: name,
@@ -64,6 +64,39 @@ ReleaseAsset _assetFromBytes(
 }
 
 void main() {
+  test('stable 0.0.6 supersedes beta 13 and selects the signed APK', () {
+    final release = UpdateService.latestReleaseFromPayload(
+      [
+        {
+          'tag_name': 'v0.0.6-beta.13',
+          'prerelease': true,
+          'assets': <Map<String, Object>>[],
+        },
+        {
+          'tag_name': 'v0.0.6',
+          'draft': false,
+          'prerelease': false,
+          'assets': [
+            {
+              'name': 'music_sync-android-arm64-v8a.apk',
+              'browser_download_url': 'https://github.com/shuai9iu/music-sync/releases/download/v0.0.6/music_sync-android-arm64-v8a.apk',
+              'size': 100,
+              'digest': 'sha256:${List.filled(64, 'a').join()}',
+            },
+          ],
+        },
+      ],
+      platform: 'android',
+      androidAbi: 'arm64-v8a',
+    );
+    expect(UpdateService.isNewerVersion('0.0.6', '0.0.6-beta.13'), isTrue);
+    expect(release?.tagName, 'v0.0.6');
+    expect(release?.version, '0.0.6');
+    expect(release?.hasUpdate, isFalse);
+    expect(release?.preferredAsset?.name, 'music_sync-android-arm64-v8a.apk');
+    expect(release?.preferredAsset?.sha256, List.filled(64, 'a').join());
+  });
+
   test('gh-proxy rewrites GitHub URLs and leaves other hosts alone', () {
     expect(
       UpdateService.ghProxyUrl(
@@ -207,6 +240,58 @@ void main() {
       startsWith('https://gh-proxy.com/https://api.github.com/'),
     );
   });
+
+  test(
+    'rejects foreign or traversing asset URLs and tampered local updates',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'ms_update_validation_',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final bytes = Uint8List.fromList([0x50, 0x4b, ...List.filled(2048, 1)]);
+      const name = 'music_sync-android-arm64-v8a.apk';
+      ReleaseInfo release(ReleaseAsset asset) => ReleaseInfo(
+        tagName: 'v9.9.9',
+        version: '9.9.9',
+        name: 'test',
+        body: '',
+        htmlUrl: '',
+        hasUpdate: true,
+        assets: [asset],
+        preferredAsset: asset,
+      );
+      final good = _assetFromBytes(name, bytes);
+      final file = await File('${dir.path}/$name').writeAsBytes(bytes);
+      expect(
+        await UpdateService.findDownloadedUpdate(
+          release(good),
+          targetDirectory: dir.path,
+        ),
+        file.path,
+      );
+      for (final bad in [
+        _assetFromBytes(name, bytes, url: 'https://example.invalid/$name'),
+        _assetFromBytes('../$name', bytes),
+      ]) {
+        expect(
+          await UpdateService.findDownloadedUpdate(
+            release(bad),
+            targetDirectory: dir.path,
+          ),
+          isNull,
+        );
+      }
+      bytes.last ^= 1;
+      await file.writeAsBytes(bytes);
+      expect(
+        await UpdateService.findDownloadedUpdate(
+          release(good),
+          targetDirectory: dir.path,
+        ),
+        isNull,
+      );
+    },
+  );
 
   test('download falls back to mirror and verifies SHA-256', () async {
     final temp = Directory.systemTemp.createTempSync('update_download_');

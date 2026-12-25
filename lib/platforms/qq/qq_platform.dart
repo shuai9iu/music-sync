@@ -14,7 +14,8 @@ import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 
-class QqPlatform extends MusicPlatformAdapter {
+class QqPlatform extends MusicPlatformAdapter
+    implements AuthorizedDownloadSource, PlaybackAccessSource {
   QqPlatform({Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
@@ -514,6 +515,10 @@ class QqPlatform extends MusicPlatformAdapter {
           : null,
       durationMs: intervalSec * 1000,
       isVip: isVip,
+      extra: {
+        'freeDownload':
+            (pay?['pay_down'] ?? pay?['paydown'])?.toString() == '0',
+      },
     );
   }
 
@@ -650,56 +655,86 @@ class QqPlatform extends MusicPlatformAdapter {
   }
 
   @override
+  bool get canResolveDownloads => _uin.isNotEmpty && _musicKey.isNotEmpty;
+
+  @override
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality requested,
+  ) async {
+    if (canResolveDownloads && track.extra['freeDownload'] == true) {
+      final stream = await _resolveVkey(track, requested, requireFull: true);
+      if (stream != null) return stream;
+    }
+    throw DownloadSourceUnavailable('QQ 音乐当前账号未获得该歌曲的完整下载地址');
+  }
+
+  @override
+  Future<ResolvedMediaStream> refreshPlaybackSource(Track track) async {
+    final stream = await _resolveVkey(track, AudioQuality.standard, requireFull: true);
+    if (stream != null) return stream;
+    throw PlatformException('QQ 音乐当前没有向此会话返回可用的播放源');
+  }
+
+  Future<ResolvedMediaStream?> _resolveVkey(
+    Track track,
+    AudioQuality requestedQuality, {
+    bool requireFull = false,
+  }) async {
+    if (!canResolveDownloads) return null;
+    final songId = track.songId;
+    final qualities = <({String prefix, String ext, AudioQuality q})>[
+      if (requestedQuality.priority >= AudioQuality.lossless.priority)
+        (prefix: 'F000', ext: '.flac', q: AudioQuality.lossless),
+      if (requestedQuality.priority >= AudioQuality.high.priority) ...[
+        (prefix: 'M800', ext: '.mp3', q: AudioQuality.high),
+        (prefix: 'O800', ext: '.ogg', q: AudioQuality.high),
+      ],
+      (prefix: 'M500', ext: '.mp3', q: AudioQuality.standard),
+      (prefix: 'C400', ext: '.m4a', q: AudioQuality.standard),
+    ];
+    try {
+      final filenames = qualities
+          .map((q) => '${q.prefix}$songId$songId${q.ext}')
+          .toList();
+      final res = await _postMusicu('music.vkey.GetVkey', 'UrlGetVkey', {
+        'filename': filenames,
+        'guid': _randomGuid(),
+        'songmid': List.filled(filenames.length, songId),
+        'songtype': List.filled(filenames.length, 0),
+      }, ct: '19');
+      final list =
+          res['music.vkey.GetVkey.UrlGetVkey']?['data']?['midurlinfo']
+              as List<dynamic>? ??
+          const [];
+      for (var i = 0; i < list.length && i < qualities.length; i++) {
+        final info = list[i];
+        if (info is! Map<String, dynamic>) continue;
+        if (requireFull && (info['freeTrialInfo'] != null || info['isTrial'] == true)) continue;
+        final purl = (info['purl'] ?? info['wifiurl'] ?? '').toString().trim();
+        if (purl.isNotEmpty) {
+          final fullUrl = purl.startsWith('http') ? purl : '$_musicDomain$purl';
+          return ResolvedMediaStream(
+            url: fullUrl,
+            extension: qualities[i].ext,
+            actualQuality: qualities[i].q,
+          );
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  @override
   Future<ResolvedMediaStream> resolveTrackStream(
     Track track,
     AudioQuality requestedQuality,
   ) async {
     final songId = track.songId;
 
-    // 1. Official vkey API when logged in (single batched request)
-    if (_uin.isNotEmpty && _musicKey.isNotEmpty) {
-      final qualities = <({String prefix, String ext, AudioQuality q})>[
-        if (requestedQuality.priority >= AudioQuality.lossless.priority)
-          (prefix: 'F000', ext: '.flac', q: AudioQuality.lossless),
-        if (requestedQuality.priority >= AudioQuality.high.priority) ...[
-          (prefix: 'M800', ext: '.mp3', q: AudioQuality.high),
-          (prefix: 'O800', ext: '.ogg', q: AudioQuality.high),
-        ],
-        (prefix: 'M500', ext: '.mp3', q: AudioQuality.standard),
-        (prefix: 'C400', ext: '.m4a', q: AudioQuality.standard),
-      ];
-      try {
-        final filenames =
-            qualities.map((q) => '${q.prefix}$songId$songId${q.ext}').toList();
-        final res = await _postMusicu(
-          'music.vkey.GetVkey',
-          'UrlGetVkey',
-          {
-            'filename': filenames,
-            'guid': _randomGuid(),
-            'songmid': List.filled(filenames.length, songId),
-            'songtype': List.filled(filenames.length, 0),
-          },
-          ct: '19',
-        );
-        final list = res['music.vkey.GetVkey.UrlGetVkey']?['data']
-                ?['midurlinfo'] as List<dynamic>? ??
-            const [];
-        for (var i = 0; i < list.length && i < qualities.length; i++) {
-          final info = list[i];
-          if (info is! Map<String, dynamic>) continue;
-          final purl = (info['purl'] ?? info['wifiurl'] ?? '').toString().trim();
-          if (purl.isNotEmpty) {
-            final fullUrl = purl.startsWith('http') ? purl : '$_musicDomain$purl';
-            return ResolvedMediaStream(
-              url: fullUrl,
-              extension: qualities[i].ext,
-              actualQuality: qualities[i].q,
-            );
-          }
-        }
-      } catch (_) {}
-    }
+    final official = await _resolveVkey(track, requestedQuality);
+    if (official != null) return official;
 
     // 2. Fallback public resolvers (strict 4s timeout so VIP failures never hang)
     final fastOpts = Options(

@@ -30,6 +30,7 @@ class UsbOtgDevice {
     this.instance,
     this.manufacturerName = '',
     this.hasPermission = false,
+    this.mountedVolumeUuid,
   });
 
   final int? instance;
@@ -38,6 +39,10 @@ class UsbOtgDevice {
   final String productName;
   final String manufacturerName;
   final bool hasPermission;
+  final String? mountedVolumeUuid;
+
+  bool get mountedBySystem =>
+      mountedVolumeUuid != null && mountedVolumeUuid!.isNotEmpty;
 }
 
 class UsbOtgPartition {
@@ -47,6 +52,7 @@ class UsbOtgPartition {
     required this.capacity,
     required this.freeSpace,
     required this.uri,
+    this.writeBlockReason,
   });
 
   final int index;
@@ -54,6 +60,7 @@ class UsbOtgPartition {
   final int capacity;
   final int freeSpace;
   final String uri;
+  final String? writeBlockReason;
 }
 
 /// Cross-platform storage & Android SAF / All-Files permission helper.
@@ -355,6 +362,10 @@ class PlatformStorageService {
                 productName: (m['productName'] ?? 'USB 存储设备').toString(),
                 manufacturerName: (m['manufacturerName'] ?? '').toString(),
                 hasPermission: m['hasPermission'] == true,
+                mountedVolumeUuid:
+                    (m['mountedVolumeUuid'] ?? '').toString().trim().isEmpty
+                    ? null
+                    : m['mountedVolumeUuid'].toString().trim(),
               ))
           .where((d) => d.vendorId != 0 && d.productId != 0)
           .toList();
@@ -400,6 +411,7 @@ class PlatformStorageService {
               capacity: (m['capacity'] as num?)?.toInt() ?? 0,
               freeSpace: (m['freeSpace'] as num?)?.toInt() ?? 0,
               uri: (m['uri'] ?? '').toString(),
+              writeBlockReason: m['writeBlockReason'] as String?,
             ))
         .where((p) => p.uri.isNotEmpty)
         .toList();

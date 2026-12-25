@@ -13,7 +13,8 @@ import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
 
-class KuwoPlatform extends MusicPlatformAdapter {
+class KuwoPlatform extends MusicPlatformAdapter
+    implements AuthorizedDownloadSource {
   KuwoPlatform({Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
@@ -248,6 +249,16 @@ class KuwoPlatform extends MusicPlatformAdapter {
       coverUrl: cover.isNotEmpty ? cover : null,
       durationMs: durationSec * 1000,
       isVip: isVip,
+      extra: {
+        'freeDownload':
+            !isVip &&
+            payInfo is Map &&
+            const {
+              '0',
+              '0000',
+            }.contains((payInfo['download'] ?? payInfo['down'])?.toString()) &&
+            const {'0', '0000'}.contains(payInfo['play']?.toString()),
+      },
     );
   }
 
@@ -404,6 +415,56 @@ class KuwoPlatform extends MusicPlatformAdapter {
       return getPlaylistDetail(idMatch.group(1)!);
     }
     throw PlatformException('未识别的酷我音乐歌单链接或 ID');
+  }
+
+  @override
+  bool get canResolveDownloads => true;
+
+  @override
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality requested,
+  ) async {
+    if (track.isVip ||
+        track.isTrialOnly ||
+        track.extra['freeDownload'] != true) {
+      throw DownloadSourceUnavailable('酷我未标明该歌曲可以免费下载');
+    }
+    final response = await _dio.get<dynamic>(
+      'https://www.kuwo.cn/api/v1/www/music/playUrl',
+      queryParameters: {'mid': track.songId, 'type': 'music', 'httpsStatus': 1},
+      options: Options(headers: {'Referer': 'https://www.kuwo.cn/'}),
+    );
+    final body = response.data;
+    dynamic raw = body;
+    if (body is String) {
+      try {
+        raw = jsonDecode(body);
+      } on FormatException {
+        throw DownloadSourceUnavailable('酷我未提供公开的完整音源');
+      }
+    }
+    final data = raw is Map && raw['code']?.toString() == '200'
+        ? raw['data']
+        : null;
+    if (data is Map &&
+        data['isTrial'] != true &&
+        data['freeTrialInfo'] == null) {
+      final url = data['url']?.toString() ?? '';
+      final uri = Uri.tryParse(url);
+      final path = uri?.path.toLowerCase() ?? '';
+      if (uri?.scheme == 'https' &&
+          (path.endsWith('.mp3') || path.endsWith('.flac'))) {
+        return ResolvedMediaStream(
+          url: url,
+          extension: path.endsWith('.flac') ? '.flac' : '.mp3',
+          actualQuality: path.endsWith('.flac')
+              ? AudioQuality.lossless
+              : AudioQuality.standard,
+        );
+      }
+    }
+    throw DownloadSourceUnavailable('酷我未返回公开的完整音源');
   }
 
   @override

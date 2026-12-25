@@ -145,6 +145,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
     }
     var format = target.format;
     var deleteOrphaned = target.deleteOrphanedOnDevice;
+    var downloadLyrics = target.downloadLyrics;
     var saving = false;
     String? error;
     final saved = await _showAnimatedDialog<bool>(
@@ -217,6 +218,16 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                       ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.lyrics_outlined),
+                      value: downloadLyrics,
+                      onChanged: saving
+                          ? null
+                          : (value) => update(() => downloadLyrics = value),
+                      title: const Text('下载 LRC 歌词'),
+                      subtitle: const Text('保存为同名文件，删除同步歌曲时一起清理'),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.auto_delete_outlined),
                       value: deleteOrphaned,
                       onChanged: saving
@@ -265,6 +276,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                               format: format,
                               boundPlaylists: playlists,
                               deleteOrphanedOnDevice: deleteOrphaned,
+                              downloadLyrics: downloadLyrics,
                             ),
                             document,
                             storage: folder,

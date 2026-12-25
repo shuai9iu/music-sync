@@ -34,7 +34,11 @@ class DeviceSyncConfirmation extends StatelessWidget {
     return AlertDialog(
       icon: Icon(upToDate ? Icons.task_alt_rounded : Icons.sync_rounded),
       title: Text(
-        upToDate ? '🎉 恭喜！当前 MP3 是 Free 的!!' : '同步到 ${plan.target.name}',
+        upToDate
+            ? '🎉 恭喜！当前 MP3 是 Free 的!!'
+            : plan.isPartialSelection
+            ? '重试未完成歌曲'
+            : '同步到 ${plan.target.name}',
       ),
       scrollable: true,
       content: SizedBox(
@@ -62,7 +66,7 @@ class DeviceSyncConfirmation extends StatelessWidget {
                   children: [
                     _SyncInfoRow(
                       Icons.queue_music_rounded,
-                      '歌单歌曲',
+                      plan.isPartialSelection ? '本次歌曲' : '歌单歌曲',
                       '${plan.uniqueTracks.length} 首',
                     ),
                     _SyncInfoRow(
@@ -80,6 +84,12 @@ class DeviceSyncConfirmation extends StatelessWidget {
                         Icons.auto_fix_high_rounded,
                         '要补充歌曲信息',
                         '${plan.missingMetadataTracks.length} 首',
+                      ),
+                    if (plan.lyricTracks.isNotEmpty)
+                      _SyncInfoRow(
+                        Icons.lyrics_outlined,
+                        '查找 LRC 歌词',
+                        '${plan.lyricTracks.length} 首',
                       ),
                   ],
                 ),
@@ -125,6 +135,8 @@ class DeviceSyncConfirmation extends StatelessWidget {
                     child: Text(failure, style: theme.textTheme.bodySmall),
                   ),
               ],
+              if (plan.orphanedLyrics.isNotEmpty)
+                _SyncNotice(Icons.lyrics_outlined, '会清理已找不到对应歌曲的 LRC 歌词。'),
               if (plan.orphanedTracks.isNotEmpty)
                 _SyncNotice(
                   Icons.delete_outline_rounded,
@@ -133,6 +145,8 @@ class DeviceSyncConfirmation extends StatelessWidget {
                       : '新增歌曲成功写入后，将清理 ${plan.orphanedTracks.length} 首已移出歌单的歌曲。',
                 ),
               if (plan.needTransferCount == 0 &&
+                  plan.lyricTracks.isEmpty &&
+                  plan.missingMetadataTracks.isEmpty &&
                   plan.orphanedTracks.isEmpty &&
                   (_hasPlaylistChanges ||
                       _needsUpgrade ||

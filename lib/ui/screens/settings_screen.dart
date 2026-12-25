@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -69,15 +70,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final info = await widget.appState.checkForUpdates();
     if (!context.mounted) return;
     if (info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('暂时无法检查更新，请稍后重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('暂时无法检查更新，请稍后重试')));
       return;
     }
     if (!info.hasUpdate) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('当前已是最新版本（${info.tagName}）')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('当前已是最新版本（${info.tagName}）')));
       return;
     }
     if (info.preferredAsset == null) {
@@ -112,9 +111,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!context.mounted || ok) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          Platform.isAndroid ? '无法启动系统安装器' : '无法打开更新包所在文件夹',
-        ),
+        content: Text(Platform.isAndroid ? '无法启动系统安装器' : '无法打开更新包所在文件夹'),
       ),
     );
   }
@@ -122,7 +119,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _updateSubtitle(ReleaseInfo release, UpdateDownloadState? download) {
     if (download == null) {
       final size = release.preferredAsset?.size;
-      final sizeLabel = size != null && size > 0 ? '${formatBytes(size)} · ' : '';
+      final sizeLabel = size != null && size > 0
+          ? '${formatBytes(size)} · '
+          : '';
       return '当前 v${UpdateService.currentVersion} · $sizeLabel应用内下载，直连慢时自动切换 GitHub 镜像';
     }
     if (download.isActive) {
@@ -241,6 +240,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               trailing: TextButton(
                 onPressed: () => _pickDir(isRepo: false),
                 child: const Text('更改'),
+              ),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.translate_rounded),
+              title: const Text('合并翻译歌词'),
+              subtitle: const Text('补全歌曲信息和保存 LRC 时，保留同一时间的译文'),
+              value: s.includeTranslatedLyrics,
+              onChanged: (v) => widget.appState.updateSettings(
+                s.copyWith(includeTranslatedLyrics: v),
               ),
             ),
             SwitchListTile(
@@ -553,6 +561,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             ListTile(
+              leading: const Icon(Icons.bug_report_outlined),
+              title: const Text('导出诊断日志'),
+              subtitle: const Text('保存本次运行的播放、账号状态和同步记录，隐藏账号和文件名'),
+              onTap: () async {
+                try {
+                  final data = widget.appState.diagnostics(includeEvents: true);
+                  final saved = await FilePicker.saveFile(
+                    fileName:
+                        'music-sync-${DateTime.now().millisecondsSinceEpoch}.json',
+                    bytes: utf8.encode(jsonEncode(data)),
+                    mimeType: 'application/json',
+                  );
+                  if (saved != null && context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(const SnackBar(content: Text('诊断日志已导出')));
+                  }
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('无法导出，请检查保存位置和权限')),
+                    );
+                  }
+                }
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.code_rounded),
               title: const Text('GitHub 开源仓库'),
               subtitle: const Text(UpdateService.repoUrl),
@@ -601,7 +635,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final checking = widget.appState.checkingUpdate;
                 final hasUpdate = release != null && release.hasUpdate;
                 final downloadRaw = widget.appState.updateDownload;
-                final download = release != null &&
+                final download =
+                    release != null &&
                         downloadRaw?.release.version == release.version
                     ? downloadRaw
                     : null;
@@ -613,7 +648,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final retryable =
                     status == UpdateDownloadStatus.failed ||
                     status == UpdateDownloadStatus.cancelled;
-                final reminderDismissed = release != null &&
+                final reminderDismissed =
+                    release != null &&
                     widget.appState.settings.dismissedUpdateVersion ==
                         release.version;
 
@@ -747,9 +783,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             '已停止自动提醒，仍可手动更新',
                             style: TextStyle(
                               fontSize: 12,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
                             ),
                           )
                         else
@@ -765,9 +801,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 visualDensity: VisualDensity.compact,
                               ),
-                              onPressed: () => widget.appState.dismissUpdate(
-                                release,
-                              ),
+                              onPressed: () =>
+                                  widget.appState.dismissUpdate(release),
                               child: const Text(
                                 '此版本不再提醒',
                                 style: TextStyle(fontSize: 12),

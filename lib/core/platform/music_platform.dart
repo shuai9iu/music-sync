@@ -7,13 +7,7 @@ import '../models/platform_account.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 
-enum QrLoginStatus {
-  waiting,
-  scanned,
-  confirmed,
-  expired,
-  failed,
-}
+enum QrLoginStatus { waiting, scanned, confirmed, expired, failed }
 
 class QrLoginSession {
   const QrLoginSession({
@@ -48,6 +42,7 @@ class ResolvedMediaStream {
     this.headers = const {},
     this.expectedSize,
     this.isTrial = false,
+    this.previewDurationLimit,
     this.decryptKey,
   });
 
@@ -58,7 +53,17 @@ class ResolvedMediaStream {
   final Map<String, String> headers;
   final int? expectedSize;
   final bool isTrial;
+  final Duration? previewDurationLimit;
   final String? decryptKey;
+
+  bool permitsPreparedPreview(Duration? actual) {
+    final limit = previewDurationLimit;
+    return isTrial &&
+        limit != null &&
+        actual != null &&
+        actual > Duration.zero &&
+        actual <= limit;
+  }
 }
 
 class PlatformCapabilities {
@@ -98,11 +103,7 @@ class PlatformException implements Exception {
 }
 
 class VerificationRequiredException extends PlatformException {
-  VerificationRequiredException(
-    super.message, {
-    this.verifyUrl,
-    super.code,
-  });
+  VerificationRequiredException(super.message, {this.verifyUrl, super.code});
 
   final String? verifyUrl;
 }
@@ -176,7 +177,11 @@ abstract class MusicPlatformAdapter {
   Future<void> logout();
 
   /// Search tracks by keyword.
-  Future<List<Track>> searchTracks(String keyword, {int page = 1, int pageSize = 30});
+  Future<List<Track>> searchTracks(
+    String keyword, {
+    int page = 1,
+    int pageSize = 30,
+  });
 
   /// Fetch playlists created or bookmarked by the logged-in user.
   Future<List<PlaylistSummary>> getUserPlaylists();
@@ -219,4 +224,23 @@ abstract class MusicPlatformAdapter {
   ) async {
     return rawFilePath;
   }
+}
+
+/// Download endpoints that use the platform's own account or public access.
+abstract interface class AuthorizedDownloadSource {
+  bool get canResolveDownloads;
+
+  Future<ResolvedMediaStream> resolveDownloadStream(
+    Track track,
+    AudioQuality quality,
+  );
+}
+
+class DownloadSourceUnavailable extends PlatformException {
+  DownloadSourceUnavailable(super.message);
+}
+
+/// A fresh, first-party playback request using the currently configured session.
+abstract interface class PlaybackAccessSource {
+  Future<ResolvedMediaStream> refreshPlaybackSource(Track track);
 }

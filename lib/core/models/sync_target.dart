@@ -12,6 +12,7 @@ class SyncTarget {
     required this.format,
     this.boundPlaylists = const [],
     this.deleteOrphanedOnDevice = false,
+    this.downloadLyrics = false,
     this.keepLocalCache = false,
     this.lastSyncedAt,
   });
@@ -22,6 +23,7 @@ class SyncTarget {
   final DeviceTranscodeFormat format;
   final List<PlaylistSummary> boundPlaylists;
   final bool deleteOrphanedOnDevice;
+  final bool downloadLyrics;
   final bool keepLocalCache;
   final DateTime? lastSyncedAt;
 
@@ -31,6 +33,7 @@ class SyncTarget {
     DeviceTranscodeFormat? format,
     List<PlaylistSummary>? boundPlaylists,
     bool? deleteOrphanedOnDevice,
+    bool? downloadLyrics,
     bool? keepLocalCache,
     DateTime? lastSyncedAt,
   }) {
@@ -42,6 +45,7 @@ class SyncTarget {
       boundPlaylists: boundPlaylists ?? this.boundPlaylists,
       deleteOrphanedOnDevice:
           deleteOrphanedOnDevice ?? this.deleteOrphanedOnDevice,
+      downloadLyrics: downloadLyrics ?? this.downloadLyrics,
       keepLocalCache: keepLocalCache ?? this.keepLocalCache,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
@@ -54,6 +58,7 @@ class SyncTarget {
     'format': format.id,
     'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
     'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
+    'downloadLyrics': downloadLyrics,
     'keepLocalCache': keepLocalCache,
     'lastSyncedAt': lastSyncedAt?.toIso8601String(),
   };
@@ -69,6 +74,7 @@ class SyncTarget {
           .map(PlaylistSummary.fromJson)
           .toList(),
       deleteOrphanedOnDevice: json['deleteOrphanedOnDevice'] as bool? ?? false,
+      downloadLyrics: json['downloadLyrics'] == true,
       keepLocalCache: json['keepLocalCache'] as bool? ?? false,
       lastSyncedAt: json['lastSyncedAt'] != null
           ? DateTime.tryParse(json['lastSyncedAt'].toString())
@@ -119,12 +125,17 @@ class SyncProgress {
     this.skippedCount = 0,
     this.failedCount = 0,
     this.metadataUpdatedCount = 0,
+    this.metadataPendingCount = 0,
+    this.availableBytes,
+    this.etaSeconds,
+    this.lyricsWrittenCount = 0,
     this.bytesPerSecond = 0,
     this.downloadBytesPerSecond = 0,
     this.transferBytesPerSecond = 0,
     this.itemProgress,
     this.cancelled = false,
     this.failedTracks = const [],
+    this.incompletePlaylistCount = 0,
   });
 
   final String stage;
@@ -136,10 +147,15 @@ class SyncProgress {
   final int skippedCount;
   final int failedCount;
   final int metadataUpdatedCount;
+  final int metadataPendingCount;
+  final int? availableBytes;
+  final int? etaSeconds;
+  final int lyricsWrittenCount;
   final double bytesPerSecond;
   final double downloadBytesPerSecond;
   final double transferBytesPerSecond;
   final double? itemProgress;
   final bool cancelled;
   final List<({Track track, String reason})> failedTracks;
+  final int incompletePlaylistCount;
 }

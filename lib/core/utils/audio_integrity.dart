@@ -42,6 +42,7 @@ class AudioIntegrity {
   static Future<bool> isValidAudioFile(
     File file, {
     int? expectedMinSize,
+    String? audioExtension,
   }) async {
     try {
       if (!await file.exists()) return false;
@@ -59,10 +60,10 @@ class AudioIntegrity {
       if (header.length < 16) return false;
 
       // Reject HTML/JSON/XML error payloads masquerading as audio.
-      final headText =
-          utf8.decode(header.take(128).toList(), allowMalformed: true)
-              .trimLeft()
-              .toLowerCase();
+      final headText = utf8
+          .decode(header.take(128).toList(), allowMalformed: true)
+          .trimLeft()
+          .toLowerCase();
       if (headText.startsWith('<!doctype') ||
           headText.startsWith('<html') ||
           headText.startsWith('<?xml') ||
@@ -70,7 +71,7 @@ class AudioIntegrity {
         return false;
       }
 
-      final ext = p.extension(file.path).toLowerCase();
+      final ext = (audioExtension ?? p.extension(file.path)).toLowerCase();
       if (_matchesAnyAudioMagic(header)) {
         return true;
       }

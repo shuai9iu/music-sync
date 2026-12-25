@@ -89,9 +89,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            /usr/local/lib/android/sdk/ndk/28.2.13676358
+            /usr/local/lib/android/sdk/ndk/29.0.14206865
             /usr/local/lib/android/sdk/cmake/3.22.1
-          key: android-ndk-28.2.13676358-cmake-3.22.1
+          key: android-ndk-29.0.14206865-cmake-3.22.1
       - run: flutter pub get
       - name: Configure Android release signing
         env:
@@ -167,6 +167,9 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Generate package checksums
+        working-directory: artifacts
+        run: sha256sum music_sync-* > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref, '-') }}

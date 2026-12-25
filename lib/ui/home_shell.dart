@@ -161,9 +161,6 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final activeTasks = widget.appState.downloadManager.tasks
-        .where((t) => t.isActive)
-        .length;
     final wide = MediaQuery.sizeOf(context).width >= 720;
 
     final destinations = [
@@ -209,8 +206,18 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     Widget buildIcon(IconData icon, int i) {
-      if (i == 1 && activeTasks > 0) {
-        return Badge.count(count: activeTasks, child: Icon(icon));
+      if (i == 1) {
+        final manager = widget.appState.downloadManager;
+        return ListenableBuilder(
+          listenable: manager,
+          child: Icon(icon),
+          builder: (_, child) {
+            final count = manager.tasks.where((t) => t.isActive).length;
+            return count == 0
+                ? child!
+                : Badge.count(count: count, child: child);
+          },
+        );
       }
       if (i == 2 && widget.appState.isSyncing) {
         return Badge(
@@ -314,19 +321,40 @@ class _MiniPlayerBar extends StatelessWidget {
         final totalMs = player.duration.inMilliseconds > 0
             ? player.duration.inMilliseconds
             : (track != null && track.durationMs > 0 ? track.durationMs : 1);
-        final progressValue = track == null
-            ? 0.0
-            : (player.position.inMilliseconds / totalMs).clamp(0.0, 1.0);
-
         return Material(
           color: scheme.surfaceContainerHigh,
           child: InkWell(
             onTap: track == null
                 ? null
                 : () {
+                    final reduceMotion = MediaQuery.disableAnimationsOf(
+                      context,
+                    );
                     Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PlayerPage(appState: appState),
+                      PageRouteBuilder<void>(
+                        transitionDuration: reduceMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 330),
+                        reverseTransitionDuration: reduceMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 240),
+                        pageBuilder: (_, animation, secondary) =>
+                            PlayerPage(appState: appState),
+                        transitionsBuilder: (_, animation, secondary, child) {
+                          final progress = animation.drive(
+                            CurveTween(curve: Curves.easeOutCubic),
+                          );
+                          return FadeTransition(
+                            opacity: progress,
+                            child: SlideTransition(
+                              position: Tween(
+                                begin: const Offset(0, .09),
+                                end: Offset.zero,
+                              ).animate(progress),
+                              child: child,
+                            ),
+                          );
+                        },
                       ),
                     );
                   },
@@ -337,12 +365,21 @@ class _MiniPlayerBar extends StatelessWidget {
                   height: 6,
                   child: track == null
                       ? const SizedBox.shrink()
-                      : LinearProgressIndicatorM3E(
-                          value: player.isLoading ? 0.0 : progressValue,
-                          size: LinearProgressM3ESize.s,
-                          shape: (player.isPlaying && !player.isLoading)
-                              ? ProgressM3EShape.wavy
-                              : ProgressM3EShape.flat,
+                      : ValueListenableBuilder<Duration>(
+                          valueListenable: player.clock,
+                          builder: (context, position, _) =>
+                              LinearProgressIndicatorM3E(
+                                value: player.isLoading
+                                    ? 0.0
+                                    : (position.inMilliseconds / totalMs).clamp(
+                                        0.0,
+                                        1.0,
+                                      ),
+                                size: LinearProgressM3ESize.s,
+                                shape: (player.isPlaying && !player.isLoading)
+                                    ? ProgressM3EShape.wavy
+                                    : ProgressM3EShape.flat,
+                              ),
                         ),
                 ),
                 Padding(
@@ -353,11 +390,14 @@ class _MiniPlayerBar extends StatelessWidget {
                   child: Row(
                     children: [
                       if (track != null)
-                        CachedCoverImage(
-                          url: track.coverUrl,
-                          width: 40,
-                          height: 40,
-                          borderRadius: 8,
+                        Hero(
+                          tag: 'player-art-${track.uniqueKey}',
+                          child: CachedCoverImage(
+                            url: track.coverUrl,
+                            width: 40,
+                            height: 40,
+                            borderRadius: 8,
+                          ),
                         )
                       else
                         Container(
@@ -389,7 +429,9 @@ class _MiniPlayerBar extends StatelessWidget {
                             Text(
                               track == null
                                   ? '点击搜索结果或歌单曲目即可试听'
-                                  : (player.error ?? track.artistDisplay),
+                                  : (player.error ??
+                                        player.excerptLabel ??
+                                        track.artistDisplay),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

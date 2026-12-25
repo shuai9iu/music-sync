@@ -7,6 +7,11 @@ import 'package:music_sync/app/theme.dart';
 import 'package:music_sync/core/models/track.dart';
 import 'package:music_sync/core/services/config_store.dart';
 import 'package:music_sync/ui/screens/player_page.dart';
+import 'package:music_sync/ui/widgets/expressive_shapes.dart';
+import 'package:music_sync/ui/widgets/folder_queue_sheet.dart';
+import 'package:music_sync/core/services/device_sync_batch.dart';
+import 'package:music_sync/core/services/device_storage.dart';
+import 'package:music_sync/core/services/device_manifest.dart';
 import 'package:music_sync/ui/widgets/md3_pill_switcher.dart';
 
 Track _track() => const Track(
@@ -22,9 +27,7 @@ Future<AppState> _createPlayerState(WidgetTester tester) async {
   addTearDown(() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
-  final state = AppState(
-    configStore: ConfigStore(baseDirectory: tempDir),
-  );
+  final state = AppState(configStore: ConfigStore(baseDirectory: tempDir));
   addTearDown(state.dispose);
   await tester.runAsync(() async {
     await state.init();
@@ -39,6 +42,117 @@ Future<AppState> _createPlayerState(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('compact queue keeps controls reachable and changes order', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final queue = FolderQueue()..running = true;
+    for (final name in ['示例文件夹很长很长的名称', '第二个文件夹']) {
+      queue.items.add(
+        DeviceSyncBatchItem((
+          folder: DeviceFolder('/tmp/$name'),
+          document: DeviceManifest({'name': name}, 'v1'),
+        )),
+      );
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showFolderQueue(context, queue, (_) async {}),
+              child: const Text('queue'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('queue'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final first = queue.items.first;
+    await tester.tap(find.byTooltip('下移').first);
+    await tester.pumpAndSettle();
+    expect(queue.items.last, first);
+    await tester.tap(find.byTooltip('暂停').first);
+    await tester.pumpAndSettle();
+    expect(queue.items.first.state, FolderJobState.paused);
+    expect(find.byTooltip('继续'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'play control remains polygonal during state changes and honors reduced motion',
+    (tester) async {
+      for (final playing in [false, true, false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: const MediaQueryData(disableAnimations: true),
+              child: Center(
+                child: ExpressivePolygonPlayButton(
+                  size: 64,
+                  isPlaying: playing,
+                  onPressed: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final shape = tester
+            .widget<Material>(
+              find.descendant(
+                of: find.byType(ExpressivePolygonPlayButton),
+                matching: find.byType(Material),
+              ),
+            )
+            .shape;
+        expect(shape, isA<ExpressivePolygonShapeBorder>());
+        expect(
+          (shape as ExpressivePolygonShapeBorder).progress,
+          playing ? 1 : 0,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'clock updates only the seek bar across compact and wide layouts',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = await _createPlayerState(tester);
+      var notifications = 0;
+      state.playerService.addListener(() => notifications++);
+      for (final size in [
+        const Size(320, 568),
+        const Size(844, 390),
+        const Size(1280, 800),
+      ]) {
+        tester.view.physicalSize = size;
+        for (final brightness in Brightness.values) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.build(brightness),
+              home: PlayerPage(appState: state),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await state.playerService.seek(const Duration(seconds: 12));
+          await tester.pump();
+          expect(find.text('00:12'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      }
+      expect(notifications, 0);
+    },
+  );
+
   testWidgets(
     'compact player keeps destination tab selected while crossing middle page',
     (tester) async {
