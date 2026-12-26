@@ -4,7 +4,6 @@ import 'dart:collection';
 import 'package:dio/dio.dart';
 
 import '../models/audio_quality.dart';
-import '../models/audio_length.dart';
 import '../models/track.dart';
 import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
@@ -33,11 +32,7 @@ class DownloadSources {
       const {301, 401, 403, 404, 410}.contains(code);
 
   List<MusicPlatformAdapter> get supportedPlatforms => _registry.all
-      .where(
-        (adapter) =>
-            adapter is AuthorizedDownloadSource &&
-            adapter.capabilities.supportsSearch,
-      )
+      .where((adapter) => adapter.capabilities.supportsSearch)
       .toList();
 
   Future<T> _wait<T>(Future<T> request, CancelToken cancel) =>
@@ -59,31 +54,22 @@ class DownloadSources {
   }) async* {
     final preferred = _registry.byId(original.platformId);
     if (preferred == null) throw PlatformException('未注册歌曲所属平台');
-    var originalFailure = switch (original) {
-      Track(isTrialOnly: true) => '原平台仅提供试听片段',
-      Track(platformId: 'soda') => '汽水音乐没有可直接下载的完整音源',
-      _ => '原平台未提供可下载的完整音源',
-    };
-    if (preferred is AuthorizedDownloadSource) {
-      final source = preferred as AuthorizedDownloadSource;
-      if (source.canResolveDownloads) {
-        try {
-          final stream = await _resolve(source, original, quality, cancel);
-          if (stream != null) {
-            yield (track: original, reference: original, stream: stream);
-          }
-        } on DownloadSourceUnavailable catch (error) {
-          originalFailure = error.message;
-        } on VerificationRequiredException {
-          rethrow;
-        } on PlatformException catch (error) {
-          if (!isUnavailableStatus(int.tryParse(error.code ?? ''))) rethrow;
-          originalFailure = '当前账号没有从原平台获得完整音源';
-        } on DioException catch (error) {
-          if (!isUnavailableStatus(error.response?.statusCode)) rethrow;
-          originalFailure = '原平台未提供可用的下载地址';
-        }
+    var originalFailure = original.isTrialOnly
+        ? '原平台仅提供试听片段'
+        : '原平台未提供可下载的完整音源';
+    try {
+      final resolved = await _resolvePlatform(
+        preferred,
+        original,
+        quality,
+        cancel,
+      );
+      if (resolved.stream != null) {
+        yield (track: original, reference: original, stream: resolved.stream!);
       }
+      originalFailure = resolved.failure ?? originalFailure;
+    } on VerificationRequiredException {
+      rethrow;
     }
     if (tryLocal != null && await tryLocal()) return;
     if (originalOnly) {
@@ -158,8 +144,6 @@ class DownloadSources {
   }
 
   static bool _canSearchDownloads(MusicPlatformAdapter adapter) =>
-      adapter is AuthorizedDownloadSource &&
-      (adapter as AuthorizedDownloadSource).canResolveDownloads &&
       adapter.capabilities.supportsSearch;
 
   Stream<DownloadSource> _alternateCandidates(
@@ -200,18 +184,16 @@ class DownloadSources {
         }
       }
       final matches =
-          <({Track track, AuthorizedDownloadSource source, bool vipAccount})>[];
+          <({Track track, MusicPlatformAdapter source, bool vipAccount})>[];
       for (final (index, result) in results.indexed) {
         final adapter = providers[index];
-        final source = adapter as AuthorizedDownloadSource;
-        if (!source.canResolveDownloads) continue;
         for (final song in result.tracks) {
           if (song.platformId != adapter.id || song.songId.isEmpty) continue;
           final score = matchScore(original, song);
           if (score == 0 || (!useTitleQuery && score == 1)) continue;
           matches.add((
             track: song,
-            source: source,
+            source: adapter,
             vipAccount: adapter.currentAccount?.isVip == true,
           ));
         }
@@ -224,34 +206,33 @@ class DownloadSources {
       });
       for (final match in matches) {
         if (cancel.isCancelled) throw cancel.cancelError!;
-        if (!match.source.canResolveDownloads ||
-            !tried.add(match.track.uniqueKey)) {
+        if (!tried.add(match.track.uniqueKey)) {
           continue;
         }
         try {
           final platform = match.track.platformId;
-          final stream = await _resolve(
+          final resolved = await _resolvePlatform(
             match.source,
             match.track,
             quality,
             cancel,
           );
-          if (stream != null) {
+          if (resolved.stream != null) {
             offered.add(platform);
             yield (
               track: match.track,
               reference: match.track.durationMs > 0 || original.durationMs <= 0
                   ? match.track
                   : original,
-              stream: stream,
+              stream: resolved.stream!,
             );
           } else {
-            errors[platform] = '平台返回的音频格式或地址不可用';
+            errors[platform] = resolved.failure ?? '平台返回的音频格式或地址不可用';
           }
         } on DownloadSourceUnavailable catch (error) {
           errors[match.track.platformId] = error.message;
-        } on PlatformException {
-          errors[match.track.platformId] = '平台未提供可用的完整音源';
+        } on PlatformException catch (error) {
+          errors[match.track.platformId] = error.message;
         } on TimeoutException {
           errors[match.track.platformId] = '获取音源超时';
         } on DioException catch (error) {
@@ -269,6 +250,67 @@ class DownloadSources {
     }
   }
 
+  Future<({ResolvedMediaStream? stream, String? failure})> _resolvePlatform(
+    MusicPlatformAdapter adapter,
+    Track track,
+    AudioQuality quality,
+    CancelToken cancel,
+  ) async {
+    String? failure;
+
+    void recordError(Object error) {
+      if (error is DownloadSourceUnavailable) {
+        failure = error.message;
+      } else if (error is TimeoutException) {
+        failure = '获取音源超时';
+      } else if (error is DioException) {
+        if (CancelToken.isCancel(error)) throw error;
+        failure = '连接${adapter.displayName}获取音源失败';
+      } else if (error is PlatformException) {
+        final message = error.message.trim();
+        failure = message.isNotEmpty
+            ? message
+            : '${adapter.displayName}未提供可用的完整音源';
+      } else {
+        failure = '${adapter.displayName}未提供可用的完整音源';
+      }
+    }
+
+    if (cancel.isCancelled) throw cancel.cancelError!;
+    try {
+      final stream = await _wait(
+        adapter.resolveTrackStream(track, quality).timeout(_timeout),
+        cancel,
+      );
+      final valid = _validateStream(stream, allowDecryptKey: true);
+      if (valid != null) return (stream: valid, failure: null);
+      failure = '平台返回的音频格式或地址不可用';
+    } on VerificationRequiredException {
+      rethrow;
+    } catch (error) {
+      recordError(error);
+    }
+
+    // Download-specific endpoints remain a supplement for platforms that have
+    // them. The playback stream above is always attempted first so platform
+    // accounts that can play a track can download it normally.
+    if (adapter is AuthorizedDownloadSource) {
+      final source = adapter as AuthorizedDownloadSource;
+      if (source.canResolveDownloads) {
+        try {
+          final stream = await _resolve(source, track, quality, cancel);
+          if (stream != null) return (stream: stream, failure: null);
+          failure ??= '平台返回的音频格式或地址不可用';
+        } on VerificationRequiredException {
+          rethrow;
+        } catch (error) {
+          recordError(error);
+        }
+      }
+    }
+    return (stream: null, failure: failure);
+  }
+
   Future<ResolvedMediaStream?> _resolve(
     AuthorizedDownloadSource source,
     Track track,
@@ -280,9 +322,16 @@ class DownloadSources {
       source.resolveDownloadStream(track, quality).timeout(_timeout),
       cancel,
     );
+    return _validateStream(stream, allowDecryptKey: false);
+  }
+
+  ResolvedMediaStream? _validateStream(
+    ResolvedMediaStream stream, {
+    required bool allowDecryptKey,
+  }) {
     final uri = Uri.tryParse(stream.url);
     if (stream.isTrial) throw DownloadSourceUnavailable('原平台仅提供试听片段');
-    if (stream.decryptKey != null ||
+    if ((!allowDecryptKey && stream.decryptKey != null) ||
         uri == null ||
         !uri.hasAuthority ||
         uri.userInfo.isNotEmpty ||

@@ -328,7 +328,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SwitchListTile(
               secondary: const Icon(Icons.swap_horiz_rounded),
               title: const Text('自动换音源'),
-              subtitle: const Text('下载或同步时，原平台只有试听或没有完整音源，就在其他平台查找同一首歌。'),
+              subtitle: const Text('下载或同步时优先使用原平台播放流媒体，只有试听、无完整音源或文件无效时，才在其他平台查找同一首歌。'),
               value: s.autoReplaceAudioSource,
               onChanged: (enabled) => widget.appState.updateSettings(
                 widget.appState.settings.copyWith(

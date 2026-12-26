@@ -149,6 +149,48 @@ class _DownloadCatalog extends _Adapter {
   }
 }
 
+class _StreamOnlyCatalog implements MusicPlatformAdapter {
+  _StreamOnlyCatalog(this.id);
+
+  @override
+  final String id;
+  int lookups = 0;
+  bool failLookup = false;
+
+  @override
+  String get displayName => '汽水流媒体测试';
+  @override
+  String get shortName => '汽水测试';
+  @override
+  IconData get icon => Icons.music_note_rounded;
+  @override
+  Color get accentColor => const Color(0xFF00BFA5);
+  @override
+  String get loginHint => '';
+  @override
+  PlatformCapabilities get capabilities => const PlatformCapabilities();
+  @override
+  PlatformAccount? get currentAccount => null;
+
+  @override
+  Future<ResolvedMediaStream> resolveTrackStream(
+    Track track,
+    AudioQuality requestedQuality,
+  ) async {
+    lookups++;
+    if (failLookup) throw PlatformException('汽水流媒体暂时不可用');
+    return ResolvedMediaStream(
+      url: 'https://stream.invalid/${track.songId}.m4a',
+      extension: '.m4a',
+      actualQuality: AudioQuality.high,
+      decryptKey: 'stream-auth',
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _SodaCatalogueOnly extends _DownloadCatalog {
   _SodaCatalogueOnly() : super('soda');
   @override
@@ -2377,6 +2419,43 @@ void main() {
     expect(task.status, DownloadStatus.completed);
   });
 
+  test('primary stream download handles platforms without a download endpoint', () async {
+    const original = Track(
+      platformId: 'soda', songId: 'stream-1', title: '汽水歌曲', artists: ['歌手'], durationMs: 180000,
+    );
+    final primary = _StreamOnlyCatalog('soda');
+    final alternate = _DownloadCatalog('netease')
+      ..songs.add(const Track(
+        platformId: 'netease', songId: 'alt-1', title: '汽水歌曲', artists: ['歌手'], durationMs: 180000,
+      ));
+    final source = await DownloadSources(PlatformRegistry([primary, alternate]))
+        .candidates(original, AudioQuality.high, CancelToken(), allowAlternateSources: true)
+        .first;
+    expect(source.track.platformId, 'soda');
+    expect(source.stream.url, 'https://stream.invalid/stream-1.m4a');
+    expect(source.stream.decryptKey, 'stream-auth');
+    expect(primary.lookups, 1);
+    expect(alternate.searches, 0);
+    expect(alternate.downloadUrls, isEmpty);
+  });
+
+  test('automatic source replacement stays behind a failed primary stream', () async {
+    const original = Track(
+      platformId: 'soda', songId: 'missing-stream', title: '汽水歌曲', artists: ['歌手'], durationMs: 180000,
+    );
+    final primary = _StreamOnlyCatalog('soda')..failLookup = true;
+    final alternate = _DownloadCatalog('netease')
+      ..songs.add(const Track(
+        platformId: 'netease', songId: 'alt-1', title: '汽水歌曲', artists: ['歌手'], durationMs: 180000,
+      ));
+    final source = await DownloadSources(PlatformRegistry([primary, alternate]))
+        .candidates(original, AudioQuality.high, CancelToken(), allowAlternateSources: true)
+        .first;
+    expect(primary.lookups, 1);
+    expect(source.track.platformId, 'netease');
+    expect(alternate.searches, 1);
+  });
+
   test('a Kuwo-only request retries Kuwo playback before reporting failure', () async {
     const track = Track(
       platformId: 'kuwo',
@@ -2433,7 +2512,7 @@ void main() {
     expect(task.status, DownloadStatus.failed);
     expect(task.errorMessage, contains('本次仅从酷我'));
     expect(task.outputPath, isNull);
-    expect(requests.first, 'www.kuwo.cn');
+    expect(requests.first, 'mobi.kuwo.cn');
     expect(requests, contains('nmobi.kuwo.cn'));
     expect(other.searches, 0);
     expect(DownloadTask.fromJson(task.toJson()).allowSourceFallback, isFalse);
