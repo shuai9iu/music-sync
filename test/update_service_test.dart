@@ -242,6 +242,44 @@ void main() {
   });
 
   test(
+    'mirror release metadata can validate a downloaded update locally',
+    () async {
+      final temp = Directory.systemTemp.createTempSync(
+        'update_mirror_metadata_',
+      );
+      addTearDown(() {
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+      });
+      final bytes = Uint8List.fromList([0x1f, 0x8b, ...List.filled(2048, 9)]);
+      final asset = _assetFromBytes(
+        'music_sync-linux-x64.tar.gz',
+        bytes,
+        url: 'https://github.com/shuai9iu/music-sync/releases/download/v9.9.9/music_sync-linux-x64.tar.gz',
+      );
+      final release = ReleaseInfo(
+        tagName: 'v9.9.9',
+        version: '9.9.9',
+        name: 'v9.9.9',
+        body: '',
+        htmlUrl: 'https://github.com/shuai9iu/music-sync/releases/tag/v9.9.9',
+        hasUpdate: true,
+        assets: [asset],
+        preferredAsset: asset,
+        mirrorRecommended: true,
+      );
+      final file = await File('${temp.path}/${asset.name}').writeAsBytes(bytes);
+
+      expect(
+        await UpdateService.findDownloadedUpdate(
+          release,
+          targetDirectory: temp.path,
+        ),
+        file.path,
+      );
+    },
+  );
+
+  test(
     'rejects foreign or traversing asset URLs and tampered local updates',
     () async {
       final dir = await Directory.systemTemp.createTemp(

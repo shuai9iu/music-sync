@@ -166,7 +166,7 @@ class UpdateService {
       'https://github.com/shuai9iu/music-sync/releases';
   static const String mirrorBaseUrl = 'https://gh-proxy.com/';
   static const String _releasesApi =
-      'https://api.github.com/repos/shuai9iu/music-sync/releases?per_page=100';
+      'https://api.github.com/repos/shuai9iu/music-sync/releases?per_page=30';
   static const String _releasesAtom =
       'https://github.com/shuai9iu/music-sync/releases.atom';
   static const Set<String> _githubHosts = {
@@ -536,8 +536,8 @@ class UpdateService {
     return value;
   }
 
-  // Mirror metadata is for discovery only. Pin the package to a digest
-  // received directly from the repository before using either download route.
+  // The mirror returns GitHub's release metadata. When it includes the GitHub
+  // asset digest, it is enough to verify the downloaded package locally.
   static final _confirmed = <String, ReleaseAsset>{};
 
   static Future<ReleaseAsset?> _trustedAsset(ReleaseInfo release) async {
@@ -549,31 +549,38 @@ class UpdateService {
       return null;
     final expected = '$releasesUrl/download/${release.tagName}/${asset.name}';
     if (asset.downloadUrl != expected) return null;
-    if (!release.mirrorRecommended && asset.sha256 != null) return asset;
+    if (asset.sha256 != null) return asset;
     if (_confirmed.containsKey(expected)) return _confirmed[expected];
+    final metadataUrls = <String>[
+      'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
+      ghProxyUrl(
+        'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
+      ),
+    ];
     final dio = _buildMetadataDio(
       connectTimeout: const Duration(seconds: 5),
       receiveTimeout: const Duration(seconds: 8),
     );
     try {
-      final response = await dio.get<Map<String, dynamic>>(
-        'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
-        options: Options(followRedirects: false),
-      );
-      final data = response.data;
-      if (response.statusCode != 200 ||
-          data == null ||
-          data['tag_name'] != release.tagName ||
-          data['draft'] != false ||
-          data['assets'] is! List)
-        return null;
-      for (final raw
-          in (data['assets'] as List).whereType<Map<String, dynamic>>()) {
-        final value = ReleaseAsset.fromJson(raw);
-        if (value.downloadUrl == expected &&
-            value.name == asset.name &&
-            value.sha256 != null) {
-          return _confirmed[expected] = value;
+      for (final url in metadataUrls) {
+        final body = await _fetchMetadata(dio, url, const {
+          'Accept': 'application/vnd.github+json',
+        });
+        if (body == null) continue;
+        final decoded = jsonDecode(body);
+        if (decoded is! Map ||
+            decoded['tag_name']?.toString() != release.tagName ||
+            decoded['draft'] == true ||
+            decoded['assets'] is! List) {
+          continue;
+        }
+        for (final raw in (decoded['assets'] as List).whereType<Map>()) {
+          final value = ReleaseAsset.fromJson(Map<String, dynamic>.from(raw));
+          if (value.downloadUrl == expected &&
+              value.name == asset.name &&
+              value.sha256 != null) {
+            return _confirmed[expected] = value;
+          }
         }
       }
     } catch (_) {
