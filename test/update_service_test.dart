@@ -234,50 +234,98 @@ void main() {
     expect(release?.tagName, 'v9.9.9');
     expect(release?.mirrorRecommended, isTrue);
     expect(release?.preferredAsset?.name, 'music_sync-android-arm64-v8a.apk');
-    expect(mirror.requests, hasLength(1));
+    expect(mirror.requests, hasLength(2));
     expect(
-      mirror.requests.single.uri.toString(),
-      startsWith('https://gh-proxy.com/https://api.github.com/'),
+      mirror.requests.map((request) => request.uri.toString()),
+      everyElement(startsWith('https://gh-proxy.com/https://api.github.com/')),
     );
   });
 
-  test(
-    'mirror release metadata can validate a downloaded update locally',
-    () async {
-      final temp = Directory.systemTemp.createTempSync(
-        'update_mirror_metadata_',
+  test('official latest endpoint catches a stale releases list', () async {
+    final direct = _StubHttpAdapter((options) async {
+      const current = {
+        'tag_name': 'v${UpdateService.currentVersion}',
+        'draft': false,
+      };
+      const newer = {'tag_name': 'v9.9.9', 'draft': false};
+      return ResponseBody.fromString(
+        jsonEncode(options.uri.path.endsWith('/latest') ? newer : [current]),
+        200,
       );
-      addTearDown(() {
-        if (temp.existsSync()) temp.deleteSync(recursive: true);
-      });
-      final bytes = Uint8List.fromList([0x1f, 0x8b, ...List.filled(2048, 9)]);
-      final asset = _assetFromBytes(
-        'music_sync-linux-x64.tar.gz',
-        bytes,
-        url: 'https://github.com/shuai9iu/music-sync/releases/download/v9.9.9/music_sync-linux-x64.tar.gz',
-      );
-      final release = ReleaseInfo(
-        tagName: 'v9.9.9',
-        version: '9.9.9',
-        name: 'v9.9.9',
-        body: '',
-        htmlUrl: 'https://github.com/shuai9iu/music-sync/releases/tag/v9.9.9',
-        hasUpdate: true,
-        assets: [asset],
-        preferredAsset: asset,
-        mirrorRecommended: true,
-      );
-      final file = await File('${temp.path}/${asset.name}').writeAsBytes(bytes);
+    });
+    final mirror = _StubHttpAdapter((_) async {
+      return ResponseBody.fromString('unavailable', 503);
+    });
 
-      expect(
-        await UpdateService.findDownloadedUpdate(
-          release,
-          targetDirectory: temp.path,
-        ),
-        file.path,
+    final release = await UpdateService.checkLatestRelease(
+      platform: 'linux',
+      directDio: _metadataDio(direct),
+      mirrorDio: _metadataDio(mirror),
+    );
+
+    expect(release?.tagName, 'v9.9.9');
+    expect(release?.hasUpdate, isTrue);
+    expect(mirror.requests, isEmpty);
+  });
+
+  test('a mirror download requires a checksum obtained from GitHub', () async {
+    final temp = await Directory.systemTemp.createTemp(
+      'update_mirror_metadata_',
+    );
+    addTearDown(() => temp.delete(recursive: true));
+    final bytes = Uint8List.fromList([0x1f, 0x8b, ...List.filled(2048, 9)]);
+    final asset = _assetFromBytes(
+      'music_sync-linux-x64.tar.gz',
+      bytes,
+      url: 'https://github.com/shuai9iu/music-sync/releases/download/v9.9.9/music_sync-linux-x64.tar.gz',
+    );
+    final release = ReleaseInfo(
+      tagName: 'v9.9.9',
+      version: '9.9.9',
+      name: 'v9.9.9',
+      body: '',
+      htmlUrl: 'https://github.com/shuai9iu/music-sync/releases/tag/v9.9.9',
+      hasUpdate: true,
+      assets: [asset],
+      preferredAsset: asset,
+      mirrorRecommended: true,
+    );
+    var officialChecksumAvailable = false;
+    final direct = _StubHttpAdapter((options) async {
+      if (officialChecksumAvailable &&
+          options.uri.path.endsWith('/SHA256SUMS.txt')) {
+        return ResponseBody.fromString('${asset.sha256}  ${asset.name}\n', 200);
+      }
+      return ResponseBody.fromString('unavailable', 403);
+    });
+    final mirror = _StubHttpAdapter((_) async {
+      return ResponseBody.fromBytes(
+        bytes,
+        200,
+        headers: {
+          Headers.contentLengthHeader: [bytes.length.toString()],
+          Headers.contentTypeHeader: ['application/octet-stream'],
+        },
       );
-    },
-  );
+    });
+
+    Future<UpdateDownloadResult> download() => UpdateService.downloadUpdate(
+      release,
+      targetDirectory: temp.path,
+      directDio: _downloadDio(direct),
+      mirrorDio: _downloadDio(mirror),
+    );
+
+    await expectLater(download(), throwsA(isA<StateError>()));
+    expect(mirror.requests, isEmpty);
+
+    officialChecksumAvailable = true;
+    final result = await download();
+    expect(result.usedMirror, isTrue);
+    expect(await File(result.filePath).readAsBytes(), bytes);
+    expect(direct.requests.last.uri.host, 'github.com');
+    expect(direct.requests.last.uri.path, endsWith('/SHA256SUMS.txt'));
+  });
 
   test(
     'rejects foreign or traversing asset URLs and tampered local updates',

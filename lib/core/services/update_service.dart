@@ -165,8 +165,15 @@ class UpdateService {
   static const String releasesUrl =
       'https://github.com/shuai9iu/music-sync/releases';
   static const String mirrorBaseUrl = 'https://gh-proxy.com/';
-  static const String _releasesApi =
-      'https://api.github.com/repos/shuai9iu/music-sync/releases?per_page=30';
+  static const String _releaseApiBase =
+      'https://api.github.com/repos/shuai9iu/music-sync/releases';
+  static const String _releasesApi = '$_releaseApiBase?per_page=30';
+  static const String _latestReleaseApi = '$_releaseApiBase/latest';
+  static const _apiHeaders = {
+    'Accept': 'application/vnd.github+json',
+    'User-Agent': 'MusicSync/$currentVersion',
+    'Cache-Control': 'no-cache',
+  };
   static const String _releasesAtom =
       'https://github.com/shuai9iu/music-sync/releases.atom';
   static const Set<String> _githubHosts = {
@@ -204,69 +211,74 @@ class UpdateService {
           connectTimeout: const Duration(seconds: 7),
           receiveTimeout: const Duration(seconds: 10),
         );
-    const apiHeaders = {
-      'Accept': 'application/vnd.github+json',
-      'User-Agent': 'MusicSync/$currentVersion',
-    };
     const atomHeaders = {
       'Accept': 'application/atom+xml, application/xml;q=0.9, text/xml;q=0.8',
       'User-Agent': 'MusicSync/$currentVersion',
+      'Cache-Control': 'no-cache',
     };
 
+    ReleaseInfo? latest;
+    void consider(ReleaseInfo? candidate) {
+      if (candidate == null) return;
+      final previous = latest;
+      if (previous == null ||
+          isNewerVersion(candidate.version, previous.version)) {
+        latest = candidate;
+      }
+    }
+
+    Future<void> checkApi(Dio client, {required bool viaMirror}) async {
+      final bodies = await Future.wait([
+        for (final url in [_releasesApi, _latestReleaseApi])
+          _fetchMetadata(
+            client,
+            viaMirror ? ghProxyUrl(url) : url,
+            _apiHeaders,
+          ),
+      ]);
+      for (var i = 0; i < bodies.length; i++) {
+        final body = bodies[i];
+        if (body == null) continue;
+        consider(
+          latestReleaseFromPayload(
+            body,
+            platform: targetPlatform,
+            androidAbi: abi,
+            mirrorRecommended: viaMirror,
+            singleRelease: i == 1,
+          ),
+        );
+      }
+    }
+
+    Future<void> checkAtom(Dio client, {required bool viaMirror}) async {
+      final body = await _fetchMetadata(
+        client,
+        viaMirror ? ghProxyUrl(_releasesAtom) : _releasesAtom,
+        atomHeaders,
+      );
+      if (body == null) return;
+      consider(
+        latestReleaseFromAtomPayload(
+          body,
+          platform: targetPlatform,
+          androidAbi: abi,
+          mirrorRecommended: viaMirror,
+        ),
+      );
+    }
+
     try {
-      final directApi = await _fetchMetadata(direct, _releasesApi, apiHeaders);
-      if (directApi != null) {
-        final release = latestReleaseFromPayload(
-          directApi,
-          platform: targetPlatform,
-          androidAbi: abi,
-          mirrorRecommended: false,
-        );
-        if (release != null) return release;
-      }
+      await checkApi(direct, viaMirror: false);
+      if (latest?.hasUpdate == true) return latest;
+      await checkAtom(direct, viaMirror: false);
+      if (latest?.hasUpdate == true) return latest;
 
-      final mirrorApi = await _fetchMetadata(
-        mirror,
-        ghProxyUrl(_releasesApi),
-        apiHeaders,
-      );
-      if (mirrorApi != null) {
-        final release = latestReleaseFromPayload(
-          mirrorApi,
-          platform: targetPlatform,
-          androidAbi: abi,
-          mirrorRecommended: true,
-        );
-        if (release != null) return release;
+      await checkApi(mirror, viaMirror: true);
+      if (latest?.hasUpdate != true) {
+        await checkAtom(mirror, viaMirror: true);
       }
-
-      final directAtom = await _fetchMetadata(
-        direct,
-        _releasesAtom,
-        atomHeaders,
-      );
-      if (directAtom != null) {
-        final release = latestReleaseFromAtomPayload(
-          directAtom,
-          platform: targetPlatform,
-          androidAbi: abi,
-          mirrorRecommended: false,
-        );
-        if (release != null) return release;
-      }
-
-      final mirrorAtom = await _fetchMetadata(
-        mirror,
-        ghProxyUrl(_releasesAtom),
-        atomHeaders,
-      );
-      if (mirrorAtom == null) return null;
-      return latestReleaseFromAtomPayload(
-        mirrorAtom,
-        platform: targetPlatform,
-        androidAbi: abi,
-        mirrorRecommended: true,
-      );
+      return latest;
     } finally {
       if (ownsDirect) direct.close();
       if (ownsMirror) mirror.close();
@@ -320,14 +332,22 @@ class UpdateService {
     String? platform,
     String? androidAbi,
     bool mirrorRecommended = false,
+    bool singleRelease = false,
   }) {
     try {
       final decoded = payload is String ? jsonDecode(payload) : payload;
-      if (decoded is! List) return null;
+      final List<dynamic> candidates;
+      if (singleRelease && decoded is Map && decoded['draft'] == false) {
+        candidates = [decoded];
+      } else if (!singleRelease && decoded is List) {
+        candidates = decoded;
+      } else {
+        return null;
+      }
 
       Map<String, dynamic>? latest;
       String? latestVersion;
-      for (final candidate in decoded) {
+      for (final candidate in candidates) {
         if (candidate is! Map || candidate['draft'] == true) continue;
         final tag = candidate['tag_name']?.toString().trim() ?? '';
         final version = _normalizedVersion(tag);
@@ -536,57 +556,72 @@ class UpdateService {
     return value;
   }
 
-  // The mirror returns GitHub's release metadata. When it includes the GitHub
-  // asset digest, it is enough to verify the downloaded package locally.
+  // A mirror can locate and carry updates. The digest must come from GitHub.
   static final _confirmed = <String, ReleaseAsset>{};
 
-  static Future<ReleaseAsset?> _trustedAsset(ReleaseInfo release) async {
+  static Future<ReleaseAsset?> _trustedAsset(
+    ReleaseInfo release, {
+    Dio? directDio,
+  }) async {
     final asset = release.preferredAsset;
     if (asset == null ||
         !RegExp(r'^[a-zA-Z0-9_-]+[.](apk|zip|tar[.]gz)$')
             .hasMatch(asset.name) ||
-        !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$').hasMatch(release.tagName))
+        !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$').hasMatch(release.tagName)) {
       return null;
-    final expected = '$releasesUrl/download/${release.tagName}/${asset.name}';
+    }
+    final directory = '$releasesUrl/download/${release.tagName}';
+    final expected = '$directory/${asset.name}';
     if (asset.downloadUrl != expected) return null;
-    if (asset.sha256 != null) return asset;
-    if (_confirmed.containsKey(expected)) return _confirmed[expected];
-    final metadataUrls = <String>[
-      'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
-      ghProxyUrl(
-        'https://api.github.com/repos/shuai9iu/music-sync/releases/tags/${release.tagName}',
-      ),
-    ];
-    final dio = _buildMetadataDio(
-      connectTimeout: const Duration(seconds: 5),
-      receiveTimeout: const Duration(seconds: 8),
-    );
+    if (!release.mirrorRecommended && asset.sha256 != null) return asset;
+    final cached = _confirmed[expected];
+    if (cached != null) return cached;
+
+    final dio =
+        directDio ??
+        _buildMetadataDio(
+          connectTimeout: const Duration(seconds: 5),
+          receiveTimeout: const Duration(seconds: 8),
+        );
     try {
-      for (final url in metadataUrls) {
-        final body = await _fetchMetadata(dio, url, const {
-          'Accept': 'application/vnd.github+json',
-        });
-        if (body == null) continue;
-        final decoded = jsonDecode(body);
-        if (decoded is! Map ||
-            decoded['tag_name']?.toString() != release.tagName ||
-            decoded['draft'] == true ||
-            decoded['assets'] is! List) {
-          continue;
-        }
-        for (final raw in (decoded['assets'] as List).whereType<Map>()) {
-          final value = ReleaseAsset.fromJson(Map<String, dynamic>.from(raw));
-          if (value.downloadUrl == expected &&
-              value.name == asset.name &&
-              value.sha256 != null) {
-            return _confirmed[expected] = value;
+      final body = await _fetchMetadata(
+        dio,
+        '$_releaseApiBase/tags/${release.tagName}',
+        _apiHeaders,
+      );
+      final official = latestReleaseFromPayload(body, singleRelease: true);
+      if (official != null && official.tagName == release.tagName) {
+        for (final published in official.assets) {
+          if (published.name == asset.name &&
+              published.downloadUrl == expected &&
+              published.sha256 != null) {
+            return _confirmed[expected] = published;
           }
         }
       }
-    } catch (_) {
-      return null;
+
+      // GitHub's web origin can still work when its API is rate limited.
+      final checksums = await _fetchMetadata(
+        dio,
+        '$directory/SHA256SUMS.txt',
+        const {'User-Agent': 'MusicSync/$currentVersion'},
+      );
+      if (checksums == null) return null;
+      final entry = RegExp(
+        r'^([a-fA-F0-9]{64})[ 	]+\*?' + RegExp.escape(asset.name) + r'[ 	]*$',
+      );
+      for (final line in const LineSplitter().convert(checksums)) {
+        final match = entry.firstMatch(line);
+        if (match != null) {
+          return _confirmed[expected] = ReleaseAsset(
+            name: asset.name,
+            downloadUrl: expected,
+            sha256: match.group(1)!.toLowerCase(),
+          );
+        }
+      }
     } finally {
-      dio.close();
+      if (directDio == null) dio.close();
     }
     return null;
   }
@@ -618,7 +653,7 @@ class UpdateService {
     Duration slowCheckInterval = const Duration(seconds: 1),
     double minSpeedBytesPerSecond = 32 * 1024,
   }) async {
-    final asset = await _trustedAsset(release);
+    final asset = await _trustedAsset(release, directDio: directDio);
     if (cancelToken?.isCancelled == true) throw const UpdateDownloadCancelled();
     if (asset == null) {
       throw StateError('无法从 GitHub 确认更新包的来源和校验值，请稍后重试或前往发布页');

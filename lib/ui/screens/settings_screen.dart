@@ -89,8 +89,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final info = await widget.appState.checkForUpdates();
     if (!context.mounted) return;
     if (info == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('暂时无法检查更新，请稍后重试')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('暂时无法检查更新'),
+          action: SnackBarAction(
+            label: '查看发布页',
+            onPressed: () =>
+                UpdateService.openExternalUrl(UpdateService.releasesUrl),
+          ),
+        ),
+      );
       return;
     }
     if (!info.hasUpdate) {
