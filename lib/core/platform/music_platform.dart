@@ -7,7 +7,14 @@ import '../models/platform_account.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 
-enum QrLoginStatus { waiting, scanned, confirmed, expired, failed }
+enum QrLoginStatus {
+  waiting,
+  scanned,
+  verificationRequired,
+  confirmed,
+  expired,
+  failed,
+}
 
 class QrLoginSession {
   const QrLoginSession({
@@ -26,11 +33,23 @@ class QrPollResult {
     required this.status,
     this.message,
     this.scannedNickname,
+    this.verification,
   });
 
   final QrLoginStatus status;
   final String? message;
   final String? scannedNickname;
+  final SecondVerificationChallenge? verification;
+}
+
+class SecondVerificationChallenge {
+  const SecondVerificationChallenge({
+    required this.decision,
+    required this.generalParams,
+  });
+
+  final Map<String, dynamic> decision;
+  final Map<String, String> generalParams;
 }
 
 class ResolvedMediaStream {
@@ -243,4 +262,17 @@ class DownloadSourceUnavailable extends PlatformException {
 /// A fresh, first-party playback request using the currently configured session.
 abstract interface class PlaybackAccessSource {
   Future<ResolvedMediaStream> refreshPlaybackSource(Track track);
+}
+
+/// A login flow that may require an official browser-side security challenge.
+abstract interface class BrowserSecondVerificationSource {
+  bool get hasPendingSecondVerification;
+
+  /// Proxy one browser request using the login session's own cookies/device.
+  Future<Map<String, dynamic>> proxySecondVerificationRequest(
+    Map<String, dynamic> request,
+  );
+
+  /// Re-submit the login confirmation after the browser component completes.
+  Future<QrPollResult> completeSecondVerification();
 }

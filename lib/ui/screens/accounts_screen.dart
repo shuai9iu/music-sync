@@ -5,6 +5,7 @@ import '../../core/platform/music_platform.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/qr_login_dialog.dart';
+import '../widgets/session_token_dialogs.dart';
 
 class _PlatformProbeResult {
   const _PlatformProbeResult({
@@ -123,6 +124,35 @@ class _AccountsScreenState extends State<AccountsScreen> {
     }
   }
 
+  Future<void> _exportSessionToken(MusicPlatformAdapter adapter) async {
+    final token = widget.appState.exportPortableSessionToken(adapter);
+    if (token == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前账号没有可导出的登录会话')),
+      );
+      return;
+    }
+    await showExportSessionTokenDialog(
+      context,
+      platformName: adapter.displayName,
+      token: token,
+    );
+  }
+
+  Future<void> _importSessionToken() async {
+    final account = await showImportSessionTokenDialog(
+      context,
+      appState: widget.appState,
+    );
+    if (account == null || !mounted) return;
+    final adapter = widget.appState.registry.byId(account.platformId);
+    if (adapter != null) await _probeOne(adapter);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已导入并验证 ${adapter?.displayName ?? account.platformId} 登录令牌')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -139,6 +169,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
           appBar: AppBar(
             title: const Text('平台账号与可用性'),
             actions: [
+              IconButton(
+                tooltip: '导入登录令牌',
+                onPressed: _importSessionToken,
+                icon: const Icon(Icons.key_rounded),
+              ),
               if (_probingAll)
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 16),
@@ -302,15 +337,20 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (account != null)
+                if (account != null) ...[
+                  IconButton(
+                    tooltip: '导出登录令牌',
+                    onPressed: () => _exportSessionToken(adapter),
+                    icon: const Icon(Icons.key_rounded),
+                  ),
                   OutlinedButton(
                     onPressed: () => _confirmLogout(adapter),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: scheme.error,
                     ),
                     child: const Text('退出'),
-                  )
-                else if (supportsLogin)
+                  ),
+                ] else if (supportsLogin)
                   FilledButton.tonalIcon(
                     onPressed: () => _openLogin(adapter),
                     icon: const Icon(Icons.login_rounded, size: 18),

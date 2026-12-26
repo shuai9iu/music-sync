@@ -16,7 +16,7 @@
 | **酷狗音乐** | 扫码 / 验证码 / Cookie | ✅ | ✅ | ✅ | ✅（有翻译） | 本地文件或匹配其他平台 |
 | **酷我音乐** | Cookie / 用户 ID | ✅ | ✅ | ✅ | ✅（有翻译） | 可播放音源优先复用播放地址，公开地址不可用时自动回退 |
 | **波点音乐** | 网页登录 / Cookie | ✅ | — | ✅ | ✅ | 本地文件或匹配其他平台 |
-| **汽水音乐** | 扫码 / `sessionid` / 签名服务 | ✅ | ✅ | ✅ | ✅（有翻译） | 本地文件或匹配其他平台 |
+| **汽水音乐** | 扫码（含二次验证） / 登录令牌 / `sessionid` / 签名服务 | ✅ | ✅ | ✅ | ✅（有翻译） | 本地文件或匹配其他平台 |
 
 ---
 
@@ -27,6 +27,8 @@
 ### 1. 先登录账号
 点右上角的 **账号管理图标**（或去 **「设置 → 平台账号与可用性」**），进入账号管理页。  
 这里能直接看到每个平台当前有哪些功能可用、哪些需要登录或会员。用手机扫码、验证码或网页登录都行；你有哪个平台的会员，登录后就能按账号权限听和下哪个平台的高音质。
+
+汽水音乐扫码后若触发平台二次验证，应用会自动打开官方安全验证窗口。验证完成后会回到当前二维码会话并继续登录，无需手动复制 Cookie。已登录账号可以用钥匙按钮导出 `MS-SESSION` 登录令牌，其他设备的账号页顶部可以直接导入。令牌会先向平台验证再替换当前会话，同时包含完整 Cookie、设备身份和账号信息。
 
 ### 2. 搜歌、听歌、下歌
 在 **「发现下载」** 里切到你想用的平台：
@@ -127,6 +129,7 @@
 - [noexcs/SodaMusic-downloader](https://github.com/noexcs/SodaMusic-downloader)
 - [SaKongA/PopDownloader](https://github.com/SaKongA/PopDownloader)
 - [sky-tool/qq_music_download](https://github.com/sky-tool/qq_music_download)
+- [sodahub-org/libresoda](https://github.com/sodahub-org/libresoda)
 - [sodahub-org/sodam](https://github.com/sodahub-org/sodam)
 - [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)
 - [zzyoxml/md3Music](https://github.com/zzyoxml/md3Music)

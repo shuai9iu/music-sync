@@ -22,6 +22,7 @@ import '../core/services/device_storage.dart';
 import '../core/services/download_manager.dart';
 import '../core/services/platform_storage_service.dart';
 import '../core/services/player_service.dart';
+import '../core/services/portable_session_token.dart';
 import '../core/services/sync_log.dart';
 import '../core/services/update_service.dart';
 import '../core/utils/file_utils.dart';
@@ -690,6 +691,44 @@ class AppState extends ChangeNotifier {
   Future<void> completeQrLogin() async {
     await persistSessions();
     notifyListeners();
+  }
+
+  String? exportPortableSessionToken(MusicPlatformAdapter adapter) {
+    final account = adapter.currentAccount;
+    final session = adapter.exportSession();
+    if (account == null || session == null) return null;
+    return PortableSessionToken.encode(
+      platformId: adapter.id,
+      session: session,
+      account: account.toJson(),
+    );
+  }
+
+  Future<PlatformAccount> importPortableSessionToken(String rawToken) async {
+    final payload = PortableSessionToken.decode(rawToken);
+    final adapter = _registry.byId(payload.platformId);
+    if (adapter == null) {
+      throw PlatformException('当前版本不支持登录令牌中的平台：${payload.platformId}');
+    }
+    final previousSession = adapter.exportSession();
+    try {
+      await adapter.restoreSession(payload.session);
+      final account = await adapter.refreshAccount();
+      if (account == null) {
+        throw PlatformException('登录令牌已失效，平台未接受该会话');
+      }
+      final expectedUserId = payload.account?['userId']?.toString().trim() ?? '';
+      if (expectedUserId.isNotEmpty && account.userId != expectedUserId) {
+        throw PlatformException('登录令牌对应的账号与服务器返回账号不一致');
+      }
+      await persistSessions();
+      notifyListeners();
+      return account;
+    } catch (_) {
+      await adapter.restoreSession(previousSession);
+      notifyListeners();
+      rethrow;
+    }
   }
 
   Future<PlatformAccount> loginWithCookie(

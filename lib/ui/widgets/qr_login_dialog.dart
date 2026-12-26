@@ -5,6 +5,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/app_state.dart';
 import '../../core/platform/music_platform.dart';
+import '../../core/services/portable_session_token.dart';
+import 'soda_second_verification_page.dart';
 import 'webview_login_helper.dart';
 
 class QrLoginDialog extends StatefulWidget {
@@ -72,12 +74,13 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
     });
     try {
       final session = await widget.adapter.startQrLogin();
+      unawaited(widget.appState.persistSessions());
       if (!mounted) return;
       setState(() {
         _session = session;
         _loadingQr = false;
         _statusText = widget.adapter.id == 'soda'
-            ? '请使用「汽水音乐」或「抖音」App 扫码登录'
+            ? '请使用「汽水音乐」App 内的扫一扫登录'
             : (widget.adapter.id == 'bodian'
                 ? '请使用「波点音乐」App 扫码登录'
                 : (widget.adapter.id == 'qq'
@@ -116,6 +119,10 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
             _error = null;
           });
           break;
+        case QrLoginStatus.verificationRequired:
+          _pollTimer?.cancel();
+          await _completeSecondVerification(result);
+          break;
         case QrLoginStatus.confirmed:
           _pollTimer?.cancel();
           await widget.appState.completeQrLogin();
@@ -147,6 +154,70 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
     }
   }
 
+  Future<void> _completeSecondVerification(QrPollResult initial) async {
+    var current = initial;
+    while (mounted && current.status == QrLoginStatus.verificationRequired) {
+      final platform = widget.adapter;
+      final challenge = current.verification;
+      if (platform is! BrowserSecondVerificationSource || challenge == null) {
+        setState(() {
+          _statusText = '登录失败';
+          _error = '当前平台没有可用的二次验证实现';
+        });
+        return;
+      }
+      final verificationPlatform = platform as BrowserSecondVerificationSource;
+      final next = await Navigator.of(context).push<QrPollResult>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => SodaSecondVerificationPage(
+            platform: verificationPlatform,
+            challenge: challenge,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (next == null) {
+        setState(() {
+          _statusText = '已取消安全验证';
+          _error = '请重新扫码或刷新二维码';
+        });
+        return;
+      }
+      current = next;
+    }
+    if (!mounted) return;
+    switch (current.status) {
+      case QrLoginStatus.confirmed:
+        await widget.appState.completeQrLogin();
+        if (mounted) Navigator.of(context).pop(true);
+        break;
+      case QrLoginStatus.waiting:
+      case QrLoginStatus.scanned:
+        setState(() {
+          _statusText = current.message ?? '正在确认登录…';
+          _error = null;
+        });
+        _pollTimer =
+            Timer.periodic(const Duration(milliseconds: 2600), (_) => _poll());
+        break;
+      case QrLoginStatus.expired:
+        setState(() {
+          _statusText = '二维码已过期，请点击刷新';
+          _error = current.message ?? '二维码已过期';
+        });
+        break;
+      case QrLoginStatus.failed:
+        setState(() {
+          _statusText = '登录失败';
+          _error = current.message ?? '二次验证未完成';
+        });
+        break;
+      case QrLoginStatus.verificationRequired:
+        break;
+    }
+  }
+
   Future<void> _loginWithWebView() async {
     _pollTimer?.cancel();
     setState(() => _error = null);
@@ -175,7 +246,15 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
       _error = null;
     });
     try {
-      await widget.appState.loginWithCookie(widget.adapter, raw);
+      if (raw.startsWith('MS-SESSION-1.')) {
+        final payload = PortableSessionToken.decode(raw);
+        if (payload.platformId != widget.adapter.id) {
+          throw const FormatException('该登录令牌属于其他平台，请从账号页顶部导入');
+        }
+        await widget.appState.importPortableSessionToken(raw);
+      } else {
+        await widget.appState.loginWithCookie(widget.adapter, raw);
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
@@ -438,7 +517,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           controller: _cookieCtrl,
           maxLines: 4,
           decoration: const InputDecoration(
-            hintText: '粘贴 Cookie 或 sessionid / MUSIC_U…',
+            hintText: '粘贴 Cookie / sessionid，或导入 MS-SESSION 登录令牌',
           ),
         ),
         const Spacer(),
