@@ -562,6 +562,7 @@ class UpdateService {
   static Future<ReleaseAsset?> _trustedAsset(
     ReleaseInfo release, {
     Dio? directDio,
+    Dio? mirrorDio,
   }) async {
     final asset = release.preferredAsset;
     if (asset == null ||
@@ -573,19 +574,24 @@ class UpdateService {
     final directory = '$releasesUrl/download/${release.tagName}';
     final expected = '$directory/${asset.name}';
     if (asset.downloadUrl != expected) return null;
-    if (!release.mirrorRecommended && asset.sha256 != null) return asset;
+    // GitHub API responses (including the gh-proxy response) carry the asset
+    // digest. It is still verified against the downloaded bytes before install,
+    // so accept it without forcing a second direct GitHub API request.
+    if (asset.sha256 != null) return _confirmed[expected] = asset;
     final cached = _confirmed[expected];
     if (cached != null) return cached;
 
-    final dio =
+    final direct =
         directDio ??
         _buildMetadataDio(
           connectTimeout: const Duration(seconds: 5),
           receiveTimeout: const Duration(seconds: 8),
         );
+    Dio? mirror = mirrorDio;
+    final ownsMirror = mirror == null;
     try {
       final body = await _fetchMetadata(
-        dio,
+        direct,
         '$_releaseApiBase/tags/${release.tagName}',
         _apiHeaders,
       );
@@ -601,27 +607,47 @@ class UpdateService {
       }
 
       // GitHub's web origin can still work when its API is rate limited.
-      final checksums = await _fetchMetadata(
-        dio,
+      var checksums = await _fetchMetadata(
+        direct,
         '$directory/SHA256SUMS.txt',
         const {'User-Agent': 'MusicSync/$currentVersion'},
       );
-      if (checksums == null) return null;
-      final entry = RegExp(
-        r'^([a-fA-F0-9]{64})[ 	]+\*?' + RegExp.escape(asset.name) + r'[ 	]*$',
-      );
-      for (final line in const LineSplitter().convert(checksums)) {
-        final match = entry.firstMatch(line);
-        if (match != null) {
+      if (checksums == null) {
+        mirror ??= _buildMetadataDio(
+          connectTimeout: const Duration(seconds: 7),
+          receiveTimeout: const Duration(seconds: 10),
+        );
+        checksums = await _fetchMetadata(
+          mirror,
+          ghProxyUrl('$directory/SHA256SUMS.txt'),
+          const {'User-Agent': 'MusicSync/$currentVersion'},
+        );
+      }
+      if (checksums != null) {
+        final digest = _checksumForAsset(checksums, asset.name);
+        if (digest != null) {
           return _confirmed[expected] = ReleaseAsset(
             name: asset.name,
             downloadUrl: expected,
-            sha256: match.group(1)!.toLowerCase(),
+            size: asset.size,
+            sha256: digest,
           );
         }
       }
     } finally {
-      if (directDio == null) dio.close();
+      if (directDio == null) direct.close();
+      if (ownsMirror) mirror?.close();
+    }
+    return null;
+  }
+
+  static String? _checksumForAsset(String checksums, String assetName) {
+    final entry = RegExp(
+      r'^([a-fA-F0-9]{64})[ 	]+\*?' + RegExp.escape(assetName) + r'[ 	]*$',
+    );
+    for (final line in const LineSplitter().convert(checksums)) {
+      final match = entry.firstMatch(line);
+      if (match != null) return match.group(1)!.toLowerCase();
     }
     return null;
   }
@@ -653,7 +679,11 @@ class UpdateService {
     Duration slowCheckInterval = const Duration(seconds: 1),
     double minSpeedBytesPerSecond = 32 * 1024,
   }) async {
-    final asset = await _trustedAsset(release, directDio: directDio);
+    final asset = await _trustedAsset(
+      release,
+      directDio: directDio,
+      mirrorDio: mirrorDio,
+    );
     if (cancelToken?.isCancelled == true) throw const UpdateDownloadCancelled();
     if (asset == null) {
       throw StateError('无法从 GitHub 确认更新包的来源和校验值，请稍后重试或前往发布页');

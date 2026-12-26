@@ -268,7 +268,7 @@ void main() {
     expect(mirror.requests, isEmpty);
   });
 
-  test('a mirror download requires a checksum obtained from GitHub', () async {
+  test('mirror metadata digest verifies a downloaded update without direct GitHub access', () async {
     final temp = await Directory.systemTemp.createTemp(
       'update_mirror_metadata_',
     );
@@ -290,12 +290,7 @@ void main() {
       preferredAsset: asset,
       mirrorRecommended: true,
     );
-    var officialChecksumAvailable = false;
     final direct = _StubHttpAdapter((options) async {
-      if (officialChecksumAvailable &&
-          options.uri.path.endsWith('/SHA256SUMS.txt')) {
-        return ResponseBody.fromString('${asset.sha256}  ${asset.name}\n', 200);
-      }
       return ResponseBody.fromString('unavailable', 403);
     });
     final mirror = _StubHttpAdapter((_) async {
@@ -316,15 +311,71 @@ void main() {
       mirrorDio: _downloadDio(mirror),
     );
 
-    await expectLater(download(), throwsA(isA<StateError>()));
-    expect(mirror.requests, isEmpty);
-
-    officialChecksumAvailable = true;
     final result = await download();
     expect(result.usedMirror, isTrue);
     expect(await File(result.filePath).readAsBytes(), bytes);
-    expect(direct.requests.last.uri.host, 'github.com');
-    expect(direct.requests.last.uri.path, endsWith('/SHA256SUMS.txt'));
+    expect(direct.requests, isEmpty);
+    expect(mirror.requests, hasLength(1));
+  });
+
+  test('mirror checksum file is used when release metadata has no digest', () async {
+    final temp = await Directory.systemTemp.createTemp('update_mirror_sum_');
+    addTearDown(() => temp.delete(recursive: true));
+    final bytes = Uint8List.fromList([0x50, 0x4b, ...List.filled(2048, 7)]);
+    const name = 'music_sync-android-arm64-v8a.apk';
+    final url =
+        'https://github.com/shuai9iu/music-sync/releases/download/v9.9.7/$name';
+    final digest = sha256.convert(bytes).toString();
+    final asset = ReleaseAsset(
+      name: name,
+      downloadUrl: url,
+      size: bytes.length,
+    );
+    final release = ReleaseInfo(
+      tagName: 'v9.9.7',
+      version: '9.9.7',
+      name: 'v9.9.7',
+      body: '',
+      htmlUrl: 'https://github.com/shuai9iu/music-sync/releases/tag/v9.9.7',
+      hasUpdate: true,
+      assets: [asset],
+      preferredAsset: asset,
+      mirrorRecommended: true,
+    );
+    final direct = _StubHttpAdapter((_) async {
+      return ResponseBody.fromString('unavailable', 403);
+    });
+    final mirror = _StubHttpAdapter((options) async {
+      if (options.uri.toString().endsWith('/SHA256SUMS.txt')) {
+        return ResponseBody.fromString('$digest  $name\n', 200);
+      }
+      if (options.uri.toString().contains(name)) {
+        return ResponseBody.fromBytes(
+          bytes,
+          200,
+          headers: {
+            Headers.contentLengthHeader: [bytes.length.toString()],
+          },
+        );
+      }
+      return ResponseBody.fromString('not found', 404);
+    });
+
+    final result = await UpdateService.downloadUpdate(
+      release,
+      targetDirectory: temp.path,
+      directDio: _downloadDio(direct),
+      mirrorDio: _downloadDio(mirror),
+    );
+    expect(result.usedMirror, isTrue);
+    expect(await File(result.filePath).readAsBytes(), bytes);
+    expect(
+      mirror.requests.any(
+        (request) => request.uri.toString().endsWith('/SHA256SUMS.txt'),
+      ),
+      isTrue,
+    );
+    expect(direct.requests, isNotEmpty);
   });
 
   test(
