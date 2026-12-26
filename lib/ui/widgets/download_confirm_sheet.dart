@@ -15,10 +15,12 @@ class DownloadConfirmResult {
   const DownloadConfirmResult({
     required this.quality,
     required this.targetDirectory,
+    this.allowSourceFallback = true,
   });
 
   final AudioQuality quality;
   final String targetDirectory;
+  final bool allowSourceFallback;
 }
 
 Future<DownloadConfirmResult?> showDownloadConfirmSheet(
@@ -26,6 +28,7 @@ Future<DownloadConfirmResult?> showDownloadConfirmSheet(
   required AppState appState,
   required List<Track> tracks,
   String? playlistTitle,
+  String? sourcePlatformName,
 }) {
   return showModalBottomSheet<DownloadConfirmResult>(
     context: context,
@@ -35,6 +38,7 @@ Future<DownloadConfirmResult?> showDownloadConfirmSheet(
       appState: appState,
       tracks: tracks,
       playlistTitle: playlistTitle,
+      sourcePlatformName: sourcePlatformName,
     ),
   );
 }
@@ -44,11 +48,13 @@ class _DownloadConfirmSheet extends StatefulWidget {
     required this.appState,
     required this.tracks,
     this.playlistTitle,
+    this.sourcePlatformName,
   });
 
   final AppState appState;
   final List<Track> tracks;
   final String? playlistTitle;
+  final String? sourcePlatformName;
 
   @override
   State<_DownloadConfirmSheet> createState() => _DownloadConfirmSheetState();
@@ -60,6 +66,7 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
   late AudioQuality _quality;
   late bool _createSubfolder;
   String? _customBaseDir;
+  bool _allowOtherSources = false;
   _ExpandedOption _expanded = _ExpandedOption.none;
 
   @override
@@ -123,13 +130,22 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
         widget.tracks.length == 1 && widget.playlistTitle == null;
     final hasPlaylist =
         widget.playlistTitle != null && widget.playlistTitle!.isNotEmpty;
-    final isModified = _quality != widget.appState.settings.preferredQuality ||
+    final source = widget.sourcePlatformName;
+    final canAllowOtherSources =
+        widget.appState.settings.autoReplaceAudioSource;
+    final isModified =
+        _quality != widget.appState.settings.preferredQuality ||
+        _allowOtherSources ||
         _customBaseDir != null ||
         _createSubfolder !=
             widget.appState.settings.autoCreatePlaylistSubfolder;
 
     return DraggableScrollableSheet(
-      initialChildSize: singleTrackMode ? 0.44 : 0.62,
+      initialChildSize: source != null
+          ? 0.54
+          : singleTrackMode
+          ? 0.44
+          : 0.62,
       minChildSize: 0.35,
       maxChildSize: 0.9,
       expand: false,
@@ -157,9 +173,8 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                       singleTrackMode
                           ? '确认下载歌曲'
                           : '确认下载已选歌曲 (${widget.tracks.length} 首)',
-                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      style: Theme.of(ctx).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                   ),
                   if (isModified)
@@ -170,6 +185,7 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                           _quality = s.preferredQuality;
                           _customBaseDir = null;
                           _createSubfolder = s.autoCreatePlaylistSubfolder;
+                          _allowOtherSources = false;
                         });
                       },
                       style: TextButton.styleFrom(
@@ -242,8 +258,9 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                         margin: const EdgeInsets.only(top: 10),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest
-                              .withValues(alpha: 0.55),
+                          color: scheme.surfaceContainerHighest.withValues(
+                            alpha: 0.55,
+                          ),
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: _expanded == _ExpandedOption.quality
@@ -319,13 +336,36 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
               Expanded(
                 child: ListView.builder(
                   controller: sc,
-                  itemCount: widget.tracks.length,
+                  itemCount: widget.tracks.length + (source == null ? 0 : 1),
                   itemBuilder: (_, idx) {
-                    final t = widget.tracks[idx];
+                    if (source != null && idx == 0) {
+                      if (!canAllowOtherSources) {
+                        return ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.lock_outline_rounded),
+                          title: Text('只从$source下载'),
+                        );
+                      }
+                      return SwitchListTile(
+                        dense: true,
+                        secondary: const Icon(Icons.swap_horiz_rounded),
+                        title: const Text('允许换音源'),
+                        subtitle: Text(
+                          _allowOtherSources
+                              ? '$source无法下载时，继续尝试备用平台'
+                              : '只从$source下载',
+                        ),
+                        value: _allowOtherSources,
+                        onChanged: (value) =>
+                            setState(() => _allowOtherSources = value),
+                      );
+                    }
+                    final trackIndex = source == null ? idx : idx - 1;
+                    final t = widget.tracks[trackIndex];
                     return ListTile(
                       dense: true,
                       leading: Text(
-                        '${idx + 1}',
+                        '${trackIndex + 1}',
                         style: TextStyle(color: scheme.onSurfaceVariant),
                       ),
                       title: Text(
@@ -368,6 +408,9 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                         DownloadConfirmResult(
                           quality: _quality,
                           targetDirectory: _effectiveDir,
+                          allowSourceFallback:
+                              source == null ||
+                              (canAllowOtherSources && _allowOtherSources),
                         ),
                       ),
                       icon: const Icon(Icons.download_rounded),

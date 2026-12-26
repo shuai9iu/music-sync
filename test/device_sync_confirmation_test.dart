@@ -46,6 +46,42 @@ Future<void> _show(
 );
 
 void main() {
+  testWidgets('incomplete sync reports unread playlists and successful replacements', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(340, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DeviceSyncFailureDialog(
+            folderName: '品味',
+            failedPlaylists: const ['收藏 · 分页未读全'],
+            allowRetry: true,
+            platformName: (_) => '酷我音乐',
+            result: const SyncProgress(
+              stage: '同步未完成',
+              completed: 1,
+              total: 1,
+              copiedCount: 1,
+              incompletePlaylistCount: 1,
+              audioReplacements: [(track: _track, platformId: 'kuwo', version: '歌曲 · 翻唱歌手')],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('1 个在线歌单未读全'), findsOneWidget);
+    expect(find.text('重新检查'), findsOneWidget);
+    expect(find.text('已换音源 1 首'), findsOneWidget);
+    await tester.tap(find.text('已换音源 1 首'));
+    await tester.pumpAndSettle();
+    expect(find.text('已换音源 · 酷我音乐'), findsOneWidget);
+    expect(find.text('实际版本 · 歌曲 · 翻唱歌手'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('groups repeated failures in a compact narrow-screen dialog', (
     tester,
   ) async {

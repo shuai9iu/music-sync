@@ -114,6 +114,8 @@ class SyncCancelledException implements Exception {
 
 enum SyncProgressPhase { checking, transferring }
 
+typedef SyncAudioReplacement = ({Track track, String platformId, String? version});
+
 class SyncProgress {
   const SyncProgress({
     required this.stage,
@@ -136,6 +138,8 @@ class SyncProgress {
     this.cancelled = false,
     this.failedTracks = const [],
     this.incompletePlaylistCount = 0,
+    this.audioReplacements = const [],
+    this.alreadyUpToDate = false,
   });
 
   final String stage;
@@ -158,4 +162,6 @@ class SyncProgress {
   final bool cancelled;
   final List<({Track track, String reason})> failedTracks;
   final int incompletePlaylistCount;
+  final List<SyncAudioReplacement> audioReplacements;
+  final bool alreadyUpToDate;
 }

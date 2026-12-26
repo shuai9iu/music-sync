@@ -29,6 +29,8 @@ class DownloadManager extends ChangeNotifier {
     SongMetadataSources? metadataSources,
     Future<int?> Function(File)? probeDuration,
     int maxConcurrent = 4,
+    this.autoReplaceAudioSource = false,
+    this.audioFallbackSourceIds,
     void Function(List<DownloadTask> tasks)? onPersistTasks,
   }) : _registry = registry,
        _onPersistTasks = onPersistTasks,
@@ -64,6 +66,11 @@ class DownloadManager extends ChangeNotifier {
   final Dio _dio;
   final void Function(List<DownloadTask> tasks)? _onPersistTasks;
   int _maxConcurrent;
+  bool autoReplaceAudioSource;
+  List<String>? audioFallbackSourceIds;
+
+  List<MusicPlatformAdapter> get supportedAudioFallbackPlatforms =>
+      _sources.supportedPlatforms;
 
   final List<DownloadTask> _tasks = [];
   final Queue<DownloadTask> _pending = Queue();
@@ -89,6 +96,30 @@ class DownloadManager extends ChangeNotifier {
     _tasks
       ..clear()
       ..addAll(tasks);
+    var changed = false;
+    for (final task in tasks) {
+      final path = task.rejectedSourcePath;
+      if (path == null) continue;
+      // Undo the old migration that marked completed cover versions as failed.
+      if (task.status == DownloadStatus.failed &&
+          task.outputPath == null &&
+          task.errorMessage == '之前下载的是其他歌手的版本。已保留原文件，可重试。') {
+        if (File(path).existsSync()) {
+          final completed = task.receivedBytes > 0;
+          task
+            ..outputPath = path
+            ..status = completed
+                ? DownloadStatus.completed
+                : DownloadStatus.skipped
+            ..errorMessage = completed ? null : '文件已存在，已跳过';
+        } else {
+          task.errorMessage = '之前下载的文件已移走或删除，可重试。';
+        }
+      }
+      task.rejectedSourcePath = null;
+      changed = true;
+    }
+    if (changed) _persistNow();
     notifyListeners();
   }
 
@@ -101,6 +132,17 @@ class DownloadManager extends ChangeNotifier {
   }
 
   List<DownloadTask> get tasks => List.unmodifiable(_tasks);
+
+  DownloadTask? completedDownloadFor(Track track, String path) => _tasks
+      .where(
+        (task) =>
+            task.track.uniqueKey == track.uniqueKey &&
+            task.outputPath == path &&
+            (task.status == DownloadStatus.completed ||
+                task.status == DownloadStatus.skipped) &&
+            task.audioSourcePlatformId != null,
+      )
+      .firstOrNull;
   int get activeCount => _activeWorkers;
   int get maxConcurrent => _maxConcurrent;
 
@@ -114,6 +156,7 @@ class DownloadManager extends ChangeNotifier {
     required String targetDirectory,
     required AudioQuality quality,
     required String filenameTemplate,
+    bool allowSourceFallback = true,
   }) {
     final existing = _tasks.where(
       (t) =>
@@ -131,6 +174,7 @@ class DownloadManager extends ChangeNotifier {
       targetDirectory: targetDirectory,
       requestedQuality: quality,
       filenameTemplate: filenameTemplate,
+      allowSourceFallback: allowSourceFallback,
     );
     _tasks.insert(0, task);
     _pending.add(task);
@@ -242,6 +286,7 @@ class DownloadManager extends ChangeNotifier {
     try {
       task.status = DownloadStatus.resolving;
       task.searchingOtherSources = false;
+      task.fallbackNotes = const {};
       notifyListeners();
 
       final dir = Directory(task.targetDirectory);
@@ -253,6 +298,7 @@ class DownloadManager extends ChangeNotifier {
                 item.targetDirectory == task.targetDirectory &&
                 item.filenameTemplate == task.filenameTemplate &&
                 item.outputPath != null &&
+                (task.allowSourceFallback || _isOriginalSource(task, item)) &&
                 (item.actualQuality?.priority ?? -1) >=
                     task.requestedQuality.priority,
           )
@@ -262,11 +308,19 @@ class DownloadManager extends ChangeNotifier {
       if (previousPath != null) {
         final file = File(previousPath);
         if (await AudioIntegrity.isValidAudioFile(file) &&
-            await _matchesDuration(file, task.track, cancelToken)) {
+            await _matchesDuration(
+              file,
+              task.track,
+              cancelToken,
+              expectedDurationMs: previous?.audioSourceDurationMs,
+            )) {
           if (previous?.metadataRetryAt?.isAfter(DateTime.now()) == true) {
             task.metadataIssue = previous?.metadataIssue;
             task.metadataRetryAt = previous?.metadataRetryAt;
           } else {
+            task.audioSourceTrack = previous == null
+                ? null
+                : _metadataTrackFor(previous);
             await _tagDownloaded(task, file.path, cancelToken);
           }
           if (cancelToken.isCancelled) return;
@@ -275,11 +329,15 @@ class DownloadManager extends ChangeNotifier {
         }
       }
       String? rejectedAudio;
+      final fallbackSourceIds = audioFallbackSourceIds;
       try {
         await for (final source in _sources.candidates(
           task.track,
           task.requestedQuality,
           cancelToken,
+          allowAlternateSources: autoReplaceAudioSource,
+          originalOnly: !task.allowSourceFallback,
+          fallbackSourceIds: fallbackSourceIds,
           tryLocal: () async {
             for (final extension in AudioIntegrity.audioExtensions) {
               if (cancelToken.isCancelled) throw cancelToken.cancelError!;
@@ -289,19 +347,38 @@ class DownloadManager extends ChangeNotifier {
               );
               final existing = File(p.join(dir.path, name));
               if (!await AudioIntegrity.isValidAudioFile(existing)) continue;
+              final saved = completedDownloadFor(task.track, existing.path);
+              if (!task.allowSourceFallback && !_isOriginalSource(task, saved))
+                continue;
               final length = await inspectAudioLength(
                 existing,
                 task.track,
                 cancel: cancelToken,
+                expectedDurationMs: saved?.audioSourceDurationMs,
               );
               if (length == AudioLength.preview) rejectedAudio = '已有文件是试听片段';
               if (length != AudioLength.full) continue;
               if (cancelToken.isCancelled) throw cancelToken.cancelError!;
-              _skipExisting(task, existing, null);
+              _skipExisting(task, existing, saved);
               return true;
             }
             return false;
           },
+          tryLocalReplacement:
+              ({String? platformId, required bool allowTitleOnly}) =>
+                  _reuseAlternateDownload(
+                    task,
+                    dir,
+                    cancelToken,
+                    platformId: platformId,
+                    allowTitleOnly: allowTitleOnly,
+                  ),
+          onFallbackPlatform: (platform) => onLog?.call(
+            'download.fallback_platform',
+            {'track': task.track.uniqueKey, 'platform': platform},
+          ),
+          onFallbackReason: (platform, reason) =>
+              _noteFallback(task, platform, reason),
           onSearching: () {
             task.status = DownloadStatus.resolving;
             task.searchingOtherSources = true;
@@ -315,6 +392,9 @@ class DownloadManager extends ChangeNotifier {
             return;
           } on DownloadSourceUnavailable catch (error) {
             rejectedAudio = error.message;
+            if (source.track.platformId != task.track.platformId) {
+              _noteFallback(task, source.track.platformId, error.message);
+            }
           } on DioException catch (error) {
             if (!const {
               401,
@@ -323,7 +403,11 @@ class DownloadManager extends ChangeNotifier {
               410,
             }.contains(error.response?.statusCode))
               rethrow;
-            rejectedAudio = '音源地址已失效或无下载权限';
+            const message = '音源地址已失效或无下载权限';
+            rejectedAudio = message;
+            if (source.track.platformId != task.track.platformId) {
+              _noteFallback(task, source.track.platformId, message);
+            }
           }
         }
       } on DownloadSourceUnavailable catch (error) {
@@ -369,16 +453,13 @@ class DownloadManager extends ChangeNotifier {
     final name = task.track.formatFilename(task.filenameTemplate, ext);
     final destPath = p.join(task.targetDirectory, name);
     final existing = File(destPath);
-    if (await AudioIntegrity.isValidAudioFile(existing) &&
-        await _matchesDuration(existing, task.track, cancel)) {
-      final previous = _tasks
-          .where(
-            (item) =>
-                item != task &&
-                item.outputPath == destPath &&
-                item.track.uniqueKey == task.track.uniqueKey,
-          )
-          .firstOrNull;
+    final previous = completedDownloadFor(task.track, destPath);
+    if ((task.allowSourceFallback || _isOriginalSource(task, previous)) &&
+        await AudioIntegrity.isValidAudioFile(existing) &&
+        await _matchesDuration(existing, source.reference, cancel)) {
+      task.audioSourceTrack = previous == null
+          ? null
+          : _metadataTrackFor(previous);
       await _tagDownloaded(task, destPath, cancel);
       if (cancel.isCancelled) return;
       _skipExisting(task, existing, previous);
@@ -387,7 +468,14 @@ class DownloadManager extends ChangeNotifier {
     task
       ..actualQuality = stream.actualQuality
       ..audioSourcePlatformId = source.track.platformId
-      ..audioSourceSongId = source.track.songId;
+      ..audioSourceSongId = source.track.songId
+      ..audioSourceVersion = _replacementVersion(task.track, source.track)
+      ..audioSourceTrack = source.track.uniqueKey == task.track.uniqueKey
+          ? null
+          : _catalogueMetadata(source.track)
+      ..audioSourceDurationMs = source.reference.durationMs > 0
+          ? source.reference.durationMs
+          : null;
     // Never resume the previous account/platform/version's bytes.
     final identity = sha256
         .convert(
@@ -432,23 +520,25 @@ class DownloadManager extends ChangeNotifier {
       audioExtension: ext,
     );
     final length = goodHeader
-        ? await inspectAudioLength(candidate, task.track, cancel: cancel)
+        ? await inspectAudioLength(candidate, source.reference, cancel: cancel)
         : AudioLength.unknown;
     if (cancel.isCancelled) return;
-    if (!goodHeader || !acceptsAudioLength(task.track, length)) {
+    if (!goodHeader || !acceptsAudioLength(source.reference, length)) {
       if (await candidate.exists()) await candidate.delete();
       throw DownloadSourceUnavailable(
         !goodHeader
             ? '音源返回了无法识别的音频文件'
             : switch (length) {
                 AudioLength.preview => '仅找到试听片段，未下载整首',
-                AudioLength.shortened => '音频时长与歌单版本不符',
+                AudioLength.shortened => '文件时长与音源标注不符',
                 _ => '无法确认音频是完整版本',
               },
       );
     }
 
-    final finalFile = await candidate.rename(destPath);
+    final finalFile = task.allowSourceFallback
+        ? await candidate.rename(destPath)
+        : await _publishBesideExisting(candidate, destPath, cancel);
     await _tagDownloaded(task, finalFile.path, cancel);
     if (cancel.isCancelled) return;
     task.outputPath = finalFile.path;
@@ -458,16 +548,194 @@ class DownloadManager extends ChangeNotifier {
     _persistNow();
   }
 
-  void _skipExisting(DownloadTask task, File existing, DownloadTask? previous) {
+  static bool _isOriginalSource(DownloadTask task, DownloadTask? previous) =>
+      previous?.audioSourcePlatformId == task.track.platformId &&
+      previous?.audioSourceSongId == task.track.songId;
+
+  Future<bool> _reuseAlternateDownload(
+    DownloadTask task,
+    Directory dir,
+    CancelToken cancel, {
+    String? platformId,
+    required bool allowTitleOnly,
+  }) async {
+    final candidates =
+        _tasks.where((item) {
+          if ((item.status != DownloadStatus.completed &&
+                  item.status != DownloadStatus.skipped) ||
+              item.track.platformId == task.track.platformId ||
+              item.outputPath == null ||
+              (item.actualQuality?.priority ?? -1) <
+                  task.requestedQuality.priority) {
+            return false;
+          }
+          final sourcePlatform =
+              item.audioSourcePlatformId ?? item.track.platformId;
+          if (platformId != null && sourcePlatform != platformId) return false;
+          final score = DownloadSources.matchScore(task.track, item.track);
+          return allowTitleOnly ? score == 1 : score > 1;
+        }).toList()..sort(
+          (a, b) =>
+              DownloadSources.compareMatches(task.track, a.track, b.track),
+        );
+    DownloadTask? verified;
+    final visited = <String>{};
+    for (final item in candidates) {
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      if (!visited.add(item.outputPath!)) continue;
+      final file = File(item.outputPath!);
+      if (!await AudioIntegrity.isValidAudioFile(file) ||
+          await inspectAudioLength(
+                file,
+                item.track,
+                cancel: cancel,
+                expectedDurationMs: item.audioSourceDurationMs,
+              ) !=
+              AudioLength.full) {
+        continue;
+      }
+      verified = item;
+      break;
+    }
+    if (verified == null) return false;
+    if (cancel.isCancelled) throw cancel.cancelError!;
+
+    final local = File(verified.outputPath!);
+    final ext = p.extension(local.path);
+    final name = task.track.formatFilename(task.filenameTemplate, ext);
+    final expected = p.join(dir.path, name);
+    const message = '已复用本机的完整音频';
+    if (p.equals(p.absolute(local.path), p.absolute(expected))) {
+      _skipExisting(task, local, verified, message: message);
+    } else {
+      final staging = await dir.createTemp('.music-sync-local-');
+      try {
+        final copy = await local.copy(p.join(staging.path, name));
+        final destination = await _publishBesideExisting(
+          copy,
+          expected,
+          cancel,
+        );
+        _skipExisting(task, destination, verified, message: message);
+      } finally {
+        await staging.delete(recursive: true);
+      }
+    }
+    return true;
+  }
+
+  Future<File> _publishBesideExisting(
+    File source,
+    String expected,
+    CancelToken cancel,
+  ) async {
+    final stem = p.withoutExtension(expected);
+    final extension = p.extension(expected);
+    for (var suffix = 0; suffix < 1000; suffix++) {
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      final path = suffix == 0 ? expected : '$stem ($suffix)$extension';
+      final File reserved;
+      try {
+        reserved = await File(path).create(exclusive: true);
+      } on PathExistsException {
+        continue;
+      }
+      try {
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        return await source.rename(path);
+      } catch (_) {
+        await reserved.delete();
+        rethrow;
+      }
+    }
+    throw StateError('无法为歌曲分配文件名');
+  }
+
+  void _skipExisting(
+    DownloadTask task,
+    File existing,
+    DownloadTask? previous, {
+    String message = '文件已存在，已跳过',
+  }) {
     task
       ..actualQuality = previous?.actualQuality
-      ..audioSourcePlatformId = previous?.audioSourcePlatformId
-      ..audioSourceSongId = previous?.audioSourceSongId
+      ..audioSourcePlatformId =
+          previous?.audioSourcePlatformId ?? previous?.track.platformId
+      ..audioSourceSongId =
+          previous?.audioSourceSongId ?? previous?.track.songId
+      ..audioSourceVersion =
+          previous?.audioSourceVersion ??
+          (previous == null
+              ? null
+              : _replacementVersion(task.track, previous.track))
+      ..audioSourceTrack = previous == null ? null : _metadataTrackFor(previous)
+      ..audioSourceDurationMs =
+          previous?.audioSourceDurationMs ??
+          ((previous?.track.durationMs ?? 0) > 0
+              ? previous!.track.durationMs
+              : null)
       ..outputPath = existing.path
-      ..errorMessage = '文件已存在，已跳过'
+      ..errorMessage = message
       ..status = DownloadStatus.skipped;
+    if (task.fallbackNotes.isEmpty && previous != null) {
+      task.fallbackNotes = previous.fallbackNotes;
+    }
     notifyListeners();
     _persistNow();
+  }
+
+  static String? _replacementVersion(Track original, Track source) {
+    if (original.uniqueKey == source.uniqueKey ||
+        DownloadSources.matchScore(original, source) == 4)
+      return null;
+    return '${source.title} · ${source.artistDisplay}';
+  }
+
+  void _noteFallback(DownloadTask task, String platform, String reason) {
+    final message = reason.replaceAll(RegExp(r'https?://[^\s]+'), '[链接]');
+    task.fallbackNotes = {...task.fallbackNotes, platform: message};
+    onLog?.call('download.fallback_unavailable', {
+      'track': task.track.uniqueKey,
+      'platform': platform,
+      'reason': message,
+    });
+  }
+
+  static Track _catalogueMetadata(Track track) => Track(
+    platformId: track.platformId,
+    songId: track.songId,
+    title: track.title,
+    artists: track.artists,
+    album: track.album,
+    durationMs: track.durationMs,
+    coverUrl: track.coverUrl,
+    extra: {
+      if (track.extra['year'] case final int year) 'year': year,
+      if (track.extra['trackNumber'] case final int number)
+        'trackNumber': number,
+    },
+  );
+
+  static Track _metadataTrackFor(DownloadTask task) {
+    if (task.audioSourceTrack case final track?) return track;
+    final original = task.track;
+    final platform = task.audioSourcePlatformId;
+    final song = task.audioSourceSongId;
+    if (platform == null || song == null || platform == original.platformId)
+      return original;
+    final version = task.audioSourceVersion;
+    final split = version?.lastIndexOf(' · ') ?? -1;
+    return Track(
+      platformId: platform,
+      songId: song,
+      title: split < 0 ? original.title : version!.substring(0, split),
+      artists: split < 0
+          ? original.artists
+          : version!.substring(split + 3).split(' / '),
+      album: split < 0 ? original.album : '',
+      durationMs: task.audioSourceDurationMs ?? original.durationMs,
+      coverUrl: split < 0 ? original.coverUrl : null,
+    );
   }
 
   /// Unverified catalogue entries remain compatible with older downloads.
@@ -484,8 +752,10 @@ class DownloadManager extends ChangeNotifier {
     Track track, {
     CancelToken? cancel,
     SyncCancelToken? syncCancel,
+    int? expectedDurationMs,
   }) async {
-    if (track.durationMs <= 0) return classifyAudio(track, 0);
+    final expected = expectedDurationMs ?? track.durationMs;
+    if (expected <= 0) return classifyAudio(track, 0);
     try {
       final probe = _probeDuration(file).timeout(const Duration(seconds: 5));
       final actual = await Future.any<int?>([
@@ -497,7 +767,7 @@ class DownloadManager extends ChangeNotifier {
             (_) => throw const SyncCancelledException(),
           ),
       ]);
-      return classifyAudio(track, actual ?? 0);
+      return classifyAudio(track, actual ?? 0, expectedDurationMs: expected);
     } on TimeoutException {
       return AudioLength.unknown;
     }
@@ -506,11 +776,18 @@ class DownloadManager extends ChangeNotifier {
   Future<bool> _matchesDuration(
     File file,
     Track track,
-    CancelToken cancel,
-  ) async => acceptsAudioLength(
-    track,
-    await inspectAudioLength(file, track, cancel: cancel),
-  );
+    CancelToken cancel, {
+    int? expectedDurationMs,
+  }) async {
+    final length = await inspectAudioLength(
+      file,
+      track,
+      cancel: cancel,
+      expectedDurationMs: expectedDurationMs,
+    );
+    if ((expectedDurationMs ?? 0) > 0) return length == AudioLength.full;
+    return acceptsAudioLength(track, length);
+  }
 
   static Future<int?> _readDuration(File file) async {
     if (Platform.isLinux || Platform.isWindows) {
@@ -566,7 +843,7 @@ class DownloadManager extends ChangeNotifier {
     task.repairingMetadata = true;
     notifyListeners();
     try {
-      metadata.invalidate(task.track);
+      metadata.invalidate(_metadataTrackFor(task));
       await _tagDownloaded(task, path, CancelToken());
     } finally {
       task.repairingMetadata = false;
@@ -580,7 +857,8 @@ class DownloadManager extends ChangeNotifier {
     String finalPath,
     CancelToken cancelToken,
   ) async {
-    final adapter = _registry.byId(task.track.platformId);
+    final track = _metadataTrackFor(task);
+    final adapter = _registry.byId(track.platformId);
     final tagCancel = SyncCancelToken();
     unawaited(cancelToken.whenCancel.then((_) => tagCancel.cancel()));
     try {
@@ -590,22 +868,23 @@ class DownloadManager extends ChangeNotifier {
       ))
         return;
       final fields = await MetadataTagger.missingFileFields(file);
-      task.metadataIssue = null;
-      task.metadataRetryAt = null;
       if (fields.isEmpty &&
-          task.track.extra['year'] == null &&
-          task.track.extra['trackNumber'] == null)
+          track.extra['year'] == null &&
+          track.extra['trackNumber'] == null) {
+        task.metadataIssue = null;
+        task.metadataRetryAt = null;
         return;
+      }
       final request = metadata.resolve(
-        task.track,
+        track,
         needLyrics: fields.contains('lyrics'),
         originalLyrics:
-            adapter != null && SongMetadataSources.hasOriginalLyrics(task.track)
-            ? () => adapter.fetchLyrics(task.track)
+            adapter != null && SongMetadataSources.hasOriginalLyrics(track)
+            ? () => adapter.fetchLyrics(track)
             : null,
-        needAlbum: fields.contains('album') && task.track.album.isEmpty,
+        needAlbum: fields.contains('album') && track.album.isEmpty,
         needCover:
-            fields.contains('cover') && task.track.coverUrl?.isNotEmpty != true,
+            fields.contains('cover') && track.coverUrl?.isNotEmpty != true,
       );
       final song = await tagCancel.waitFor(request);
       tagCancel.throwIfCancelled();
@@ -617,6 +896,8 @@ class DownloadManager extends ChangeNotifier {
         cancelToken: tagCancel,
       );
       final missing = await MetadataTagger.missingFileFields(file);
+      task.metadataIssue = null;
+      task.metadataRetryAt = null;
       if (missing.isNotEmpty) {
         const labels = {
           'title': '歌名',

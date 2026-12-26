@@ -10,7 +10,12 @@ import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
 import '../utils/audio_integrity.dart';
 
-typedef DownloadSource = ({Track track, ResolvedMediaStream stream});
+typedef DownloadSource = ({
+  Track track,
+  Track reference,
+  ResolvedMediaStream stream,
+});
+typedef _CatalogueSearch = ({List<Track> tracks, String? failure});
 
 class DownloadSources {
   DownloadSources(this._registry);
@@ -19,13 +24,21 @@ class DownloadSources {
   final _searches =
       LinkedHashMap<
         String,
-        ({Future<List<Track>> results, DateTime expires})
+        ({Future<_CatalogueSearch> results, DateTime expires})
       >();
   final _busySearches = <String, Future<void>>{};
   static const _timeout = Duration(seconds: 6);
 
   static bool isUnavailableStatus(int? code) =>
       const {301, 401, 403, 404, 410}.contains(code);
+
+  List<MusicPlatformAdapter> get supportedPlatforms => _registry.all
+      .where(
+        (adapter) =>
+            adapter is AuthorizedDownloadSource &&
+            adapter.capabilities.supportsSearch,
+      )
+      .toList();
 
   Future<T> _wait<T>(Future<T> request, CancelToken cancel) =>
       Future.any([request, cancel.whenCancel.then<T>((error) => throw error)]);
@@ -34,8 +47,15 @@ class DownloadSources {
     Track original,
     AudioQuality quality,
     CancelToken cancel, {
+    bool allowAlternateSources = false,
+    bool originalOnly = false,
+    List<String>? fallbackSourceIds,
     void Function()? onSearching,
     Future<bool> Function()? tryLocal,
+    Future<bool> Function({String? platformId, required bool allowTitleOnly})?
+    tryLocalReplacement,
+    void Function(String platformId)? onFallbackPlatform,
+    void Function(String platformId, String reason)? onFallbackReason,
   }) async* {
     final preferred = _registry.byId(original.platformId);
     if (preferred == null) throw PlatformException('未注册歌曲所属平台');
@@ -49,7 +69,9 @@ class DownloadSources {
       if (source.canResolveDownloads) {
         try {
           final stream = await _resolve(source, original, quality, cancel);
-          if (stream != null) yield (track: original, stream: stream);
+          if (stream != null) {
+            yield (track: original, reference: original, stream: stream);
+          }
         } on DownloadSourceUnavailable catch (error) {
           originalFailure = error.message;
         } on VerificationRequiredException {
@@ -64,100 +86,187 @@ class DownloadSources {
       }
     }
     if (tryLocal != null && await tryLocal()) return;
-    if (original.durationMs <= 0 ||
-        _title(original.title).isEmpty ||
-        _artists(original).isEmpty) {
-      throw DownloadSourceUnavailable('$originalFailure。缺少曲目时长或歌手，无法确认其他版本');
+    if (originalOnly) {
+      throw DownloadSourceUnavailable(
+        '$originalFailure。本次仅从${preferred.displayName}下载。',
+      );
+    }
+    if (!allowAlternateSources) {
+      throw DownloadSourceUnavailable('$originalFailure。可在设置中开启「自动换音源」。');
+    }
+    if (fallbackSourceIds?.isEmpty == true) {
+      throw DownloadSourceUnavailable('$originalFailure。设置中未选择备用音源。');
+    }
+    if (_title(original.title).isEmpty) {
+      throw DownloadSourceUnavailable('$originalFailure。缺少歌名，无法查找备用音源。');
     }
 
-    final providers = _registry.all
-        .where(
-          (adapter) =>
-              adapter.id != original.platformId &&
-              adapter is AuthorizedDownloadSource &&
-              (adapter as AuthorizedDownloadSource).canResolveDownloads &&
-              adapter.capabilities.supportsSearch,
-        )
-        .toList();
-    if (providers.isEmpty) throw DownloadSourceUnavailable(originalFailure);
+    if (fallbackSourceIds != null) {
+      for (final id in fallbackSourceIds.toSet()) {
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        if (id == original.platformId) continue;
+        onFallbackPlatform?.call(id);
+        if (await tryLocalReplacement?.call(
+              platformId: id,
+              allowTitleOnly: false,
+            ) ==
+            true) {
+          return;
+        }
+        final adapter = _registry.byId(id);
+        if (adapter != null && _canSearchDownloads(adapter)) {
+          yield* _alternateCandidates(
+            original,
+            quality,
+            cancel,
+            [adapter],
+            onSearching,
+            onFallbackReason,
+          );
+        } else {
+          onFallbackReason?.call(id, '当前账号或平台暂不可用');
+        }
+        if (await tryLocalReplacement?.call(
+              platformId: id,
+              allowTitleOnly: true,
+            ) ==
+            true) {
+          return;
+        }
+      }
+    } else {
+      if (await tryLocalReplacement?.call(allowTitleOnly: false) == true)
+        return;
+      final providers = _registry.all
+          .where(
+            (adapter) =>
+                adapter.id != original.platformId &&
+                _canSearchDownloads(adapter),
+          )
+          .toList();
+      yield* _alternateCandidates(
+        original,
+        quality,
+        cancel,
+        providers,
+        onSearching,
+        onFallbackReason,
+      );
+      if (await tryLocalReplacement?.call(allowTitleOnly: true) == true) return;
+    }
+    throw DownloadSourceUnavailable('$originalFailure。所选备用平台暂无匹配的完整音源。');
+  }
+
+  static bool _canSearchDownloads(MusicPlatformAdapter adapter) =>
+      adapter is AuthorizedDownloadSource &&
+      (adapter as AuthorizedDownloadSource).canResolveDownloads &&
+      adapter.capabilities.supportsSearch;
+
+  Stream<DownloadSource> _alternateCandidates(
+    Track original,
+    AudioQuality quality,
+    CancelToken cancel,
+    List<MusicPlatformAdapter> providers,
+    void Function()? onSearching,
+    void Function(String platformId, String reason)? onFallbackReason,
+  ) async* {
+    if (providers.isEmpty) return;
+    final title = original.title.trim();
+    final artist = original.artists.firstOrNull?.trim() ?? '';
+    final fullQuery = '$title $artist'.trim();
+    final tried = <String>{};
+    final errors = <String, String>{};
+    final offered = <String>{};
     onSearching?.call();
-    final results = await _wait(
-      Future.wait(providers.map((adapter) => _search(adapter, original))),
+    var results = await _wait(
+      Future.wait(providers.map((adapter) => _search(adapter, fullQuery))),
       cancel,
     );
-
-    final matches =
-        <
-          ({
-            Track track,
-            AuthorizedDownloadSource source,
-            bool sameAlbum,
-            bool vipAccount,
-            int durationGap,
-          })
-        >[];
-    for (final (index, songs) in results.indexed) {
-      final adapter = providers[index];
-      final source = adapter as AuthorizedDownloadSource;
-      if (!source.canResolveDownloads) continue;
-      final seen = <String>{};
-      final providerMatches =
-          songs
-              .where(
-                (song) =>
-                    song.platformId == adapter.id &&
-                    song.songId.isNotEmpty &&
-                    seen.add(song.songId) &&
-                    matchesRecording(original, song),
-              )
-              .map(
-                (track) => (
-                  track: track,
-                  source: source,
-                  sameAlbum:
-                      original.album.isNotEmpty &&
-                      _title(original.album) == _title(track.album),
-                  durationGap: (original.durationMs - track.durationMs).abs(),
-                  vipAccount: adapter.currentAccount?.isVip == true,
-                ),
-              )
-              .toList()
-            ..sort((a, b) {
-              if (a.sameAlbum != b.sameAlbum) return a.sameAlbum ? -1 : 1;
-              return a.durationGap.compareTo(b.durationGap);
-            });
-      matches.addAll(providerMatches.take(2));
-    }
-    matches.sort((a, b) {
-      if (a.sameAlbum != b.sameAlbum) return a.sameAlbum ? -1 : 1;
-      final duration = a.durationGap.compareTo(b.durationGap);
-      if (duration != 0) return duration;
-      if (a.vipAccount != b.vipAccount) return a.vipAccount ? -1 : 1;
-      return a.track.uniqueKey.compareTo(b.track.uniqueKey);
-    });
-    for (final match in matches) {
-      if (cancel.isCancelled) throw cancel.cancelError!;
-      if (!match.source.canResolveDownloads) continue;
-      try {
-        final stream = await _resolve(
-          match.source,
-          match.track,
-          quality,
-          cancel,
-        );
-        if (stream != null) yield (track: match.track, stream: stream);
-      } on DownloadSourceUnavailable {
-        // Try the next matching recording.
-      } on PlatformException {
-        continue;
-      } on TimeoutException {
-        continue;
-      } on DioException catch (error) {
-        if (CancelToken.isCancel(error)) rethrow;
-        continue;
+    for (final useTitleQuery in [false, true]) {
+      if (useTitleQuery) {
+        if (fullQuery != title) {
+          onSearching?.call();
+          final relaxed = await _wait(
+            Future.wait(providers.map((adapter) => _search(adapter, title))),
+            cancel,
+          );
+          results = [
+            for (var i = 0; i < providers.length; i++)
+              (
+                tracks: [...results[i].tracks, ...relaxed[i].tracks],
+                failure: relaxed[i].failure ?? results[i].failure,
+              ),
+          ];
+        }
+      }
+      final matches =
+          <({Track track, AuthorizedDownloadSource source, bool vipAccount})>[];
+      for (final (index, result) in results.indexed) {
+        final adapter = providers[index];
+        final source = adapter as AuthorizedDownloadSource;
+        if (!source.canResolveDownloads) continue;
+        for (final song in result.tracks) {
+          if (song.platformId != adapter.id || song.songId.isEmpty) continue;
+          final score = matchScore(original, song);
+          if (score == 0 || (!useTitleQuery && score == 1)) continue;
+          matches.add((
+            track: song,
+            source: source,
+            vipAccount: adapter.currentAccount?.isVip == true,
+          ));
+        }
+      }
+      matches.sort((a, b) {
+        final ranking = compareMatches(original, a.track, b.track);
+        if (ranking != 0) return ranking;
+        if (a.vipAccount != b.vipAccount) return a.vipAccount ? -1 : 1;
+        return a.track.uniqueKey.compareTo(b.track.uniqueKey);
+      });
+      for (final match in matches) {
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        if (!match.source.canResolveDownloads ||
+            !tried.add(match.track.uniqueKey)) {
+          continue;
+        }
+        try {
+          final platform = match.track.platformId;
+          final stream = await _resolve(
+            match.source,
+            match.track,
+            quality,
+            cancel,
+          );
+          if (stream != null) {
+            offered.add(platform);
+            yield (
+              track: match.track,
+              reference: match.track.durationMs > 0 || original.durationMs <= 0
+                  ? match.track
+                  : original,
+              stream: stream,
+            );
+          } else {
+            errors[platform] = '平台返回的音频格式或地址不可用';
+          }
+        } on DownloadSourceUnavailable catch (error) {
+          errors[match.track.platformId] = error.message;
+        } on PlatformException {
+          errors[match.track.platformId] = '平台未提供可用的完整音源';
+        } on TimeoutException {
+          errors[match.track.platformId] = '获取音源超时';
+        } on DioException catch (error) {
+          if (CancelToken.isCancel(error)) rethrow;
+          errors[match.track.platformId] = '获取音源时连接平台失败';
+        }
       }
     }
-    throw DownloadSourceUnavailable('$originalFailure。其他平台暂无匹配的完整音源');
+    for (final (index, provider) in providers.indexed) {
+      if (offered.contains(provider.id)) continue;
+      onFallbackReason?.call(
+        provider.id,
+        errors[provider.id] ?? results[index].failure ?? '未找到可下载的匹配歌曲',
+      );
+    }
   }
 
   Future<ResolvedMediaStream?> _resolve(
@@ -186,13 +295,14 @@ class DownloadSources {
     return stream;
   }
 
-  Future<List<Track>> _search(MusicPlatformAdapter adapter, Track track) {
+  Future<_CatalogueSearch> _search(
+    MusicPlatformAdapter adapter,
+    String keyword,
+  ) {
     final key = [
       adapter.id,
       adapter.currentAccount?.userId,
-      track.uniqueKey,
-      track.title,
-      track.artistDisplay,
+      keyword,
     ].join('\n');
     final now = DateTime.now();
     final cached = _searches.remove(key);
@@ -205,12 +315,20 @@ class DownloadSources {
     final waiting = _busySearches[adapter.id] ?? Future<void>.value();
     final results = waiting.then((_) async {
       try {
-        return await adapter
-            .searchTracks('${track.title} ${track.artists.first}', pageSize: 10)
+        final tracks = await adapter
+            .searchTracks(keyword, pageSize: 10)
             .timeout(_timeout);
-      } catch (_) {
+        return (tracks: tracks, failure: null);
+      } catch (error) {
         _searches.remove(key);
-        return <Track>[];
+        final failure = switch (error) {
+          TimeoutException() => '搜索超时',
+          DioException() when error.response?.statusCode != null =>
+            '搜索接口返回 HTTP ${error.response!.statusCode}',
+          DioException() => '搜索时连接平台失败',
+          _ => '无法读取平台搜索结果',
+        };
+        return (tracks: <Track>[], failure: failure);
       }
     });
     final done = results.then<void>((_) {});
@@ -230,38 +348,41 @@ class DownloadSources {
   static String fileExtension(String raw) =>
       raw.startsWith('.') ? raw.toLowerCase() : '.${raw.toLowerCase()}';
 
-  static bool matchesRecording(Track original, Track candidate) {
-    if (candidate.isTrialOnly ||
-        _title(original.title) != _title(candidate.title) ||
-        original.durationMs <= 0 ||
-        candidate.durationMs <= 0 ||
-        (original.durationMs - candidate.durationMs).abs() >
-            durationTolerance(original.durationMs))
-      return false;
-    if (original.album.isNotEmpty &&
-        candidate.album.isNotEmpty &&
-        _versionMarkers(original.album) != _versionMarkers(candidate.album))
-      return false;
-    final artists = _artists(original);
-    final other = _artists(candidate);
-    return artists.isNotEmpty &&
-        artists.length == other.length &&
-        artists.containsAll(other);
+  static int matchScore(Track original, Track candidate) {
+    if (candidate.isTrialOnly) return 0;
+    final title = _title(original.title);
+    final sameTitle = title.isNotEmpty && title == _title(candidate.title);
+    if (!sameTitle) {
+      final base = _baseTitle(original.title);
+      if (base.isEmpty || base != _baseTitle(candidate.title)) return 0;
+    }
+    final artists = _artists(original.artists);
+    final other = _artists(candidate.artists);
+    if (!artists.any(other.contains)) return 1;
+    if (!sameTitle) return 2;
+    return artists.length == other.length && artists.containsAll(other) ? 4 : 3;
   }
 
-  static final _version = RegExp(
-    r'\b(?:live|remix|acoustic|unplugged|instrumental|karaoke|sped up|slowed)\b|现场|演唱会|混音|伴奏|加速|降速',
-    caseSensitive: false,
-  );
-
-  static String _versionMarkers(String value) =>
-      (_version
-              .allMatches(value)
-              .map((match) => match.group(0)!.toLowerCase())
-              .toSet()
-              .toList()
-            ..sort())
-          .join(',');
+  static int compareMatches(Track original, Track left, Track right) {
+    final score = matchScore(
+      original,
+      right,
+    ).compareTo(matchScore(original, left));
+    if (score != 0) return score;
+    final album = _title(original.album);
+    if (album.isNotEmpty) {
+      final leftSameAlbum = _title(left.album) == album;
+      final rightSameAlbum = _title(right.album) == album;
+      if (leftSameAlbum != rightSameAlbum) return leftSameAlbum ? -1 : 1;
+    }
+    final leftHasDuration = left.durationMs > 0;
+    final rightHasDuration = right.durationMs > 0;
+    if (leftHasDuration != rightHasDuration) return leftHasDuration ? -1 : 1;
+    if (!leftHasDuration || original.durationMs <= 0) return 0;
+    return (original.durationMs - left.durationMs).abs().compareTo(
+      (original.durationMs - right.durationMs).abs(),
+    );
+  }
 
   static final _punctuation = RegExp(r'[\s\p{Punctuation}]+', unicode: true);
   static String _title(String value) {
@@ -273,8 +394,20 @@ class DownloadSources {
     return ascii.toLowerCase().replaceAll(_punctuation, '');
   }
 
-  static Set<String> _artists(Track track) => track.artists
-      .expand((name) => name.split(RegExp(r'\s*(?:/|、|＆|，|;|；)\s*')))
+  static final _versionSuffix = RegExp(
+    r'(?:\s*[（(\[【]\s*(?:live|remix|original mix|radio edit|acoustic|cover|remaster(?:ed)?|现场|翻唱|混音|重制)[^）)\]】]*[）)\]】]|\s+[-–—]\s+(?:live|remix|original mix|radio edit|acoustic|cover|remaster(?:ed)?|现场|翻唱|混音|重制).*)\s*$',
+    caseSensitive: false,
+  );
+
+  static String _baseTitle(String title) {
+    while (_versionSuffix.hasMatch(title)) {
+      title = title.replaceFirst(_versionSuffix, '');
+    }
+    return _title(title);
+  }
+
+  static Set<String> _artists(Iterable<String> artists) => artists
+      .expand((name) => name.split(RegExp(r'\s*(?:/|、|＆|,|，|;|；)\s*')))
       .map(_title)
       .where((name) => name.isNotEmpty)
       .toSet();

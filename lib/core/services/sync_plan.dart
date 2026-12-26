@@ -100,19 +100,22 @@ class SyncPlan {
     );
   }
 
-  bool canFinishAtCheck(DeviceManifest document) =>
+  bool get hasAllAudio =>
       !isPartialSelection &&
       uniqueTracks.isNotEmpty &&
       alreadySyncedCount == uniqueTracks.length &&
       needTransferTracks.isEmpty &&
-      orphanedTracks.isEmpty &&
       renamedTracks.isEmpty &&
       recoveredTracks.isEmpty &&
+      failedPlaylists.isEmpty &&
+      !manifestWasCorrupted;
+
+  bool canFinishAtCheck(DeviceManifest document) =>
+      hasAllAudio &&
+      orphanedTracks.isEmpty &&
       missingMetadataTracks.isEmpty &&
       lyricTracks.isEmpty &&
       orphanedLyrics.isEmpty &&
-      failedPlaylists.isEmpty &&
-      !manifestWasCorrupted &&
       !document.recovered &&
       !document.readOnly &&
       document.schema == DeviceManifest.version;

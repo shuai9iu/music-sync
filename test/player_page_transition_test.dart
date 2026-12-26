@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:music_sync/app/app_state.dart';
 import 'package:music_sync/app/theme.dart';
 import 'package:music_sync/core/models/track.dart';
+import 'package:music_sync/core/models/audio_quality.dart';
+import 'package:music_sync/core/platform/music_platform.dart' as music;
+import 'package:music_sync/core/platform/platform_registry.dart';
 import 'package:music_sync/core/services/config_store.dart';
 import 'package:music_sync/ui/screens/player_page.dart';
 import 'package:music_sync/ui/widgets/expressive_shapes.dart';
@@ -21,6 +26,26 @@ Track _track() => const Track(
   artists: ['测试歌手'],
   durationMs: 180000,
 );
+
+class _UnavailableSource implements music.MusicPlatformAdapter {
+  Future<void>? waitForRetry;
+  @override
+  String get id => 'test';
+  @override
+  String get displayName => '测试音乐';
+  @override
+  get currentAccount => null;
+  @override
+  Future<music.ResolvedMediaStream> resolveTrackStream(
+    Track track,
+    AudioQuality requestedQuality,
+  ) async {
+    await waitForRetry;
+    throw music.PlatformException('没有 VIP 权限：这首歌需要会员');
+  }
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 Future<AppState> _createPlayerState(WidgetTester tester) async {
   final tempDir = Directory.systemTemp.createTempSync('player_transition_');
@@ -42,6 +67,72 @@ Future<AppState> _createPlayerState(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('playback failure keeps source and retry together on a narrow player', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('xyz.luan/audioplayers.global'),
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('xyz.luan/audioplayers.global/events'),
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('xyz.luan/audioplayers'),
+      (call) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['playerId'];
+          messenger.setMockMethodCallHandler(
+            MethodChannel('xyz.luan/audioplayers/events/$id'),
+            (_) async => null,
+          );
+        }
+        return null;
+      },
+    );
+    final temp = Directory.systemTemp.createTempSync('player_issue_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final source = _UnavailableSource();
+    final state = AppState(
+      configStore: ConfigStore(baseDirectory: temp),
+      registry: PlatformRegistry([source]),
+    );
+    addTearDown(state.dispose);
+    await tester.runAsync(() => state.playerService.playTrack(_track()));
+    await tester.pumpWidget(MaterialApp(home: PlayerPage(appState: state)));
+    await tester.pumpAndSettle();
+    expect(find.text('这首歌需要会员'), findsOneWidget);
+    expect(find.textContaining('测试音乐 ·'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.byType(WavySeekSlider), findsNothing);
+    await tester.ensureVisible(find.text('重试'));
+    final before = tester.getTopLeft(find.text('这首歌需要会员'));
+    final waiting = Completer<void>();
+    source.waitForRetry = waiting.future;
+    await tester.tap(find.text('重试'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(state.playerService.isLoading, isTrue);
+    expect(find.byType(WavySeekSlider), findsNothing);
+    expect(tester.getTopLeft(find.text('这首歌需要会员')), before);
+    waiting.complete();
+    for (var i = 0; i < 20 && state.playerService.isLoading; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump();
+    }
+    expect(state.playerService.isLoading, isFalse);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('这首歌需要会员'));
+    await tester.tap(find.text('这首歌需要会员'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放失败原因'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('compact queue keeps controls reachable and changes order', (
     tester,
   ) async {

@@ -20,6 +20,7 @@ import '../../core/services/device_storage.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/player_service.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/audio_replacement_badge.dart';
 import '../widgets/device_sync_confirmation.dart';
 import '../widgets/device_sync_failure_dialog.dart';
 import '../widgets/device_dialog.dart';
@@ -1088,6 +1089,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     );
     final token = widget.app.syncCancelToken!;
     Set<String>? retryTracks;
+    var reconnectRequested = false;
     try {
       await _stopScan();
       token.throwIfCancelled();
@@ -1174,44 +1176,114 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         await _refreshFolder(folder);
         widget.app.hideSyncCheckProgress();
       }
-      if (mounted && !result.cancelled && result.failedTracks.isNotEmpty) {
+      if (!mounted) return;
+      final counts = [
+        '已传输 ${result.copiedCount} 首',
+        '设备已有 ${result.skippedCount} 首',
+        if (result.metadataPendingCount > 0)
+          '信息待补 ${result.metadataPendingCount} 首',
+        if (result.metadataUpdatedCount > 0)
+          '补全信息 ${result.metadataUpdatedCount} 首',
+        if (result.lyricsWrittenCount > 0)
+          '已写入 LRC 歌词 ${result.lyricsWrittenCount} 首',
+      ].join(' · ');
+      if (!result.cancelled &&
+          (result.failedTracks.isNotEmpty || plan.failedPlaylists.isNotEmpty)) {
         retryTracks = await showDeviceDialog<Set<String>>(
           context: context,
           builder: (_) => DeviceSyncFailureDialog(
             result: result,
+            folderName: target.name,
+            failedPlaylists: plan.failedPlaylists,
             allowRetry: !_disconnected,
+            platformName: _platformName,
+          ),
+        );
+      } else if (result.audioReplacements.isNotEmpty) {
+        await showDeviceDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            icon: Icon(
+              result.cancelled
+                  ? Icons.stop_circle_outlined
+                  : Icons.task_alt_rounded,
+            ),
+            title: Text(result.cancelled ? '已停止同步' : '「${target.name}」同步完成'),
+            scrollable: true,
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(counts),
+                  SyncAudioReplacements(
+                    replacements: result.audioReplacements,
+                    platformName: _platformName,
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              ButtonM3E(
+                onPressed: () => Navigator.pop(dialogContext),
+                label: const Text('完成'),
+              ),
+            ],
           ),
         );
       } else {
-        final incomplete = result.incompletePlaylistCount;
-        final status = result.cancelled
-            ? '已停止同步 · '
-            : (incomplete > 0 ? '$incomplete 个在线歌单未读全 · ' : '');
-        final counts = [
-          '已传输 ${result.copiedCount} 首',
-          if (result.metadataPendingCount > 0)
-            '信息待补 ${result.metadataPendingCount} 首',
-          if (result.metadataUpdatedCount > 0)
-            '补全信息 ${result.metadataUpdatedCount} 首',
-          if (plan.lyricTracks.isNotEmpty)
-            '已写入 LRC 歌词 ${result.lyricsWrittenCount} 首',
-          '已有 ${result.skippedCount} 首',
-        ];
-        _notice('$status${counts.join('，')}');
+        _notice('${result.cancelled ? '已停止同步' : '同步完成'} · $counts');
       }
     } catch (error) {
-      _notice(token.isCancelled ? '已停止同步' : '$error');
+      if (!mounted) return;
+      final reconnect =
+          _disconnected ||
+          isUsbTransportError(error) ||
+          widget.app.interruptedFolders.any(
+            (item) => item.folder.location == folder.location,
+          );
+      if (token.isCancelled && !reconnect) {
+        _notice('已停止同步');
+      } else {
+        retryTracks = await showDeviceDialog<Set<String>>(
+          context: context,
+          builder: (dialogContext) => DeviceSyncFailureDialog(
+            folderName: target.name,
+            problem: syncErrorMessage(error),
+            allowRetry: !reconnect,
+            onReconnect: reconnect
+                ? () {
+                    reconnectRequested = true;
+                    Navigator.pop(dialogContext);
+                  }
+                : null,
+          ),
+        );
+      }
     } finally {
       _refreshingAfterSync = false;
       widget.app.clearSyncChecking();
     }
-    if (mounted && !_disconnected && retryTracks?.isNotEmpty == true) {
+    if (!mounted) return;
+    if (reconnectRequested) {
+      widget.onSwitchDevice();
+    } else if (!_disconnected && retryTracks != null) {
+      if (retryTracks.isEmpty) await _refreshFolder(folder);
+      if (!mounted) return;
       final current = _records[folder.location];
       if (current != null) {
-        await _sync(current.folder, current.document, onlyTracks: retryTracks);
+        await _sync(
+          current.folder,
+          current.document,
+          onlyTracks: retryTracks.isEmpty ? null : retryTracks,
+        );
       }
     }
   }
+
+  String _platformName(String id) =>
+      widget.app.registry.byId(id)?.displayName ?? id;
 
   List<DeviceSyncSelection> _batchCandidates() => _sortedRecords()
       .where(
@@ -1248,11 +1320,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     if (identical(previous, widget.app.interruptedFolders))
       widget.app.interruptedFolders = [];
     try {
-      await widget.app.runDeviceBatch(selected);
-      if (mounted && !_disconnected) {
-        _notice(widget.app.lastSyncSummary ?? '任务已结束');
-        await _scan();
-      }
+      final results = await widget.app.runDeviceBatch(selected);
+      await _showBatchResult(results);
     } catch (error) {
       if (mounted) _notice(syncErrorMessage(error));
     }
@@ -1314,52 +1383,137 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             .where((entry) => selected.contains(entry.folder.location))
             .toList(),
       );
-      if (!mounted || _disconnected) return;
-      unawaited(_scan());
-      final failures = results
-          .where(
-            (item) =>
-                item.error != null ||
-                (item.result?.failedCount ?? 0) > 0 ||
-                (item.result?.incompletePlaylistCount ?? 0) > 0,
-          )
-          .toList();
-      if (failures.isEmpty) {
-        _notice(widget.app.lastSyncSummary ?? '批量同步已结束');
-        return;
-      }
-      await showDeviceDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          icon: const Icon(Icons.info_outline_rounded),
-          title: Text(widget.app.lastSyncSummary ?? '批量同步未完成'),
-          scrollable: true,
-          content: Column(
+      await _showBatchResult(results);
+    } catch (error) {
+      _notice(syncErrorMessage(error));
+    }
+  }
+
+  Future<void> _showBatchResult(List<DeviceSyncBatchItem> results) async {
+    if (!mounted || results.isEmpty) return;
+    final disconnected = _disconnected || widget.app.folderQueue.disconnected;
+    final allCurrent = results.every(
+      (item) =>
+          item.state == FolderJobState.done &&
+          item.result?.alreadyUpToDate == true,
+    );
+    final hasFailures = results.any(
+      (item) => item.state == FolderJobState.failed,
+    );
+    final details = results
+        .where(
+          (item) =>
+              item.state == FolderJobState.failed ||
+              (item.result?.audioReplacements.isNotEmpty ?? false),
+        )
+        .toList();
+    final summary = widget.app.lastSyncSummary ?? '批量同步已结束';
+    if (!allCurrent && details.isEmpty && !disconnected) {
+      _notice(summary);
+      await _scan();
+      return;
+    }
+    DeviceSyncSelection? retry;
+    final reconnect = await showDeviceDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: allCurrent
+            ? const SyncCelebrationIcon()
+            : Icon(
+                hasFailures || disconnected
+                    ? Icons.error_outline_rounded
+                    : Icons.task_alt_rounded,
+              ),
+        title: Text(
+          allCurrent
+              ? syncedCelebrationTitle
+              : hasFailures || disconnected
+              ? '批量同步未完成'
+              : '批量同步结果',
+        ),
+        scrollable: true,
+        content: SizedBox(
+          width: 400,
+          child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final item in failures)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
+              Text(
+                allCurrent
+                    ? '选中的 ${results.length} 个文件夹歌曲都齐了，1 首也不用补！'
+                    : summary,
+              ),
+              if (disconnected) const Text('随身听已断开，重新连接后可继续未完成的任务。'),
+              for (final item in details)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
                   title: Text(
                     _folderName(item.selection.folder, item.selection.document),
                   ),
                   subtitle: Text(
-                    item.error ??
-                        '${item.result?.failedCount ?? 0} 首未传输 · ${item.result?.incompletePlaylistCount ?? 0} 个在线歌单未读全',
+                    [
+                      if (item.error != null) item.error!,
+                      if ((item.result?.failedCount ?? 0) > 0)
+                        '${item.result!.failedCount} 首处理失败',
+                      if ((item.plan?.failedPlaylists.length ?? 0) > 0)
+                        '${item.plan!.failedPlaylists.length} 个在线歌单未读全',
+                      if ((item.result?.audioReplacements.length ?? 0) > 0)
+                        '已换音源 ${item.result!.audioReplacements.length} 首',
+                    ].join(' · '),
                   ),
+                  children: [
+                    for (final failure
+                        in item.plan?.failedPlaylists ?? const <String>[])
+                      ListTile(
+                        dense: true,
+                        title: Text(syncErrorMessage(failure)),
+                      ),
+                    if (item.result case final result?) ...[
+                      SyncFailedSongs(songs: result.failedTracks),
+                      if (result.audioReplacements.isNotEmpty)
+                        SyncAudioReplacements(
+                          replacements: result.audioReplacements,
+                          platformName: _platformName,
+                        ),
+                    ],
+                    if (item.state == FolderJobState.failed && !disconnected)
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            retry = item.selection;
+                            Navigator.pop(dialogContext);
+                          },
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('重试此文件夹'),
+                        ),
+                      ),
+                  ],
                 ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('关闭'),
-            ),
-          ],
         ),
-      );
-    } catch (error) {
-      _notice(syncErrorMessage(error));
+        actions: [
+          ButtonM3E(
+            onPressed: () => Navigator.pop(dialogContext, disconnected),
+            icon: Icon(disconnected ? Icons.usb_rounded : Icons.check_rounded),
+            label: Text(
+              disconnected
+                  ? '重新连接'
+                  : allCurrent
+                  ? '太棒了'
+                  : '完成',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (reconnect == true) {
+      widget.onSwitchDevice();
+    } else if (!disconnected) {
+      await _scan();
+      if (mounted && retry != null) await _resumeFolders([retry!]);
     }
   }
 

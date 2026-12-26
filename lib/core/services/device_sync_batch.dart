@@ -78,7 +78,9 @@ class DeviceSyncBatchItem {
 }
 
 String syncErrorMessage(Object error) =>
-    userFacingDeviceError(error).replaceAll(RegExp(r'https?://[^\s]+'), '[链接]');
+    userFacingDeviceError(error)
+        .replaceFirst('Bad state: ', '')
+        .replaceAll(RegExp(r'https?://[^\s]+'), '[链接]');
 
 Future<List<DeviceSyncBatchItem>> syncDeviceFolders({
   required DeviceSyncService service,
@@ -146,7 +148,7 @@ Future<List<DeviceSyncBatchItem>> syncDeviceFolders({
       );
     } catch (error) {
       if (!child.isCancelled) {
-        item.error = syncErrorMessage(error);
+        item.error = syncErrorMessage(DeviceSyncService.diagnoseFailure(error));
         item.state = FolderJobState.failed;
       }
       if (!child.isCancelled && await deviceUnavailable(folder, error)) {
@@ -243,7 +245,9 @@ Future<List<DeviceSyncBatchItem>> syncDeviceFolders({
         );
       } catch (error) {
         if (!child.isCancelled) {
-          item.error = syncErrorMessage(error);
+          item.error = syncErrorMessage(
+            DeviceSyncService.diagnoseFailure(error),
+          );
           item.state = FolderJobState.failed;
         }
         service.onLog?.call('batch.write_failed', {

@@ -12,6 +12,7 @@ import '../../core/models/audio_quality.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/update_service.dart';
 import '../../core/utils/file_utils.dart';
+import '../widgets/audio_fallback_sources_dialog.dart';
 import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
 import '../widgets/update_download_dialog.dart';
@@ -64,6 +65,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? s.copyWith(repositoryDirectory: picked)
           : s.copyWith(downloadDirectory: picked),
     );
+  }
+
+  Future<void> _editAudioFallbackSources(Map<String, String> platforms) async {
+    final selection = await showDialog<AudioFallbackSelection>(
+      context: context,
+      builder: (_) => AudioFallbackSourcesDialog(
+        platforms: platforms,
+        sourceIds: widget.appState.settings.audioFallbackSourceIds,
+      ),
+    );
+    if (!mounted || selection == null) return;
+    await widget.appState.updateSettings(
+      widget.appState.settings.copyWith(
+        audioFallbackSourceIds: selection.sourceIds,
+        resetAudioFallbackSources: selection.sourceIds == null,
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   Future<void> _checkUpdates(BuildContext context) async {
@@ -165,6 +184,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     final adapters = widget.appState.registry.all;
     final loggedInCount = adapters.where((a) => a.isLoggedIn).length;
+    final fallbackPlatforms = {
+      for (final platform in widget.appState.downloadManager.supportedAudioFallbackPlatforms)
+        platform.id: platform.displayName,
+    };
+    final fallbackNames = (s.audioFallbackSourceIds ?? fallbackPlatforms.keys)
+        .map((id) => fallbackPlatforms[id])
+        .nonNulls
+        .join(' → ');
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -287,6 +314,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 20),
         Text('音质与多线程下载', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        ExpressiveSegmentedGroup(
+          children: [
+            SwitchListTile(
+              secondary: const Icon(Icons.swap_horiz_rounded),
+              title: const Text('自动换音源'),
+              subtitle: const Text('下载或同步时，原平台只有试听或没有完整音源，就在其他平台查找同一首歌。'),
+              value: s.autoReplaceAudioSource,
+              onChanged: (enabled) => widget.appState.updateSettings(
+                widget.appState.settings.copyWith(
+                  autoReplaceAudioSource: enabled,
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.tune_rounded),
+              title: const Text('自定义备用音源'),
+              subtitle: Text(fallbackNames.isEmpty
+                  ? '未选择备用平台'
+                  : s.audioFallbackSourceIds == null
+                  ? '默认启用 · ${fallbackPlatforms.values.join('、')}'
+                  : fallbackNames),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _editAudioFallbackSources(fallbackPlatforms),
+            ),
+            ExpansionTile(
+              leading: const Icon(Icons.low_priority_rounded),
+              title: const Text('查看换源顺序'),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              children: const [
+                ListTile(
+                  title: Text('先检查本地文件和原平台'),
+                  subtitle: Text('同步优先复用已验证的本地歌曲，下载会先核对已有任务记录，再尝试原平台。'),
+                ),
+                ListTile(
+                  title: Text('再查找备用音源'),
+                  subtitle: Text('已自定义时逐个平台尝试。每个平台内优先匹配歌名和歌手，也可使用同名的其他演唱版本。'),
+                ),
+                ListTile(
+                  title: Text('当前可用的备用平台'),
+                  subtitle: Text('网易云按当前账号权限获取。QQ 音乐需登录并提供免费下载。酷我公开免费歌曲可免登录。'),
+                ),
+              ],
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         Card(
           child: Padding(

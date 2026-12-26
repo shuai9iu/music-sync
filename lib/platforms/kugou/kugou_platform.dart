@@ -805,10 +805,11 @@ class KugouPlatform extends MusicPlatformAdapter {
         : hqHash.length > 10
             ? '320k'
             : null;
-    final durationSec = (s['Duration'] ?? s['duration'] ?? 0) as num;
-    final durationMs = durationSec > 10000
-        ? durationSec.toInt()
-        : (durationSec * 1000).toInt();
+    final duration = num.tryParse((s['Duration'] ?? s['duration'])?.toString() ?? '');
+    final timeLength = int.tryParse((s['timelength'] ?? s['time_length'])?.toString() ?? '');
+    final durationMs = duration != null && duration.isFinite && duration > 0
+        ? (duration > 10000 ? duration : duration * 1000).round()
+        : (timeLength ?? 0).clamp(0, 1 << 31);
 
     final privilege = (s['Privilege'] ?? s['privilege'] ?? 0) as num;
     final payType = (s['PayType'] ?? s['pay_type'] ?? 0) as num;

@@ -1529,6 +1529,25 @@ class DeviceSyncService {
     cancelToken?.throwIfCancelled();
     await DeviceManifest.verifyStableRead(folder, document.revision);
     cancelToken?.throwIfCancelled();
+    if (plan.canFinishAtCheck(document)) {
+      await finishPlaylistCheck(plan, folder, cancelToken: cancelToken);
+      final result = SyncProgress(
+        stage: '已是最新',
+        completed: plan.alreadySyncedCount,
+        total: plan.alreadySyncedCount,
+        skippedCount: plan.alreadySyncedCount,
+        alreadyUpToDate: true,
+      );
+      onLog?.call('sync.finished', {
+        'folder': target.name,
+        'elapsedMs': timer.elapsedMilliseconds,
+        'skipped': result.skippedCount,
+        'alreadyUpToDate': true,
+      });
+      onProgress?.call(result);
+      return result;
+    }
+    final audioReplacements = <SyncAudioReplacement>[];
     final tracksState = _extractTracksState(document.data)
       ..addAll(plan.recoveredTracks)
       ..addAll(plan.metadataRecords);
@@ -1849,6 +1868,13 @@ class DeviceSyncService {
                   onPreview: () => localPreviews.add(track.uniqueKey),
                 );
                 if (reusable != null) {
+                  final previous = _downloadManager.completedDownloadFor(
+                    track,
+                    reusable.path,
+                  );
+                  if (previous?.audioSource case final source?) {
+                    audioSources[track.uniqueKey] = source;
+                  }
                   onLog?.call('track.cached', {
                     'folder': target.name,
                     'track': track.uniqueKey,
@@ -1856,7 +1882,7 @@ class DeviceSyncService {
                   transcodeQueue.add((
                     track: track,
                     sourceFile: reusable,
-                    quality: null,
+                    quality: previous?.actualQuality?.id,
                     error: null,
                   ));
                   changes.notify();
@@ -1890,19 +1916,15 @@ class DeviceSyncService {
                 }
                 if (t.outputPath != null &&
                     await File(t.outputPath!).exists()) {
-                  final platform = t.audioSourcePlatformId;
-                  final id = t.audioSourceSongId;
-                  if (platform != null && id != null) {
-                    audioSources[t.track.uniqueKey] = {
-                      'platformId': platform,
-                      'songId': id,
-                    };
+                  if (t.audioSource case final source?) {
+                    final platform = source['platformId'];
+                    audioSources[t.track.uniqueKey] = source;
                     if (platform != t.track.platformId) {
                       onLog?.call('track.alternate_source', {
                         'folder': target.name,
                         'track': t.track.uniqueKey,
                         'sourcePlatform': platform,
-                        'sourceSongId': id,
+                        'sourceSongId': source['songId'],
                       });
                     }
                   }
@@ -2250,6 +2272,16 @@ class DeviceSyncService {
 
               completed++;
               copied++;
+              final sourcePlatform =
+                  audioSources[track.uniqueKey]?['platformId'];
+              if (sourcePlatform != null &&
+                  sourcePlatform != track.platformId) {
+                audioReplacements.add((
+                  track: track,
+                  platformId: sourcePlatform,
+                  version: audioSources[track.uniqueKey]?['version'],
+                ));
+              }
               onLog?.call('track.written', {
                 'folder': target.name,
                 'track': track.uniqueKey,
@@ -2571,6 +2603,7 @@ class DeviceSyncService {
       cancelled: wasCancelled,
       failedTracks: List.unmodifiable(failedTracks),
       incompletePlaylistCount: plan.failedPlaylists.length,
+      audioReplacements: List.unmodifiable(audioReplacements),
     );
     onLog?.call('sync.finished', {
       'folder': target.name,
@@ -2583,6 +2616,7 @@ class DeviceSyncService {
       'failed': failed,
       'cancelled': wasCancelled,
       'incompletePlaylists': plan.failedPlaylists.length,
+      'audioReplacements': audioReplacements.length,
     });
     onProgress?.call(finalProgress);
     return finalProgress;
@@ -2595,12 +2629,16 @@ class DeviceSyncService {
     void Function()? onPreview,
   ]) async {
     if (!await AudioIntegrity.isValidAudioFile(file)) return false;
+    final expectedDuration =
+        _downloadManager.completedDownloadFor(track, file.path)?.audioSourceDurationMs;
     final length = await _downloadManager.inspectAudioLength(
       file,
       track,
       syncCancel: cancel,
+      expectedDurationMs: expectedDuration,
     );
     if (length == AudioLength.preview) onPreview?.call();
+    if ((expectedDuration ?? 0) > 0) return length == AudioLength.full;
     return DownloadManager.acceptsAudioLength(track, length);
   }
 

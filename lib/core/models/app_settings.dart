@@ -17,6 +17,8 @@ class AppSettings {
     this.kugouApiBaseUrl = '',
     this.autoCreatePlaylistSubfolder = true,
     this.includeTranslatedLyrics = true,
+    this.autoReplaceAudioSource = false,
+    this.audioFallbackSourceIds,
     this.keepSyncLocalCache = false,
     this.dismissedUpdateVersion = '',
     this.sodaSignerUrl = defaultSodaSignerUrl,
@@ -32,6 +34,8 @@ class AppSettings {
   final String kugouApiBaseUrl;
   final bool autoCreatePlaylistSubfolder;
   final bool includeTranslatedLyrics;
+  final bool autoReplaceAudioSource;
+  final List<String>? audioFallbackSourceIds;
   final bool keepSyncLocalCache;
   final String dismissedUpdateVersion;
   final String sodaSignerUrl;
@@ -47,6 +51,9 @@ class AppSettings {
     String? kugouApiBaseUrl,
     bool? autoCreatePlaylistSubfolder,
     bool? includeTranslatedLyrics,
+    bool? autoReplaceAudioSource,
+    List<String>? audioFallbackSourceIds,
+    bool resetAudioFallbackSources = false,
     bool? keepSyncLocalCache,
     String? dismissedUpdateVersion,
     String? sodaSignerUrl,
@@ -63,7 +70,15 @@ class AppSettings {
       kugouApiBaseUrl: kugouApiBaseUrl ?? this.kugouApiBaseUrl,
       autoCreatePlaylistSubfolder:
           autoCreatePlaylistSubfolder ?? this.autoCreatePlaylistSubfolder,
-      includeTranslatedLyrics: includeTranslatedLyrics ?? this.includeTranslatedLyrics,
+      includeTranslatedLyrics:
+          includeTranslatedLyrics ?? this.includeTranslatedLyrics,
+      autoReplaceAudioSource:
+          autoReplaceAudioSource ?? this.autoReplaceAudioSource,
+      audioFallbackSourceIds: resetAudioFallbackSources
+          ? null
+          : audioFallbackSourceIds == null
+          ? this.audioFallbackSourceIds
+          : List.unmodifiable(audioFallbackSourceIds),
       keepSyncLocalCache: keepSyncLocalCache ?? this.keepSyncLocalCache,
       dismissedUpdateVersion:
           dismissedUpdateVersion ?? this.dismissedUpdateVersion,
@@ -73,20 +88,23 @@ class AppSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'downloadDirectory': downloadDirectory,
-        'repositoryDirectory': repositoryDirectory,
-        'preferredQuality': preferredQuality.id,
-        'maxConcurrentDownloads': maxConcurrentDownloads,
-        'filenameTemplate': filenameTemplate,
-        'themeMode': themeMode.name,
-        'kugouApiBaseUrl': kugouApiBaseUrl,
-        'autoCreatePlaylistSubfolder': autoCreatePlaylistSubfolder,
-        'includeTranslatedLyrics': includeTranslatedLyrics,
-        'keepSyncLocalCache': keepSyncLocalCache,
-        'dismissedUpdateVersion': dismissedUpdateVersion,
-        'sodaSignerUrl': sodaSignerUrl,
-        'sodaSignerToken': sodaSignerToken,
-      };
+    'downloadDirectory': downloadDirectory,
+    'repositoryDirectory': repositoryDirectory,
+    'preferredQuality': preferredQuality.id,
+    'maxConcurrentDownloads': maxConcurrentDownloads,
+    'filenameTemplate': filenameTemplate,
+    'themeMode': themeMode.name,
+    'kugouApiBaseUrl': kugouApiBaseUrl,
+    'autoCreatePlaylistSubfolder': autoCreatePlaylistSubfolder,
+    'includeTranslatedLyrics': includeTranslatedLyrics,
+    'autoReplaceAudioSource': autoReplaceAudioSource,
+    if (audioFallbackSourceIds != null)
+      'audioFallbackSourceIds': audioFallbackSourceIds,
+    'keepSyncLocalCache': keepSyncLocalCache,
+    'dismissedUpdateVersion': dismissedUpdateVersion,
+    'sodaSignerUrl': sodaSignerUrl,
+    'sodaSignerToken': sodaSignerToken,
+  };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final themeName = json['themeMode'] as String? ?? 'system';
@@ -108,6 +126,13 @@ class AppSettings {
       autoCreatePlaylistSubfolder:
           json['autoCreatePlaylistSubfolder'] as bool? ?? true,
       includeTranslatedLyrics: json['includeTranslatedLyrics'] as bool? ?? true,
+      autoReplaceAudioSource: json['autoReplaceAudioSource'] == true,
+      audioFallbackSourceIds: switch (json['audioFallbackSourceIds']) {
+        final List ids => List.unmodifiable(
+          ids.whereType<String>().map((id) => id.trim()).where((id) => id.isNotEmpty).toSet(),
+        ),
+        _ => null,
+      },
       keepSyncLocalCache: json['keepSyncLocalCache'] as bool? ?? false,
       dismissedUpdateVersion:
           json['dismissedUpdateVersion'] as String? ?? '',

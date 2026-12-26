@@ -17,6 +17,7 @@ import 'package:music_sync/ui/screens/sync_manager_screen.dart';
 import 'package:music_sync/core/models/audio_quality.dart';
 import 'package:music_sync/core/models/audio_length.dart';
 import 'package:music_sync/core/models/app_settings.dart';
+import 'package:music_sync/core/models/download_task.dart';
 import 'package:music_sync/core/models/playlist.dart';
 import 'package:music_sync/core/models/platform_account.dart';
 import 'package:music_sync/core/models/sync_target.dart';
@@ -105,7 +106,22 @@ class _DownloadCatalog extends _Adapter {
   PlatformCapabilities get capabilities => const PlatformCapabilities();
   final songs = <Track>[];
   final downloadUrls = <String>[];
+  final searchKeywords = <String>[];
+  final songsByKeyword = <String, List<Track>>{};
+  final unavailableSongs = <String>{};
   int searches = 0;
+  final lyricRequests = <String>[];
+  String? lyricResult;
+  bool allowDownloads = true;
+
+  @override
+  bool get canResolveDownloads => allowDownloads;
+
+  @override
+  Future<String?> fetchLyrics(Track track) async {
+    lyricRequests.add(track.songId);
+    return lyricResult;
+  }
 
   @override
   Future<List<Track>> searchTracks(
@@ -114,7 +130,8 @@ class _DownloadCatalog extends _Adapter {
     int pageSize = 30,
   }) async {
     searches++;
-    return songs;
+    searchKeywords.add(keyword);
+    return songsByKeyword[keyword] ?? songs;
   }
 
   @override
@@ -123,6 +140,7 @@ class _DownloadCatalog extends _Adapter {
     AudioQuality quality,
   ) async {
     downloadUrls.add(track.songId);
+    if (unavailableSongs.contains(track.songId)) throw DownloadSourceUnavailable('没有完整音源');
     return ResolvedMediaStream(
       url: 'https://alternate.invalid/${track.songId}.mp3',
       extension: '.mp3',
@@ -324,6 +342,25 @@ void main() {
       ),
     );
   }
+
+  test('a saved cover remains available for sync checks', () async {
+    adapter.playlists['1'] = [_track];
+    final existing = await write('wrong-cover.mp3', _audio);
+    await seed(tracks: {
+      _track.uniqueKey: {
+        ...trackRecord('wrong-cover.mp3'),
+        'audio_source': {
+          'platformId': 'netease',
+          'songId': 'different-singer',
+          'version': '${_track.title} (Live) · 其他歌手',
+        },
+      },
+    });
+    final plan = await sync.buildPlan(repoRoot: temporary.path, target: target(['1']));
+    expect(plan.needTransferTracks, isEmpty);
+    expect(plan.alreadySyncedCount, 1);
+    expect(await existing.readAsBytes(), _audio);
+  });
 
   test('full audit detects same-size replacement, missing file and preview without writing', () async {
     final original = Uint8List.fromList(_audio);
@@ -1945,9 +1982,9 @@ void main() {
     expect(await folder.readBytes(name), preview);
   });
 
-  for (final trial in [false, true]) {
+  for (final (trial, enabled) in [(false, true), (true, true), (true, false)]) {
     test(
-      'download source selection honors full original and validates replacements: trial=$trial',
+      'sync validates replacement sources and honors the setting: trial=$trial enabled=$enabled',
       () async {
         const origin = Track(
           platformId: 'test',
@@ -1969,11 +2006,11 @@ void main() {
           ..songs.addAll([
             alternate('live', '演唱会', 200000),
             alternate('clip', origin.album, 200000),
-            alternate('full', origin.album, 201000),
+            alternate('full', origin.album, 220000),
           ]);
         expect(
-          DownloadSources.matchesRecording(origin, other.songs.first),
-          isFalse,
+          DownloadSources.matchScore(origin, other.songs.first),
+          4,
         );
         adapter.mediaStream = ResolvedMediaStream(
           url: 'https://original.invalid/song.mp3',
@@ -1990,7 +2027,7 @@ void main() {
                 requested.add(path);
                 final bytes = Uint8List.fromList([
                   ..._streamAudio,
-                  path == '/clip.mp3' ? 22 : 200,
+                  switch (path) {'/clip.mp3' => 22, '/full.mp3' => 220, _ => 200},
                 ]);
                 handler.resolve(
                   Response<ResponseBody>(
@@ -2024,6 +2061,7 @@ void main() {
         final manager = DownloadManager(
           registry: registry,
           dio: network,
+          autoReplaceAudioSource: enabled,
           metadataSources: SongMetadataSources(dio: publicMetadata),
           probeDuration: (file) async => (await file.readAsBytes()).last * 1000,
         );
@@ -2043,6 +2081,15 @@ void main() {
           plan: plan,
           masterQuality: AudioQuality.standard,
         );
+        if (!enabled) {
+          expect(result.copiedCount, 0);
+          expect(result.failedTracks.single.reason, contains('自动换音源'));
+          expect(result.audioReplacements, isEmpty);
+          expect(requested, isEmpty);
+          expect(other.searches, 0);
+          expect(other.downloadUrls, isEmpty);
+          return;
+        }
         expect(
           result.copiedCount,
           1,
@@ -2052,6 +2099,10 @@ void main() {
         expect(requested, trial ? ['/clip.mp3', '/full.mp3'] : ['/song.mp3']);
         expect(other.searches, trial ? 1 : 0);
         expect(other.downloadUrls, trial ? ['clip', 'full'] : isEmpty);
+        expect(
+          result.audioReplacements.map((item) => item.platformId),
+          trial ? ['alternate'] : isEmpty,
+        );
         final record =
             (await DeviceManifest.load(folder)).data['tracks'][origin.uniqueKey]
                 as Map;
@@ -2065,37 +2116,396 @@ void main() {
     );
   }
 
-  test('guest Kuwo download uses its own public endpoint only for free catalog entries', () async {
+  test('a cover previously flagged by the app is restored without modifying its file', () async {
+    final file = await File('${temporary.path}/cover.mp3').writeAsBytes(_streamAudio);
+    final manager = DownloadManager(registry: PlatformRegistry([adapter]));
+    addTearDown(manager.dispose);
+    final task = DownloadTask(
+      id: 'flagged-cover',
+      track: _track,
+      status: DownloadStatus.failed,
+      requestedQuality: AudioQuality.high,
+      targetDirectory: temporary.path,
+      receivedBytes: _streamAudio.length,
+      rejectedSourcePath: file.path,
+      audioSourceVersion: '测试歌曲 (Live) · 其他歌手',
+      errorMessage: '之前下载的是其他歌手的版本。已保留原文件，可重试。',
+    );
+    manager.restoreTasks([task]);
+    expect(task.status, DownloadStatus.completed);
+    expect(task.outputPath, file.path);
+    expect(task.rejectedSourcePath, isNull);
+    expect(await file.readAsBytes(), _streamAudio);
+  });
+
+  test('a failed download with no duration reuses a verified local recording', () async {
+    const original = Track(
+      platformId: 'kugou',
+      songId: 'OLD',
+      title: '测试歌曲',
+      artists: ['甲', '乙'],
+      album: '另一张合辑',
+    );
+    const localTrack = Track(
+      platformId: 'netease',
+      songId: '2',
+      title: '测试歌曲',
+      artists: ['乙', '甲'],
+      album: '录音室专辑',
+      durationMs: 200000,
+    );
+    final local = await File('${temporary.path}/原曲.mp3').writeAsBytes(_streamAudio);
+    final dest = await Directory('${temporary.path}/destination').create();
+    final existing = await File(
+      '${dest.path}/${original.formatFilename('{artist} - {title}', '.mp3')}',
+    ).writeAsString('保留同名文件');
+    final originalAdapter = _DownloadCatalog('kugou')..allowDownloads = false;
+    final other = _DownloadCatalog('netease');
+    final registry = PlatformRegistry([originalAdapter, other]);
+    final manager = DownloadManager(
+      registry: registry,
+      autoReplaceAudioSource: true,
+      probeDuration: (_) async => 200000,
+    );
+    addTearDown(manager.dispose);
+    final oldTask = DownloadTask(
+      id: 'old-task',
+      status: DownloadStatus.failed,
+      track: original,
+      targetDirectory: dest.path,
+      requestedQuality: AudioQuality.high,
+    );
+    manager.restoreTasks([
+      oldTask,
+      DownloadTask(
+        id: 'local-copy',
+        status: DownloadStatus.completed,
+        track: localTrack,
+        targetDirectory: temporary.path,
+        outputPath: local.path,
+        requestedQuality: AudioQuality.lossless,
+        actualQuality: AudioQuality.lossless,
+      ),
+    ]);
+    manager.retry(oldTask.id);
+    final finished = Completer<void>();
+    manager.addListener(() {
+      if (!oldTask.isActive && !finished.isCompleted) finished.complete();
+    });
+    await finished.future;
+    expect(oldTask.status, DownloadStatus.skipped);
+    expect(oldTask.audioSourcePlatformId, 'netease');
+    expect(oldTask.audioSourceSongId, '2');
+    expect(await File(oldTask.outputPath!).readAsBytes(), _streamAudio);
+    expect(await existing.readAsString(), '保留同名文件');
+    expect(await local.readAsBytes(), _streamAudio);
+    expect(originalAdapter.searches + other.searches, 0);
+    expect(other.downloadUrls, isEmpty);
+  });
+
+  test('matching titles and singers can replace a source without checking missing original duration', () async {
+    const original = Track(
+      platformId: 'kugou',
+      songId: 'AABB',
+      title: '测试歌曲',
+      artists: ['甲'],
+      album: '旧专辑',
+    );
+    final first = _DownloadCatalog('kugou')..allowDownloads = false;
+    final other = _DownloadCatalog('alternate')
+      ..songs.addAll(const [
+        Track(platformId: 'alternate', songId: 'wrong-singer', title: '测试歌曲', artists: ['乙'], album: '旧专辑', durationMs: 200000),
+        Track(platformId: 'alternate', songId: 'same-song', title: '测试歌曲', artists: ['甲'], album: '其他专辑', durationMs: 200000),
+      ]);
+    final source = await DownloadSources(PlatformRegistry([first, other]))
+        .candidates(original, AudioQuality.high, CancelToken(), allowAlternateSources: true)
+        .first;
+    expect(source.reference.durationMs, 200000);
+    expect(source.track.songId, 'same-song');
+    expect(first.searches, 0);
+    expect(other.downloadUrls, ['same-song']);
+  });
+
+  test('a title-only search uses a cover when closer sources are unavailable', () async {
+    const original = Track(
+      platformId: 'kugou',
+      songId: 'original',
+      title: '测试歌曲',
+      artists: ['甲', '丙'],
+    );
+    final first = _DownloadCatalog('kugou')..allowDownloads = false;
+    const closest = Track(
+      platformId: 'alternate',
+      songId: 'closest',
+      title: '测试歌曲',
+      artists: ['甲'],
+    );
+    const cover = Track(
+      platformId: 'alternate',
+      songId: 'cover',
+      title: '测试歌曲（翻唱版）',
+      artists: ['乙'],
+      durationMs: 210000,
+    );
+    final other = _DownloadCatalog('alternate')
+      ..unavailableSongs.add('closest')
+      ..songsByKeyword.addAll({
+        '测试歌曲 甲': [closest],
+        '测试歌曲': [
+          closest,
+          const Track(
+            platformId: 'alternate',
+            songId: 'trial',
+            title: '测试歌曲',
+            artists: ['甲', '丙'],
+            isTrialOnly: true,
+          ),
+          const Track(
+            platformId: 'alternate',
+            songId: 'unrelated',
+            title: '另外一首歌',
+            artists: ['甲', '丙'],
+          ),
+          cover,
+        ],
+      });
+    final source = await DownloadSources(PlatformRegistry([first, other]))
+        .candidates(original, AudioQuality.high, CancelToken(), allowAlternateSources: true)
+        .first;
+    expect(source.track, cover);
+    expect(source.reference.durationMs, 210000);
+    expect(other.searchKeywords, ['测试歌曲 甲', '测试歌曲']);
+    expect(other.downloadUrls, ['closest', 'cover']);
+  });
+
+  test('custom fallback order exhausts the preferred platform before searching a closer match elsewhere', () async {
+    const original = Track(
+      platformId: 'kugou',
+      songId: 'original',
+      title: '测试歌曲',
+      artists: ['甲'],
+      album: '原专辑',
+      durationMs: 180000,
+    );
+    final first = _DownloadCatalog('kugou')..allowDownloads = false;
+    _DownloadCatalog provider(String id, String album) => _DownloadCatalog(id)
+      ..songs.add(Track(
+        platformId: id,
+        songId: '$id-song',
+        title: original.title,
+        artists: original.artists,
+        album: album,
+        durationMs: 180000,
+      ));
+    final one = provider('one', '原专辑');
+    final two = _DownloadCatalog('two')
+      ..songsByKeyword[original.title] = [
+        Track(
+          platformId: 'two',
+          songId: 'two-song',
+          title: '${original.title} (Live)',
+          artists: ['乙'],
+          durationMs: 190000,
+        ),
+      ];
+    final excluded = provider('excluded', '原专辑');
+    final resolver = DownloadSources(PlatformRegistry([first, one, two, excluded]));
+    final skipped = <String, String>{};
+    Future<DownloadSource> resolve() => resolver.candidates(
+      original,
+      AudioQuality.high,
+      CancelToken(),
+      allowAlternateSources: true,
+      fallbackSourceIds: ['two', 'one'],
+      onFallbackReason: (platform, reason) => skipped[platform] = reason,
+    ).first;
+
+    expect((await resolve()).track.platformId, 'two');
+    expect(two.searchKeywords, ['测试歌曲 甲', '测试歌曲']);
+    expect(one.searches, 0);
+    expect(one.downloadUrls, isEmpty);
+    two.unavailableSongs.add('two-song');
+    expect((await resolve()).track.platformId, 'one');
+    expect(skipped['two'], '没有完整音源');
+    expect(excluded.searches, 0);
+    expect(excluded.downloadUrls, isEmpty);
+    await expectLater(
+      resolver.candidates(
+        original, AudioQuality.high, CancelToken(),
+        allowAlternateSources: true, fallbackSourceIds: [],
+      ).toList(),
+      throwsA(isA<DownloadSourceUnavailable>()),
+    );
+  });
+
+  test('metadata retry uses the downloaded source to fill album and lyrics', () async {
+    final file = await File('${temporary.path}/alternate.mp3').writeAsBytes(_streamAudio);
+    final original = _DownloadCatalog('kugou');
+    final selected = _DownloadCatalog('netease')..lyricResult = '[00:01.00]测试歌词';
+    final metadata = Dio()..interceptors.add(
+      InterceptorsWrapper(onRequest: (options, handler) {
+        handler.resolve(Response<dynamic>(requestOptions: options, data: const {}));
+      }),
+    );
+    addTearDown(metadata.close);
+    final downloads = DownloadManager(
+      registry: PlatformRegistry([original, selected]),
+      metadataSources: SongMetadataSources(dio: metadata),
+    );
+    addTearDown(downloads.dispose);
+    final task = DownloadTask(
+      id: 'alternate',
+      track: const Track(
+        platformId: 'kugou', songId: 'original', title: '测试歌', artists: ['歌手'],
+      ),
+      status: DownloadStatus.completed,
+      requestedQuality: AudioQuality.standard,
+      targetDirectory: temporary.path,
+      outputPath: file.path,
+      audioSourcePlatformId: 'netease',
+      audioSourceSongId: 'actual',
+      audioSourceTrack: const Track(
+        platformId: 'netease', songId: 'actual', title: '测试歌', artists: ['歌手'],
+        album: '实际专辑', durationMs: 180000,
+      ),
+    );
+    downloads.restoreTasks([task]);
+    await downloads.retryMetadata(task);
+    expect(selected.lyricRequests, ['actual']);
+    expect(original.lyricRequests, isEmpty);
+    expect(await MetadataTagger.missingFileFields(file), {'cover'});
+    expect(task.status, DownloadStatus.completed);
+  });
+
+  test('a Kuwo-only request retries Kuwo playback before reporting failure', () async {
+    const track = Track(
+      platformId: 'kuwo',
+      songId: 'kuwo-1',
+      title: '测试歌',
+      artists: ['歌手'],
+      durationMs: 180000,
+      extra: {'freeDownload': false},
+    );
+    final requests = <String>[];
+    final http = Dio()..interceptors.add(
+      InterceptorsWrapper(onRequest: (options, handler) {
+        requests.add(options.uri.host);
+        handler.resolve(Response<dynamic>(requestOptions: options, data: const {}));
+      }),
+    );
+    addTearDown(http.close);
+    final other = _DownloadCatalog('netease');
+    final manager = DownloadManager(
+      registry: PlatformRegistry([KuwoPlatform(dio: http), other]),
+      autoReplaceAudioSource: true,
+      probeDuration: (_) async => 180000,
+    );
+    addTearDown(manager.dispose);
+    final previous = await File(
+      '${temporary.path}/${track.formatFilename('{artist} - {title}', '.mp3')}',
+    ).writeAsBytes(_streamAudio);
+    manager.restoreTasks([
+      DownloadTask(
+        id: 'downloaded-from-netease',
+        track: track,
+        targetDirectory: temporary.path,
+        requestedQuality: AudioQuality.standard,
+        actualQuality: AudioQuality.standard,
+        outputPath: previous.path,
+        status: DownloadStatus.completed,
+        audioSourcePlatformId: 'netease',
+        audioSourceSongId: 'other-1',
+      ),
+    ]);
+    final task = manager.enqueue(
+      track: track,
+      targetDirectory: temporary.path,
+      quality: AudioQuality.standard,
+      filenameTemplate: '{artist} - {title}',
+      allowSourceFallback: false,
+    );
+    final finished = Completer<void>();
+    manager.addListener(() {
+      if (!task.isActive && !finished.isCompleted) finished.complete();
+    });
+    await finished.future;
+
+    expect(task.status, DownloadStatus.failed);
+    expect(task.errorMessage, contains('本次仅从酷我'));
+    expect(task.outputPath, isNull);
+    expect(requests.first, 'www.kuwo.cn');
+    expect(requests, contains('nmobi.kuwo.cn'));
+    expect(other.searches, 0);
+    expect(DownloadTask.fromJson(task.toJson()).allowSourceFallback, isFalse);
+    expect(await previous.readAsBytes(), _streamAudio);
+  });
+
+  test('Kuwo downloads fall back to the player stream when public download is unavailable', () async {
     final network = Dio();
     addTearDown(network.close);
     final calls = <String>[];
     network.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          calls.add(options.uri.path);
-          final payload = options.uri.path.contains('search')
-              ? {
-                  'abslist': [
-                    {
-                      'MUSICRID': 'MUSIC_1',
-                      'SONGNAME': '免费歌曲',
-                      'ARTIST': '歌手',
-                      'DURATION': '200',
-                      'payInfo': {'play': 0, 'download': 0},
-                    },
-                    {
-                      'MUSICRID': 'MUSIC_2',
-                      'SONGNAME': '付费歌曲',
-                      'ARTIST': '歌手',
-                      'DURATION': '200',
-                      'payInfo': {'play': 1100, 'download': 1100},
-                    },
-                  ],
-                }
-              : {
-                  'code': 200,
-                  'data': {'url': 'https://cdn.kuwo.cn/free.mp3'},
-                };
+          calls.add('${options.uri.host}${options.uri.path}');
+          final dynamic payload;
+          if (options.uri.path.contains('search')) {
+            payload = {
+              'abslist': [
+                {
+                  'MUSICRID': 'MUSIC_1',
+                  'SONGNAME': '免费歌曲',
+                  'ARTIST': '歌手',
+                  'DURATION': '200',
+                  'payInfo': {'play': 0, 'download': 0},
+                },
+                {
+                  'MUSICRID': 'MUSIC_2',
+                  'SONGNAME': '付费歌曲',
+                  'ARTIST': '歌手',
+                  'DURATION': '200',
+                  'payInfo': {'play': 1100, 'download': 1100},
+                },
+              ],
+            };
+          } else if (options.uri.host == 'mobi.kuwo.cn') {
+            expect(options.uri.queryParameters['br'], '320kmp3');
+            payload = {
+              'code': 200,
+              'data': {
+                'url': 'https://cdn.kuwo.cn/legacy-playable.mp3',
+                'bitrate': 320,
+                'duration': 215,
+                'format': 'mp3',
+              },
+            };
+          } else if (options.uri.host == 'nmobi.kuwo.cn') {
+            payload = {
+              'code': 200,
+              'data': {
+                'url': 'https://cdn.kuwo.cn/new-playable.mp3',
+                'bitrate': 320,
+                'duration': 215,
+                'format': 'mp3',
+              },
+            };
+          } else if (options.uri.queryParameters['mid'] == '1') {
+            payload = {
+              'code': 200,
+              'data': {
+                'url': 'https://cdn.kuwo.cn/free',
+                'format': 'mp3',
+              },
+            };
+          } else {
+            payload = {
+              'code': 200,
+              'data': {
+                'isTrial': true,
+                'freeTrialInfo': {'start': 0, 'end': 30},
+              },
+            };
+          }
           handler.resolve(
             Response<dynamic>(
               requestOptions: options,
@@ -2112,12 +2522,20 @@ void main() {
       songs.first,
       AudioQuality.standard,
     );
-    expect(free.url, 'https://cdn.kuwo.cn/free.mp3');
-    await expectLater(
-      kuwo.resolveDownloadStream(songs.last, AudioQuality.standard),
-      throwsA(isA<DownloadSourceUnavailable>()),
+    expect(free.url, 'https://cdn.kuwo.cn/free');
+    expect(free.extension, '.mp3');
+    final playable = await kuwo.resolveDownloadStream(
+      songs.last,
+      AudioQuality.standard,
     );
-    expect(calls.where((path) => path.endsWith('/playUrl')), hasLength(1));
+    expect(playable.url, 'https://cdn.kuwo.cn/legacy-playable.mp3');
+    expect(playable.actualQuality, AudioQuality.high);
+    expect(
+      calls.where((url) => url.endsWith('/playUrl')),
+      hasLength(2),
+    );
+    expect(calls.where((url) => url == 'mobi.kuwo.cn/mobi.s'), hasLength(1));
+    expect(calls.where((url) => url == 'nmobi.kuwo.cn/mobi.s'), isEmpty);
   });
 
   test(

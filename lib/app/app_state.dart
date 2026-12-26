@@ -659,6 +659,8 @@ class AppState extends ChangeNotifier {
 
   void _applyPlatformSettings(AppSettings s) {
     _downloadManager.metadata.includeTranslations = s.includeTranslatedLyrics;
+    _downloadManager.autoReplaceAudioSource = s.autoReplaceAudioSource;
+    _downloadManager.audioFallbackSourceIds = s.audioFallbackSourceIds;
     final soda = _registry.byId('soda');
     if (soda is SodaPlatform) {
       soda.configureSigner(url: s.sodaSignerUrl, token: s.sodaSignerToken);
@@ -667,8 +669,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings next) async {
     _settings = next;
-    _downloadManager.setMaxConcurrent(next.maxConcurrentDownloads);
     _applyPlatformSettings(next);
+    _downloadManager.setMaxConcurrent(next.maxConcurrentDownloads);
     await _configStore.saveSettings(next);
     notifyListeners();
   }
@@ -890,6 +892,7 @@ class AppState extends ChangeNotifier {
     String? subfolder,
     AudioQuality? quality,
     String? targetDirectory,
+    bool allowSourceFallback = true,
   }) {
     final dir = (targetDirectory != null && targetDirectory.isNotEmpty)
         ? targetDirectory
@@ -903,6 +906,7 @@ class AppState extends ChangeNotifier {
       targetDirectory: dir,
       quality: quality ?? _settings.preferredQuality,
       filenameTemplate: _settings.filenameTemplate,
+      allowSourceFallback: allowSourceFallback,
     );
   }
 

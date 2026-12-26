@@ -8,19 +8,21 @@ AudioLength classifyAudio(
   Track track,
   int actualMs, {
   bool providerTrial = false,
+  int? expectedDurationMs,
 }) {
   if (providerTrial) return AudioLength.preview;
-  if (actualMs <= 0 || track.durationMs <= 0) {
+  final expected = expectedDurationMs ?? track.durationMs;
+  if (actualMs <= 0 || expected <= 0) {
     return track.isTrialOnly ? AudioLength.preview : AudioLength.unknown;
   }
-  final tolerance = durationTolerance(track.durationMs);
-  if (actualMs + tolerance < track.durationMs) {
+  final tolerance = durationTolerance(expected);
+  if (actualMs + tolerance < expected) {
     return track.isTrialOnly ||
             (track.platformId == 'soda' && actualMs <= 65000)
         ? AudioLength.preview
         : AudioLength.shortened;
   }
-  return actualMs - tolerance > track.durationMs
+  return actualMs - tolerance > expected
       ? AudioLength.shortened
       : AudioLength.full;
 }

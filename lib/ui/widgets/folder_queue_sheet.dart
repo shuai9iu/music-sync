@@ -50,7 +50,17 @@ Future<void> showFolderQueue(
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      subtitle: Text(item.error ?? item.state.label),
+                      subtitle: Text(
+                        [
+                          item.error ??
+                              (item.state == FolderJobState.done
+                                  ? item.result?.stage
+                                  : null) ??
+                              item.state.label,
+                          if ((item.result?.audioReplacements.length ?? 0) > 0)
+                            '已换音源 ${item.result!.audioReplacements.length} 首',
+                        ].join(' · '),
+                      ),
                       leading: Icon(switch (item.state) {
                         FolderJobState.done =>
                           Icons.check_circle_outline_rounded,

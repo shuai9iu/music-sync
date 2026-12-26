@@ -4,6 +4,26 @@ import 'package:m3e_collection/m3e_collection.dart';
 import '../../core/services/device_manifest.dart';
 import '../../core/services/device_sync_service.dart';
 
+const syncedCelebrationTitle = '🎉 恭喜！当前 MP3 是 Free 的!!';
+
+class SyncCelebrationIcon extends StatelessWidget {
+  const SyncCelebrationIcon({super.key});
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: 0.65, end: 1),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 420),
+    curve: Curves.easeOutBack,
+    builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
+    child: Icon(
+      Icons.celebration_rounded,
+      color: Theme.of(context).colorScheme.primary,
+    ),
+  );
+}
+
 class DeviceSyncConfirmation extends StatelessWidget {
   const DeviceSyncConfirmation({
     super.key,
@@ -32,10 +52,12 @@ class DeviceSyncConfirmation extends StatelessWidget {
     final theme = Theme.of(context);
     final upToDate = _alreadyUpToDate;
     return AlertDialog(
-      icon: Icon(upToDate ? Icons.task_alt_rounded : Icons.sync_rounded),
+      icon: upToDate
+          ? const SyncCelebrationIcon()
+          : const Icon(Icons.sync_rounded),
       title: Text(
         upToDate
-            ? '🎉 恭喜！当前 MP3 是 Free 的!!'
+            ? syncedCelebrationTitle
             : plan.isPartialSelection
             ? '重试未完成歌曲'
             : '同步到 ${plan.target.name}',
@@ -48,8 +70,25 @@ class DeviceSyncConfirmation extends StatelessWidget {
           children: [
             if (upToDate) ...[
               Text(
-                '歌单全部 ${plan.uniqueTracks.length} 首歌曲都已整整齐齐躺在「${plan.target.name}」里了，1 首也不用补，直接拔了就能听！',
+                '歌单全部 ${plan.uniqueTracks.length} 首歌曲都已整整齐齐躺在「${plan.target.name}」里了，1 首也不用补！',
               ),
+              const SizedBox(height: 12),
+            ],
+            if (!upToDate && plan.hasAllAudio) ...[
+              Row(
+                children: [
+                  const SyncCelebrationIcon(),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      syncedCelebrationTitle,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text('歌曲都已经在随身听上，可以继续处理下列同步事项。'),
               const SizedBox(height: 12),
             ],
             DecoratedBox(

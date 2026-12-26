@@ -32,6 +32,30 @@ class _PlayerPageState extends State<PlayerPage> {
   int _wideRightTab = 0; // 0: 歌词, 1: 播放列表
   int _compactPageGeneration = 0;
   bool _compactProgrammaticAnimation = false;
+  ({String trackKey, String message})? _retryIssue;
+
+  String? _playbackIssue(PlayerService player, Track track) =>
+      player.error ??
+      (_retryIssue?.trackKey == track.uniqueKey ? _retryIssue?.message : null);
+
+  Future<void> _retryPlayback(
+    PlayerService player,
+    Track track,
+    String message,
+  ) async {
+    if (player.isLoading || _retryIssue?.trackKey == track.uniqueKey) return;
+    final issue = (trackKey: track.uniqueKey, message: message);
+    setState(() => _retryIssue = issue);
+    try {
+      if (player.canRefreshPlaybackAccess) {
+        await player.refreshPlaybackAccess(track);
+      } else {
+        await player.playTrack(track);
+      }
+    } finally {
+      if (mounted && _retryIssue == issue) setState(() => _retryIssue = null);
+    }
+  }
 
   @override
   void initState() {
@@ -202,8 +226,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   final minimum =
                       (wide ? 560.0 : 590.0) +
                       (scaled - 1).clamp(0, 3) * 230 +
-                      (player.error != null ? 120 : 0) +
-                      (player.excerptLabel != null ? 80 : 0);
+                      (_playbackIssue(player, track) == null &&
+                              player.excerptLabel != null
+                          ? 64
+                          : 0);
                   if (constraints.maxHeight >= minimum) return layout;
                   return SingleChildScrollView(
                     child: SizedBox(height: minimum, child: layout),
@@ -255,10 +281,6 @@ class _PlayerPageState extends State<PlayerPage> {
                       ),
                       const SizedBox(height: 22),
                       _buildTitleBlock(track, scheme, centered: false),
-                      if (player.error != null) ...[
-                        const SizedBox(height: 10),
-                        _buildErrorBanner(player.error!, scheme),
-                      ],
                       const SizedBox(height: 14),
                       _buildProgressBar(player, track, scheme),
                       const SizedBox(height: 14),
@@ -385,10 +407,6 @@ class _PlayerPageState extends State<PlayerPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _buildTitleBlock(track, scheme, centered: false),
-              if (player.error != null) ...[
-                const SizedBox(height: 8),
-                _buildErrorBanner(player.error!, scheme),
-              ],
               const SizedBox(height: 10),
               _buildProgressBar(player, track, scheme),
               const SizedBox(height: 10),
@@ -447,16 +465,26 @@ class _PlayerPageState extends State<PlayerPage> {
                 context,
                 appState: widget.appState,
                 tracks: [track],
+                sourcePlatformName: track.platformId == 'kuwo'
+                    ? player.sourceName
+                    : null,
               );
               if (result == null || !mounted) return;
-              widget.appState.downloadTrack(
+              final task = widget.appState.downloadTrack(
                 track,
                 quality: result.quality,
                 targetDirectory: result.targetDirectory,
+                allowSourceFallback: result.allowSourceFallback,
               );
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(SnackBar(content: Text('已加入下载队列：${track.title}')));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    task.allowSourceFallback != result.allowSourceFallback
+                        ? '这首歌已有下载任务，正在按原任务设置处理'
+                        : '已加入下载队列：${track.title}',
+                  ),
+                ),
+              );
             },
             tooltip: '下载该歌曲',
             icon: const Icon(Icons.download_rounded),
@@ -586,26 +614,146 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _buildErrorBanner(String message, ColorScheme scheme) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(12),
+  void _showSourceDetails(PlayerService player, Track track, int totalMs) {
+    final error = player.error;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (_) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.graphic_eq_rounded),
+              title: Text(player.mediaLabel),
+              subtitle: Text(player.queueSource ?? track.title),
+            ),
+            if (error != null)
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('播放失败原因'),
+                subtitle: SelectableText(
+                  error.replaceAll(RegExp(r'https?://[^\s]+'), '[链接]'),
+                ),
+              )
+            else ...[
+              ListTile(
+                leading: const Icon(Icons.timer_outlined),
+                title: Text(player.excerptLabel ?? '播放时长'),
+                subtitle: Text(
+                  '实际 ${player.diagnostics['durationMs'] == null ? '待确认' : formatDuration(totalMs)} · 曲库 ${track.durationMs > 0 ? formatDuration(track.durationMs) : '未知'}',
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.storage_rounded),
+                title: Text(
+                  player.diagnostics['temporary'] == true
+                      ? '本次播放临时缓存'
+                      : player.diagnostics['local'] == true
+                      ? '设备文件'
+                      : player.diagnostics['loaded'] == true
+                      ? '在线播放'
+                      : '尚未加载',
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildPlaybackIssue(
+    PlayerService player,
+    Track track,
+    ColorScheme scheme,
+    String message,
+    int totalMs,
+  ) {
+    final retrying = _retryIssue?.trackKey == track.uniqueKey;
+    final (title, hint) = switch (message) {
+      _ when message.contains('VIP') && message.contains('权限') => (
+        '这首歌需要会员',
+        '登录有播放权限的账号后可重试',
+      ),
+      _ when message.contains('登录') && !message.contains('连接') => (
+        '请检查登录状态',
+        '重新登录后可重试',
+      ),
+      _ when message.contains('超时') || message.contains('网络') => (
+        '连接失败',
+        '检查网络或设备连接后重试',
+      ),
+      _ => ('暂时无法播放', '点这里查看原因'),
+    };
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.error_outline_rounded,
-            size: 16,
-            color: scheme.onErrorContainer,
+          Expanded(
+            child: InkWell(
+              onTap: retrying
+                  ? null
+                  : () => _showSourceDetails(player, track, totalMs),
+              child: Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(12, 9, 4, 9),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 20,
+                      child: retrying
+                          ? MediaQuery.disableAnimationsOf(context)
+                                ? Icon(
+                                    Icons.refresh_rounded,
+                                    color: scheme.primary,
+                                    size: 20,
+                                  )
+                                : CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    semanticsLabel: '正在重试播放',
+                                    color: scheme.primary,
+                                  )
+                          : Icon(
+                              Icons.info_outline_rounded,
+                              color: scheme.error,
+                              size: 20,
+                            ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Text(
+                              '${player.sourceName} · $hint',
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              message,
-              style: TextStyle(color: scheme.onErrorContainer, fontSize: 12.5),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 8),
+            child: TextButton(
+              onPressed: player.isLoading || retrying
+                  ? null
+                  : () => _retryPlayback(player, track, message),
+              child: const Text('重试'),
             ),
           ),
         ],
@@ -622,48 +770,32 @@ class _PlayerPageState extends State<PlayerPage> {
         ? player.duration.inMilliseconds
         : (track.durationMs > 0 ? track.durationMs : 1);
 
+    final message = _playbackIssue(player, track);
+    return AnimatedSize(
+      alignment: Alignment.topCenter,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      child: message != null
+          ? _buildPlaybackIssue(player, track, scheme, message, totalMs)
+          : _buildPlaybackProgress(player, track, scheme, totalMs),
+    );
+  }
+
+  Widget _buildPlaybackProgress(
+    PlayerService player,
+    Track track,
+    ColorScheme scheme,
+    int totalMs,
+  ) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: TextButton.icon(
-            onPressed: () => showModalBottomSheet<void>(
-              context: context,
-              showDragHandle: true,
-              useSafeArea: true,
-              builder: (_) => SafeArea(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.graphic_eq_rounded),
-                      title: Text(player.mediaLabel),
-                      subtitle: Text(player.queueSource ?? track.title),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.timer_outlined),
-                      title: Text(player.excerptLabel ?? '播放时长'),
-                      subtitle: Text(
-                        '实际 ${player.diagnostics['durationMs'] == null ? '待确认' : formatDuration(totalMs)} · 曲库 ${track.durationMs > 0 ? formatDuration(track.durationMs) : '未知'}',
-                      ),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.storage_rounded),
-                      title: Text(
-                        player.diagnostics['temporary'] == true
-                            ? '本次播放临时缓存'
-                            : player.diagnostics['local'] == true
-                            ? '设备文件'
-                            : player.diagnostics['loaded'] == true
-                            ? '在线播放'
-                            : '尚未加载',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            onPressed: () => _showSourceDetails(player, track, totalMs),
             icon: Icon(
               track.platformId == 'device'
                   ? Icons.sd_storage_rounded
@@ -677,8 +809,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         ),
-        if (player.excerptLabel != null ||
-            (player.error != null && player.canRefreshPlaybackAccess))
+        if (player.excerptLabel != null)
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 12, bottom: 6),
             child: Align(
@@ -801,7 +932,15 @@ class _PlayerPageState extends State<PlayerPage> {
               size: playSize,
               isLoading: player.isLoading,
               isPlaying: player.isPlaying,
-              onPressed: player.togglePlayPause,
+              onPressed: () {
+                if (player.currentTrack case final track?) {
+                  if (player.error case final message?) {
+                    _retryPlayback(player, track, message);
+                    return;
+                  }
+                }
+                player.togglePlayPause();
+              },
             ),
             SizedBox(width: spacing),
             IconButtonM3E(

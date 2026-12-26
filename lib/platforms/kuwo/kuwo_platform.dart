@@ -35,6 +35,8 @@ class KuwoPlatform extends MusicPlatformAdapter
   static const String _webUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+  static const String _mobileUa =
+      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36';
 
   final Dio _dio;
   final Random _random = Random();
@@ -425,11 +427,34 @@ class KuwoPlatform extends MusicPlatformAdapter
     Track track,
     AudioQuality requested,
   ) async {
-    if (track.isVip ||
-        track.isTrialOnly ||
-        track.extra['freeDownload'] != true) {
-      throw DownloadSourceUnavailable('酷我未标明该歌曲可以免费下载');
+    if (track.songId.trim().isEmpty) {
+      throw DownloadSourceUnavailable('酷我歌曲缺少 ID，无法获取音频地址');
     }
+
+    Object? publicFailure;
+    try {
+      return await _resolvePublicPlayUrl(track);
+    } catch (error) {
+      publicFailure = error;
+    }
+
+    try {
+      final stream = await _resolveLegacyPlaybackUrl(track);
+      if (stream != null) return stream;
+    } catch (_) {}
+
+    // Some songs no longer expose a public download URL but still return a
+    // complete stream through the same resolver used by the player.
+    try {
+      return await resolveTrackStream(track, requested);
+    } on PlatformException catch (error) {
+      throw DownloadSourceUnavailable(
+        _downloadUnavailableMessage(publicFailure, error),
+      );
+    }
+  }
+
+  Future<ResolvedMediaStream> _resolvePublicPlayUrl(Track track) async {
     final response = await _dio.get<dynamic>(
       'https://www.kuwo.cn/api/v1/www/music/playUrl',
       queryParameters: {'mid': track.songId, 'type': 'music', 'httpsStatus': 1},
@@ -453,18 +478,90 @@ class KuwoPlatform extends MusicPlatformAdapter
       final url = data['url']?.toString() ?? '';
       final uri = Uri.tryParse(url);
       final path = uri?.path.toLowerCase() ?? '';
-      if (uri?.scheme == 'https' &&
-          (path.endsWith('.mp3') || path.endsWith('.flac'))) {
+      final format = data['format']?.toString().toLowerCase() ?? '';
+      final isFlac = path.endsWith('.flac') || format.contains('flac');
+      if (uri != null &&
+          const {'http', 'https'}.contains(uri.scheme) &&
+          uri.hasAuthority &&
+          (path.endsWith('.mp3') ||
+              path.endsWith('.flac') ||
+              format.contains('mp3') ||
+              format.contains('flac'))) {
         return ResolvedMediaStream(
           url: url,
-          extension: path.endsWith('.flac') ? '.flac' : '.mp3',
-          actualQuality: path.endsWith('.flac')
-              ? AudioQuality.lossless
-              : AudioQuality.standard,
+          extension: isFlac ? '.flac' : '.mp3',
+          actualQuality: isFlac ? AudioQuality.lossless : AudioQuality.standard,
         );
       }
     }
     throw DownloadSourceUnavailable('酷我未返回公开的完整音源');
+  }
+
+  Future<ResolvedMediaStream?> _resolveLegacyPlaybackUrl(Track track) async {
+    final forwardedFor = _domesticIp();
+    final headers = {
+      'User-Agent': _mobileUa,
+      'Accept': '*/*',
+      'Referer': 'https://www.kuwo.cn/',
+      'X-Forwarded-For': forwardedFor,
+    };
+    final resp = await _dio.get<dynamic>(
+      'https://mobi.kuwo.cn/mobi.s',
+      queryParameters: {
+        'f': 'web',
+        'user': '0',
+        'source': 'kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk',
+        'type': 'convert_url_with_sign',
+        // 128k currently resolves to a CDN endpoint that returns 502. The
+        // legacy 320k path remains reachable and still yields a normal MP3.
+        'br': '320kmp3',
+        'sig': '0',
+        'rid': track.songId,
+        'from': 'PC',
+      },
+      options: Options(headers: headers),
+    );
+    final body = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+    if (body is! Map || body['code']?.toString() != '200') return null;
+    final data = body['data'];
+    if (data is! Map) return null;
+    final bitrate = int.tryParse(data['bitrate']?.toString() ?? '') ?? 0;
+    final url = data['url']?.toString().trim() ?? '';
+    final uri = Uri.tryParse(url);
+    if (bitrate <= 1 ||
+        uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        !uri.hasAuthority) {
+      return null;
+    }
+    final format = data['format']?.toString().toLowerCase() ?? '';
+    final isFlac = format.contains('flac') || uri.path.toLowerCase().endsWith('.flac');
+    return ResolvedMediaStream(
+      url: url,
+      extension: isFlac ? '.flac' : '.mp3',
+      actualQuality: isFlac
+          ? AudioQuality.lossless
+          : (bitrate >= 320 ? AudioQuality.high : AudioQuality.standard),
+      headers: headers,
+    );
+  }
+
+  String _domesticIp() =>
+      '116.${20 + _random.nextInt(60)}.${_random.nextInt(255)}.${_random.nextInt(255)}';
+
+  String _downloadUnavailableMessage(
+    Object? publicFailure,
+    PlatformException playbackError,
+  ) {
+    final publicMessage = switch (publicFailure) {
+      DownloadSourceUnavailable(:final message) => message,
+      DioException() => '公开下载地址连接失败',
+      _ => '酷我未返回公开的完整音源',
+    };
+    final playbackMessage = playbackError.message.trim();
+    return playbackMessage.isEmpty
+        ? publicMessage
+        : '$publicMessage；播放地址也不可用：$playbackMessage';
   }
 
   @override
@@ -473,6 +570,12 @@ class KuwoPlatform extends MusicPlatformAdapter
     AudioQuality requestedQuality,
   ) async {
     final songId = track.songId;
+
+    try {
+      final legacy = await _resolveLegacyPlaybackUrl(track);
+      if (legacy != null) return legacy;
+    } catch (_) {}
+
     final wantFlac = requestedQuality.priority >= AudioQuality.lossless.priority;
     final brList = wantFlac
         ? ['2000kflac', '320kmp3', '128kmp3']
@@ -498,6 +601,8 @@ class KuwoPlatform extends MusicPlatformAdapter
         );
         final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
         final url = data?['data']?['url']?.toString().trim() ?? '';
+        final bitrate = int.tryParse(data?['data']?['bitrate']?.toString() ?? '');
+        if (bitrate != null && bitrate <= 1) continue;
         if (url.startsWith('http')) {
           final isFlac = br.contains('flac') || url.contains('.flac');
           return ResolvedMediaStream(
