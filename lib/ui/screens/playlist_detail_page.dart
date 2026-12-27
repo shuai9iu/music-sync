@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
@@ -19,6 +20,7 @@ class PlaylistDetailPage extends StatefulWidget {
     this.initialSummary,
     this.playlistId,
     this.preloadedDetail,
+    this.coverHeroTag,
   });
 
   final AppState appState;
@@ -26,22 +28,21 @@ class PlaylistDetailPage extends StatefulWidget {
   final PlaylistSummary? initialSummary;
   final String? playlistId;
   final PlaylistDetail? preloadedDetail;
+  final Object? coverHeroTag;
 
   @override
   State<PlaylistDetailPage> createState() => _PlaylistDetailPageState();
 }
 
 class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
-  final List<Track> _tracks = [];
+  List<Track> _tracks = [];
   final Set<String> _selectedIds = {};
+  final Object _trackCoverScope = Object();
+  final Map<int, GlobalKey> _trackRowKeys = {};
 
   PlaylistSummary? _summary;
-  int _page = 1;
-  String? _cursor;
-  bool _hasMore = true;
   bool _loading = false;
   bool _selectionMode = false;
-  bool _disposed = false;
   String? _error;
 
   @override
@@ -50,55 +51,87 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     _summary = widget.preloadedDetail?.summary ?? widget.initialSummary;
     if (widget.preloadedDetail != null) {
       _tracks.addAll(widget.preloadedDetail!.tracks);
-      _hasMore = false;
     } else {
-      _loadAllInBackground();
+      _loadPlaylist();
     }
   }
 
-  @override
-  void dispose() {
-    _disposed = true;
-    super.dispose();
-  }
-
-  Future<void> _loadAllInBackground() async {
+  Future<void> _loadPlaylist({bool refresh = false}) async {
     final pid = widget.playlistId ?? _summary?.playlistId;
-    if (pid == null) return;
-    while (_hasMore && !_disposed && mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-      try {
+    if (pid == null || _loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    var page = 1;
+    String? cursor;
+    final refreshedTracks = <Track>[];
+    try {
+      while (true) {
         final result = await widget.adapter.getPlaylistPage(
           pid,
-          page: _page,
+          page: page,
           pageSize: 50,
-          cursor: _cursor,
+          cursor: cursor,
         );
-        if (_disposed || !mounted) return;
-        setState(() {
-          _summary = result.summary;
-          _tracks.addAll(result.tracks);
-          _hasMore = result.hasMore;
-          _cursor = result.nextCursor;
-          _page++;
-          _loading = false;
-        });
-      } catch (e) {
-        if (_disposed || !mounted) return;
-        setState(() {
-          _error = e.toString();
-          _loading = false;
-          _hasMore = false;
-        });
-        break;
+        if (!mounted) return;
+        if (refresh) {
+          refreshedTracks.addAll(result.tracks);
+          if (!result.hasMore) {
+            setState(() {
+              _summary = result.summary;
+              _tracks = refreshedTracks;
+              _trackRowKeys.removeWhere((index, _) => index >= _tracks.length);
+              _selectedIds.retainAll(_tracks.map((track) => track.uniqueKey));
+            });
+          }
+        } else {
+          setState(() {
+            _summary = result.summary;
+            _tracks.addAll(result.tracks);
+          });
+        }
+        if (!result.hasMore) break;
+        cursor = result.nextCursor;
+        page++;
       }
+    } catch (error) {
+      if (!mounted) return;
+      if (refresh && _tracks.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('刷新歌单失败：$error')));
+      } else {
+        setState(() => _error = error.toString());
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  void _playTrack(Track track) {
+  Object _coverTag(Track track, int index) =>
+      (_trackCoverScope, index, track.uniqueKey);
+
+  Object? _visibleCoverTag(Track track, int index) {
+    if (index < 0 ||
+        index >= _tracks.length ||
+        _tracks[index].uniqueKey != track.uniqueKey) {
+      return null;
+    }
+    final row = _trackRowKeys[index]?.currentContext?.findRenderObject();
+    if (row is! RenderBox || !row.attached || !row.hasSize) return null;
+    final viewport = RenderAbstractViewport.maybeOf(row);
+    if (viewport == null) return null;
+    final center = row.localToGlobal(
+      row.size.center(Offset.zero),
+      ancestor: viewport,
+    );
+    return viewport.paintBounds.contains(center)
+        ? _coverTag(track, index)
+        : null;
+  }
+
+  void _playTrack(Track track, int index) {
     widget.appState.playerService.playTrack(
       track,
       queue: _tracks,
@@ -106,17 +139,15 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     );
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
-        builder: (_) => PlayerPage(appState: widget.appState),
+        builder: (_) => PlayerPage(
+          appState: widget.appState,
+          playlistArtworkTag: (current, queueIndex) => _visibleCoverTag(
+            current,
+            current.uniqueKey == track.uniqueKey ? index : queueIndex,
+          ),
+        ),
       ),
     );
-  }
-
-  Future<void> _refreshPlaylist() async {
-    _tracks.clear();
-    _page = 1;
-    _cursor = null;
-    _hasMore = true;
-    await _loadAllInBackground();
   }
 
   void _enterSelectionMode(Track initialTrack) {
@@ -163,6 +194,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tracks = _tracks;
     final allSelected =
         _tracks.isNotEmpty && _selectedIds.length == _tracks.length;
 
@@ -256,10 +288,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                   children: [
                     CachedCoverImage(
                       url: _summary!.coverUrl,
-                      width: 56,
-                      height: 56,
-                      borderRadius: 12,
+                      width: 72,
+                      height: 72,
+                      borderRadius: 16,
                       fallbackIcon: Icons.queue_music_rounded,
+                      heroTag: widget.coverHeroTag,
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -279,7 +312,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                           Text(
                             '已加载 ${_tracks.length}'
                             '${_summary!.trackCount > 0 ? ' / ${_summary!.trackCount}' : ''} 首'
-                            '${_hasMore ? ' · 后台加载中…' : ' · 长按歌曲可多选'}',
+                            ' · 长按歌曲可多选',
                             style: TextStyle(
                               color: scheme.onSurfaceVariant,
                               fontSize: 12.5,
@@ -291,7 +324,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                   ],
                 ),
               ),
-            if (_loading && _tracks.isNotEmpty) const LinearProgressIndicator(),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -302,53 +334,62 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               ),
             const Divider(height: 1),
             Expanded(
-              child: _tracks.isEmpty && _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : Md3PolygonRefreshIndicator(
-                      onRefresh: _refreshPlaylist,
-                      child: ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        itemCount: _tracks.length,
-                        itemBuilder: (context, index) {
-                          final track = _tracks[index];
-                          final isSelected = _selectedIds.contains(
-                            track.uniqueKey,
-                          );
-                          return TrackTile(
-                            track: track,
-                            selected: _selectionMode ? isSelected : null,
-                            onSelectChanged: _selectionMode
-                                ? (v) {
-                                    setState(() {
-                                      if (v == true) {
-                                        _selectedIds.add(track.uniqueKey);
-                                      } else {
-                                        _selectedIds.remove(track.uniqueKey);
-                                      }
-                                    });
-                                  }
-                                : null,
-                            onLongPress: _selectionMode
-                                ? null
-                                : () => _enterSelectionMode(track),
-                            onPlay: () => _playTrack(track),
-                            onDownload: _selectionMode
-                                ? null
-                                : () {
-                                    widget.appState.downloadTrack(
-                                      track,
-                                      subfolder: _summary?.title,
-                                    );
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('已加入下载队列：${track.title}'),
-                                      ),
-                                    );
-                                  },
-                          );
-                        },
-                      ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Md3PolygonRefreshIndicator(
+                    onRefresh: () => _loadPlaylist(refresh: true),
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      itemCount: tracks.length,
+                      itemBuilder: (context, index) {
+                        final track = tracks[index];
+                        final isSelected = _selectedIds.contains(
+                          track.uniqueKey,
+                        );
+                        return TrackTile(
+                          key: _trackRowKeys.putIfAbsent(index, GlobalKey.new),
+                          track: track,
+                          coverHeroTag: _coverTag(track, index),
+                          selected: _selectionMode ? isSelected : null,
+                          onSelectChanged: _selectionMode
+                              ? (v) {
+                                  setState(() {
+                                    if (v == true) {
+                                      _selectedIds.add(track.uniqueKey);
+                                    } else {
+                                      _selectedIds.remove(track.uniqueKey);
+                                    }
+                                  });
+                                }
+                              : null,
+                          onLongPress: _selectionMode
+                              ? null
+                              : () => _enterSelectionMode(track),
+                          onPlay: () => _playTrack(track, index),
+                          onDownload: _selectionMode
+                              ? null
+                              : () {
+                                  widget.appState.downloadTrack(
+                                    track,
+                                    subfolder: _summary?.title,
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('已加入下载队列：${track.title}'),
+                                    ),
+                                  );
+                                },
+                        );
+                      },
                     ),
+                  ),
+                  if (_tracks.isEmpty && _loading)
+                    const IgnorePointer(
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
+                ],
+              ),
             ),
           ],
         ),

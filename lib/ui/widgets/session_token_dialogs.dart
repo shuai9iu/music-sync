@@ -13,7 +13,7 @@ Future<void> showExportSessionTokenDialog(
     context: context,
     builder: (dialogContext) => AlertDialog(
       icon: const Icon(Icons.key_rounded),
-      title: Text('$platformName 登录令牌'),
+      title: Text('$platformName 完整登录身份'),
       content: SizedBox(
         width: 440,
         child: Column(
@@ -21,7 +21,7 @@ Future<void> showExportSessionTokenDialog(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '令牌包含完整登录会话和设备身份。导入其他 Music Sync 后会先向平台验证，验证通过才会替换当前账号。',
+              '令牌包含完整登录会话、设备标识、Cookie 域与路径以及游客身份。导入其他 Music Sync 后会先向平台验证，验证通过才会替换当前账号。',
               style: TextStyle(
                 color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
                 fontSize: 12.5,
@@ -51,7 +51,7 @@ Future<void> showExportSessionTokenDialog(
             ),
             const SizedBox(height: 10),
             Text(
-              '请只把令牌交给自己信任的设备。拿到令牌的人可以使用这个账号会话。',
+              '请只把身份令牌交给自己信任的设备。拿到令牌的人可以使用这个账号会话。',
               style: TextStyle(
                 color: Theme.of(dialogContext).colorScheme.error,
                 fontSize: 12,
@@ -145,7 +145,7 @@ class _ImportSessionTokenDialogState extends State<_ImportSessionTokenDialog> {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       icon: const Icon(Icons.key_rounded),
-      title: const Text('导入登录令牌'),
+      title: const Text('导入完整登录身份'),
       content: SizedBox(
         width: 440,
         child: Column(
@@ -153,7 +153,7 @@ class _ImportSessionTokenDialogState extends State<_ImportSessionTokenDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '导入后会自动识别平台并向服务器验证会话。验证成功后，导出设备当前使用的 Cookie、令牌和设备身份会原样恢复。',
+              '导入后会自动识别平台并向服务器验证会话。完整 Cookie、设备标识、匿名身份和协议密钥会原样恢复。',
               style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
             ),
             const SizedBox(height: 12),
@@ -165,7 +165,7 @@ class _ImportSessionTokenDialogState extends State<_ImportSessionTokenDialog> {
               autocorrect: false,
               enableSuggestions: false,
               decoration: InputDecoration(
-                hintText: '粘贴 MS-SESSION-1... 令牌',
+                hintText: '粘贴 MS-SESSION-2... 身份令牌（兼容 MS-SESSION-1）',
                 suffixIcon: IconButton(
                   tooltip: '从剪贴板粘贴',
                   onPressed: _importing ? null : _paste,

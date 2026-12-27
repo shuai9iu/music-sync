@@ -15,6 +15,7 @@ class TrackTile extends StatelessWidget {
     this.selected,
     this.onSelectChanged,
     this.trailing,
+    this.coverHeroTag,
   });
 
   final Track track;
@@ -24,6 +25,7 @@ class TrackTile extends StatelessWidget {
   final bool? selected;
   final ValueChanged<bool?>? onSelectChanged;
   final Widget? trailing;
+  final Object? coverHeroTag;
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +46,7 @@ class TrackTile extends StatelessWidget {
             width: 46,
             height: 46,
             borderRadius: 8,
+            heroTag: coverHeroTag,
           ),
         ],
       ),

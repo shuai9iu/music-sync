@@ -13,6 +13,7 @@ class CachedCoverImage extends StatefulWidget {
     this.borderRadius = 8,
     this.fallbackIcon = Icons.music_note_rounded,
     this.fallbackIconSize = 24,
+    this.heroTag,
   });
 
   final String? url;
@@ -21,6 +22,7 @@ class CachedCoverImage extends StatefulWidget {
   final double borderRadius;
   final IconData fallbackIcon;
   final double fallbackIconSize;
+  final Object? heroTag;
 
   @override
   State<CachedCoverImage> createState() => _CachedCoverImageState();
@@ -89,7 +91,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return ClipRRect(
+    final image = ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
       child: _bytes != null && _loadedUrl != null
           ? Image.memory(
@@ -102,6 +104,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
             )
           : _fallback(scheme),
     );
+    final tag = widget.heroTag;
+    return tag == null || MediaQuery.disableAnimationsOf(context)
+        ? image
+        : Hero(tag: tag, child: image);
   }
 
   Widget _fallback(ColorScheme scheme) {

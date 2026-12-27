@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
+import '../../core/platform/music_platform.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/md3_pill_switcher.dart';
 import '../widgets/md3_polygon_refresh.dart';
@@ -14,12 +15,30 @@ import 'player_page.dart';
 import 'playlist_detail_page.dart';
 
 class DiscoverScreen extends StatefulWidget {
-  const DiscoverScreen({super.key, required this.appState});
+  const DiscoverScreen({
+    super.key,
+    required this.appState,
+    required this.canPreviewBack,
+  });
 
   final AppState appState;
+  final bool Function() canPreviewBack;
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
+}
+
+class _DiscoverPlaylistRoute extends MaterialPageRoute<void> {
+  _DiscoverPlaylistRoute({
+    required super.builder,
+    required this.canPreviewBack,
+  });
+
+  final bool Function() canPreviewBack;
+
+  // A route can be current in the nested navigator under a root overlay.
+  @override
+  bool get popGestureEnabled => canPreviewBack() && super.popGestureEnabled;
 }
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
@@ -34,6 +53,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<Track> _searchResults = [];
   List<PlaylistSummary> _myPlaylists = [];
   String? _loadedPlaylistsFor;
+  int _requestGeneration = 0;
 
   @override
   void dispose() {
@@ -46,19 +66,21 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Future<void> _doSearch() async {
     final kw = _searchCtrl.text.trim();
     if (kw.isEmpty) return;
+    final platform = widget.appState.activePlatform;
+    final generation = ++_requestGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final results = await widget.appState.activePlatform.searchTracks(kw);
-      if (!mounted) return;
+      final results = await platform.searchTracks(kw);
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _searchResults = results;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -68,9 +90,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Future<void> _loadMyPlaylists() async {
     final platform = widget.appState.activePlatform;
+    final generation = ++_requestGeneration;
     if (!platform.isLoggedIn) {
       setState(() {
         _myPlaylists = [];
+        _loadedPlaylistsFor = null;
+        _loading = false;
         _error = '请先登录 ${platform.displayName} 账号后再查看我的歌单';
       });
       return;
@@ -78,20 +103,21 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     setState(() {
       if (_loadedPlaylistsFor != platform.id) {
         _myPlaylists = [];
+        _loadedPlaylistsFor = null;
       }
       _loading = true;
       _error = null;
     });
     try {
       final list = await platform.getUserPlaylists();
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _myPlaylists = list;
         _loadedPlaylistsFor = platform.id;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -99,15 +125,27 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
-  void _openPlaylistPage(PlaylistSummary pl) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlaylistDetailPage(
-          appState: widget.appState,
-          adapter: widget.appState.activePlatform,
-          initialSummary: pl,
-          playlistId: pl.playlistId,
-        ),
+  void _openPlaylistPage(
+    PlaylistSummary pl,
+    MusicPlatformAdapter adapter,
+    Object coverTag,
+  ) {
+    _pushPlaylist(
+      PlaylistDetailPage(
+        appState: widget.appState,
+        adapter: adapter,
+        initialSummary: pl,
+        playlistId: pl.playlistId,
+        coverHeroTag: coverTag,
+      ),
+    );
+  }
+
+  Future<void> _pushPlaylist(PlaylistDetailPage page) async {
+    await Navigator.of(context).push(
+      _DiscoverPlaylistRoute(
+        builder: (_) => page,
+        canPreviewBack: widget.canPreviewBack,
       ),
     );
   }
@@ -115,33 +153,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Future<void> _resolveLink({bool bookmark = false}) async {
     final input = _linkCtrl.text.trim();
     if (input.isEmpty) return;
+    final platform = widget.appState.activePlatform;
+    final generation = ++_requestGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final detail = await widget.appState.activePlatform.resolveInput(input);
+      final detail = await platform.resolveInput(input);
+      if (!mounted || generation != _requestGeneration) return;
       if (bookmark) {
         await widget.appState.addBookmarkPlaylist(detail.summary);
       }
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _loading = false);
       if (bookmark) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('已收藏歌单「${detail.summary.title}」')),
         );
       }
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => PlaylistDetailPage(
-            appState: widget.appState,
-            adapter: widget.appState.activePlatform,
-            preloadedDetail: detail,
-          ),
+      await _pushPlaylist(
+        PlaylistDetailPage(
+          appState: widget.appState,
+          adapter: platform,
+          preloadedDetail: detail,
         ),
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -226,8 +265,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ),
                   selected: selected,
                   onSelected: (_) {
+                    if (selected) return;
                     widget.appState.setActivePlatform(adapter.id);
                     setState(() {
+                      _requestGeneration++;
+                      _loading = false;
                       _error = null;
                       _searchResults = [];
                       if (_section == 0 &&
@@ -254,6 +296,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             selected: _section,
             onChanged: (next) {
               setState(() {
+                _requestGeneration++;
+                _loading = false;
                 _sectionDirection = next >= _section ? 1 : -1;
                 _section = next;
                 _error = null;
@@ -326,38 +370,56 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             ),
           ),
 
-        if (_loading)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: LinearProgressIndicator(),
-          ),
-
         Expanded(
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, anim) {
-              final dx = 0.05 * _sectionDirection;
-              return FadeTransition(
-                opacity: anim,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: Offset(dx, 0),
-                    end: Offset.zero,
-                  ).animate(anim),
-                  child: child,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    for (final child in previous)
+                      HeroMode(
+                        key: child.key,
+                        enabled: false,
+                        child: IgnorePointer(child: child),
+                      ),
+                    if (current != null) current,
+                  ],
                 ),
-              );
-            },
-            child: KeyedSubtree(
-              key: ValueKey('${platform.id}_$_section'),
-              child: switch (_section) {
-                0 => _buildSearchView(scheme),
-                1 => _buildMyPlaylistsView(scheme),
-                _ => _buildLinkResolverView(scheme),
-              },
-            ),
+                transitionBuilder: (child, anim) {
+                  final dx = 0.05 * _sectionDirection;
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: Offset(dx, 0),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: child,
+                    ),
+                  );
+                },
+                child: KeyedSubtree(
+                  key: ValueKey('${platform.id}_$_section'),
+                  child: switch (_section) {
+                    0 => _buildSearchView(scheme),
+                    1 => _buildMyPlaylistsView(scheme),
+                    _ => _buildLinkResolverView(scheme),
+                  },
+                ),
+              ),
+              if (_loading && (_section != 1 || _myPlaylists.isEmpty))
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+            ],
           ),
         ),
       ],
@@ -367,6 +429,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Widget _buildSearchView(ColorScheme scheme) {
     final platform = widget.appState.activePlatform;
     final compact = MediaQuery.sizeOf(context).width < 600;
+    final results = _searchResults;
     return Column(
       children: [
         Padding(
@@ -415,7 +478,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
         Expanded(
-          child: _searchResults.isEmpty
+          child: results.isEmpty
               ? Center(
                   child: Text(
                     platform.capabilities.supportsSearch
@@ -428,15 +491,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   onRefresh: _doSearch,
                   child: ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: _searchResults.length,
+                    itemCount: results.length,
                     itemBuilder: (context, index) {
-                      final track = _searchResults[index];
+                      final track = results[index];
                       return TrackTile(
                         track: track,
                         onPlay: () {
                           widget.appState.playerService.playTrack(
                             track,
-                            queue: _searchResults,
+                            queue: results,
                             sourceLabel: '搜索结果',
                           );
                           Navigator.of(context, rootNavigator: true).push(
@@ -463,6 +526,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildMyPlaylistsView(ColorScheme scheme) {
     final platform = widget.appState.activePlatform;
+    // AnimatedSwitcher keeps the old delegate alive while its section fades out.
+    final playlists = _myPlaylists;
     if (!platform.isLoggedIn) {
       return Center(
         child: Padding(
@@ -504,7 +569,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
       );
     }
-    if (_myPlaylists.isEmpty && !_loading) {
+    if (playlists.isEmpty && !_loading) {
       return Center(
         child: OutlinedButton.icon(
           onPressed: _loadMyPlaylists,
@@ -518,9 +583,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(12),
-        itemCount: _myPlaylists.length,
+        itemCount: playlists.length,
         itemBuilder: (context, index) {
-          final pl = _myPlaylists[index];
+          final pl = playlists[index];
+          final coverTag = ('playlist-art', 'mine', index, pl.uniqueKey);
           return Card(
             margin: const EdgeInsets.only(bottom: 10),
             child: ListTile(
@@ -530,6 +596,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 height: 52,
                 borderRadius: 10,
                 fallbackIcon: Icons.queue_music_rounded,
+                heroTag: coverTag,
               ),
               title: Text(
                 pl.title,
@@ -542,7 +609,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
               ),
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _openPlaylistPage(pl),
+              onTap: () => _openPlaylistPage(pl, platform, coverTag),
             ),
           );
         },
@@ -641,6 +708,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             Builder(
               builder: (context) {
                 final adapter = widget.appState.registry.byId(pl.platformId);
+                final coverTag = ('playlist-art', 'saved', pl.uniqueKey);
                 return Card(
                   margin: const EdgeInsets.only(bottom: 10),
                   child: ListTile(
@@ -650,6 +718,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       height: 48,
                       borderRadius: 10,
                       fallbackIcon: Icons.queue_music_rounded,
+                      heroTag: coverTag,
                     ),
                     title: Text(
                       pl.title,
@@ -674,14 +743,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                     onTap: () {
                       if (adapter == null) return;
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PlaylistDetailPage(
-                            appState: widget.appState,
-                            adapter: adapter,
-                            initialSummary: pl,
-                            playlistId: pl.playlistId,
-                          ),
+                      _pushPlaylist(
+                        PlaylistDetailPage(
+                          appState: widget.appState,
+                          adapter: adapter,
+                          initialSummary: pl,
+                          playlistId: pl.playlistId,
+                          coverHeroTag: coverTag,
                         ),
                       );
                     },

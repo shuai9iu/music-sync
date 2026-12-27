@@ -14,18 +14,24 @@ import '../../core/models/platform_account.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
+import 'soda_cookie_jar.dart';
 import 'soda_decryptor.dart';
 
 class SodaPlatform extends MusicPlatformAdapter
-    implements BrowserSecondVerificationSource {
+    implements
+        BrowserSecondVerificationSource,
+        StrictSessionVerificationSource {
   SodaPlatform({Dio? dio})
-      : _dio = dio ??
-            Dio(BaseOptions(
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
               connectTimeout: const Duration(seconds: 12),
               receiveTimeout: const Duration(seconds: 30),
               headers: {'User-Agent': _webUa},
               validateStatus: (s) => s != null && s < 500,
-            )) {
+            ),
+          ) {
     if (!kIsWeb && _dio.httpClientAdapter is IOHttpClientAdapter) {
       (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
         final client = HttpClient();
@@ -47,13 +53,14 @@ class SodaPlatform extends MusicPlatformAdapter
   static const int _rateLimitCooldownMs = 5000;
 
   final Dio _dio;
-  final Random _random = Random();
-  final Map<String, String> _qrCookies = {};
-  final Map<String, String> _authCookies = {};
+  final Random _random = Random.secure();
+  final SodaCookieJar _qrCookieJar = SodaCookieJar();
+  final SodaCookieJar _authCookieJar = SodaCookieJar();
   final Map<String, String> _lyricCache = {};
 
   String _deviceId = '';
   String _iid = '';
+  String _fp = '';
   String _sessionId = '';
   PlatformAccount? _account;
   String _signerUrl = '';
@@ -94,17 +101,17 @@ class SodaPlatform extends MusicPlatformAdapter
 
   @override
   PlatformCapabilities get capabilities => const PlatformCapabilities(
-        supportsQrLogin: true,
-        supportsCookieLogin: true,
-        supportsSearch: true,
-        supportsUserPlaylists: true,
-        supportsPlaylistLink: true,
-        supportedQualities: [
-          AudioQuality.lossless,
-          AudioQuality.high,
-          AudioQuality.standard,
-        ],
-      );
+    supportsQrLogin: true,
+    supportsCookieLogin: true,
+    supportsSearch: true,
+    supportsUserPlaylists: true,
+    supportsPlaylistLink: true,
+    supportedQualities: [
+      AudioQuality.lossless,
+      AudioQuality.high,
+      AudioQuality.standard,
+    ],
+  );
 
   @override
   PlatformAccount? get currentAccount => _account;
@@ -127,10 +134,16 @@ class SodaPlatform extends MusicPlatformAdapter
     return _iid;
   }
 
+  String _ensureFp() {
+    if (_fp.isNotEmpty) return _fp;
+    _fp = _ensureDeviceId();
+    return _fp;
+  }
+
   String _randomHex(int bytesLen) => List.generate(
-        bytesLen,
-        (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-      ).join();
+    bytesLen,
+    (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
 
   String _randomBizTraceId() =>
       '${DateTime.now().millisecondsSinceEpoch.toRadixString(16)}${_randomHex(4)}';
@@ -150,119 +163,104 @@ class SodaPlatform extends MusicPlatformAdapter
   }
 
   Map<String, String> _commonPassportParams(String bizTraceId) => {
-        'passport_jssdk_version': '2.4.13',
-        'passport_jssdk_type': 'normal',
-        'is_from_ttaccountsdk': '1',
-        'aid': _aid,
-        'language': 'zh',
-        'account_sdk_source': 'web',
-        'p_js_v': '2.4.13',
-        'p_js_t': 'pro',
-        'p_zt': '3.3.5',
-        'p_ver': '1.0.29',
-        'request_host': 'app://resources',
-        'p_bd': '1.0.0.41',
-        'is_new_login': '1',
-        'is_from_iesaccountsaas': '1',
-        'device_platform': 'PC',
-        'version_code': '3.5.2',
-        'account_sdk_source_info': '00',
-        'biz_trace_id': bizTraceId,
-        'device_id': _ensureDeviceId(),
-        'install_id': _ensureIid(),
-        'did': _ensureDeviceId(),
-        'iid': _ensureIid(),
-        'msToken': _qrMsToken,
-      };
+    'passport_jssdk_version': '2.4.13',
+    'passport_jssdk_type': 'normal',
+    'is_from_ttaccountsdk': '1',
+    'aid': _aid,
+    'language': 'zh',
+    'account_sdk_source': 'web',
+    'p_js_v': '2.4.13',
+    'p_js_t': 'pro',
+    'p_zt': '3.3.5',
+    'p_ver': '1.0.29',
+    'request_host': 'app://resources',
+    'p_bd': '1.0.0.41',
+    'is_new_login': '1',
+    'is_from_iesaccountsaas': '1',
+    'device_platform': 'PC',
+    'version_code': '3.5.2',
+    'account_sdk_source_info': '00',
+    'biz_trace_id': bizTraceId,
+    'device_id': _ensureDeviceId(),
+    'install_id': _ensureIid(),
+    'did': _ensureDeviceId(),
+    'iid': _ensureIid(),
+    'msToken': _qrMsToken,
+  };
 
-  void _mergeSetCookies(List<String> lines) {
-    const ignoreNames = {
-      'path',
-      'domain',
-      'expires',
-      'max-age',
-      'samesite',
-      'secure',
-      'httponly',
-    };
+  void _mergeSetCookies(List<String> lines, Uri origin, {SodaCookieJar? jar}) {
+    final target = jar ?? _qrCookieJar;
     for (final line in lines) {
-      final first = line.split(';').first;
-      final idx = first.indexOf('=');
-      if (idx <= 0) continue;
-      final name = first.substring(0, idx).trim();
-      final value = first.substring(idx + 1).trim();
-      if (name.isEmpty || value.isEmpty || ignoreNames.contains(name.toLowerCase())) {
-        continue;
-      }
-      _qrCookies[name] = value;
+      target.applySetCookie(line, origin);
     }
   }
 
-  void _mergeCookieString(String raw) {
-    for (final part in raw.split(';')) {
-      final idx = part.indexOf('=');
-      if (idx <= 0) continue;
-      final name = part.substring(0, idx).trim();
-      final value = part.substring(idx + 1).trim();
-      if (name.isNotEmpty && value.isNotEmpty) {
-        _qrCookies[name] = value;
-      }
-    }
+  void _mergeCookieString(String raw, Uri origin, {SodaCookieJar? jar}) {
+    (jar ?? _qrCookieJar).importCookieText(raw, origin: origin);
   }
 
-  String _cookieHeader() =>
-      _qrCookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-
-  String _authCookieHeader() {
-    if (_authCookies.isNotEmpty) {
-      return _authCookies.entries
-          .map((entry) => '${entry.key}=${entry.value}')
-          .join('; ');
+  String _cookieHeaderFor(SodaCookieJar jar, Uri uri, String label) {
+    final header = jar.headerFor(uri);
+    if (header == null) {
+      throw PlatformException(
+        '汽水音乐$label Cookie 存在冲突，为避免串号已停止请求',
+        code: 'COOKIE_CONFLICT',
+      );
     }
-    return _sessionId.isNotEmpty ? 'sessionid=$_sessionId;' : '';
+    return header;
   }
+
+  String _cookieHeader(Uri uri) => _cookieHeaderFor(_qrCookieJar, uri, '登录');
+
+  String _authCookieHeader(Uri uri) =>
+      _cookieHeaderFor(_authCookieJar, uri, '账号');
 
   String _encodeFormBody(Map<String, String> params) => params.entries
-      .map((e) =>
-          '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+      .map(
+        (e) =>
+            '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
+      )
       .join('&');
 
   String _md5HexUpper(String input) =>
       md5.convert(utf8.encode(input)).toString().toUpperCase();
 
   Map<String, String> _pcQuery([Map<String, String>? extra]) => {
-        'aid': _aid,
-        'app_name': 'luna_pc',
-        'region': 'cn',
-        'geo_region': 'cn',
-        'os_region': 'cn',
-        'sim_region': '',
-        'device_id': _ensureDeviceId(),
-        'cdid': '',
-        'iid': _ensureIid(),
-        'version_name': '3.3.0',
-        'version_code': '30030000',
-        'channel': 'official',
-        'build_mode': 'master',
-        'network_carrier': '',
-        'ac': 'wifi',
-        'tz_name': 'Asia/Shanghai',
-        'resolution': '',
-        'device_platform': 'windows',
-        'device_type': 'Windows',
-        'os_version': 'Windows 11',
-        'fp': _ensureDeviceId(),
-        ...?extra,
-      };
+    'aid': _aid,
+    'app_name': 'luna_pc',
+    'region': 'cn',
+    'geo_region': 'cn',
+    'os_region': 'cn',
+    'sim_region': '',
+    'device_id': _ensureDeviceId(),
+    'cdid': '',
+    'iid': _ensureIid(),
+    'version_name': '3.3.0',
+    'version_code': '30030000',
+    'channel': 'official',
+    'build_mode': 'master',
+    'network_carrier': '',
+    'ac': 'wifi',
+    'tz_name': 'Asia/Shanghai',
+    'resolution': '',
+    'device_platform': 'windows',
+    'device_type': 'Windows',
+    'os_version': 'Windows 11',
+    'fp': _ensureDeviceId(),
+    ...?extra,
+  };
 
-  Map<String, String> _pcHeaders([Map<String, String>? extra]) => {
-        'User-Agent': _pcAppUa,
-        'x-luna-background-type': 'foreground',
-        'x-luna-is-background-req': '0',
-        'x-luna-is-local-user': '1',
-        if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
-        ...?extra,
-      };
+  Map<String, String> _pcHeaders(Uri uri, [Map<String, String>? extra]) {
+    final cookie = _authCookieHeader(uri);
+    return {
+      'User-Agent': _pcAppUa,
+      'x-luna-background-type': 'foreground',
+      'x-luna-is-background-req': '0',
+      'x-luna-is-local-user': '1',
+      if (cookie.isNotEmpty) 'Cookie': cookie,
+      ...?extra,
+    };
+  }
 
   String? _buildImageUrl(
     Map<String, dynamic>? image, {
@@ -306,109 +304,236 @@ class SodaPlatform extends MusicPlatformAdapter
     return decoded;
   }
 
+  static const int _identityVersion = 2;
+
+  Uri _sodaUri(String path) => Uri.parse('$_baseUrl$path');
+
+  bool _validDeviceId(String value) => RegExp(r'^\d{16}$').hasMatch(value);
+
+  bool _validIid(String value) => RegExp(r'^\d{15}$').hasMatch(value);
+
+  String _primarySessionId(SodaCookieJar jar, Uri uri) {
+    for (final name in const [
+      'sessionid',
+      'sessionid_ss',
+      'sid_guard',
+      'sid_tt',
+    ]) {
+      final value = jar.valueFor(name, uri);
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return '';
+  }
+
   @override
   Future<void> restoreSession(Map<String, dynamic>? saved) async {
     _sessionId = '';
-    _authCookies.clear();
+    _deviceId = '';
+    _iid = '';
+    _fp = '';
+    _authCookieJar.clear();
+    _qrCookieJar.clear();
     _pendingSecondVerification = null;
     _account = null;
     if (saved == null) {
       _ensureDeviceId();
       _ensureIid();
+      _ensureFp();
       return;
     }
-    _deviceId = (saved['deviceId'] as String?) ?? '';
+
+    final savedDeviceId = saved['deviceId']?.toString().trim() ?? '';
+    final savedIid = saved['iid']?.toString().trim() ?? '';
+    _deviceId = _validDeviceId(savedDeviceId) ? savedDeviceId : '';
+    _iid = _validIid(savedIid) ? savedIid : '';
     _ensureDeviceId();
-    _iid = (saved['iid'] as String?) ?? '';
     _ensureIid();
-    _sessionId = (saved['sessionId'] as String?) ?? '';
+    final savedFp = saved['fp']?.toString().trim() ?? '';
+    _fp = savedFp.isNotEmpty ? savedFp : _deviceId;
+
+    final rawJar = saved['cookieJar'];
+    if (rawJar != null) {
+      _authCookieJar.restoreJson(rawJar);
+    }
     final cookies = saved['cookies'];
     if (cookies is Map) {
-      for (final entry in cookies.entries) {
-        final name = entry.key.toString().trim();
-        final value = entry.value?.toString().trim() ?? '';
-        if (name.isNotEmpty && value.isNotEmpty) {
-          _authCookies[name] = value;
+      final legacy = cookies.map(
+        (key, value) => MapEntry(key.toString(), value?.toString() ?? ''),
+      );
+      for (final entry in legacy.entries) {
+        if (!_authCookieJar.hasName(entry.key) && entry.value.isNotEmpty) {
+          final temporary = SodaCookieJar()
+            ..importLegacy({entry.key: entry.value});
+          for (final cookie in temporary.all) {
+            _authCookieJar.put(cookie);
+          }
         }
       }
     }
-    if (_sessionId.isNotEmpty && !_authCookies.containsKey('sessionid')) {
-      _authCookies['sessionid'] = _sessionId;
+
+    _sessionId = saved['sessionId']?.toString().trim() ?? '';
+    final baseUri = _sodaUri('/');
+    if (_sessionId.isNotEmpty && !_authCookieJar.hasName('sessionid')) {
+      _authCookieJar.importLegacy({'sessionid': _sessionId});
     }
-    _sessionId = _authCookies['sessionid']?.trim() ?? _sessionId;
-    if (saved['account'] is Map<String, dynamic>) {
-      _account = PlatformAccount.fromJson(saved['account'] as Map<String, dynamic>);
+    final jarSession = _primarySessionId(_authCookieJar, baseUri);
+    if (jarSession.isNotEmpty) _sessionId = jarSession;
+
+    final rawAccount = saved['account'];
+    if (rawAccount is Map) {
+      _account = PlatformAccount.fromJson(
+        rawAccount.map((key, value) => MapEntry(key.toString(), value)),
+      );
     }
   }
 
   @override
   Map<String, dynamic>? exportSession() {
     return {
+      'identityVersion': _identityVersion,
       'deviceId': _ensureDeviceId(),
       'iid': _ensureIid(),
+      'fp': _ensureFp(),
       'sessionId': _sessionId,
-      'cookies': Map<String, String>.from(_authCookies),
+      'cookies': _authCookieJar.toValueMap(),
+      'cookieJar': _authCookieJar.toJson(),
       'account': _account?.toJson(),
     };
   }
 
+  bool get _hasAuthCookies =>
+      _authCookieJar.isNotEmpty || _sessionId.isNotEmpty;
+
   @override
-  Future<PlatformAccount?> refreshAccount() async {
-    if (_sessionId.isEmpty && _authCookies.isEmpty) {
-      _account = null;
-      return null;
-    }
+  Future<PlatformAccount?> verifyRestoredSession() async {
+    if (!_hasAuthCookies) return null;
     try {
-      final resp = await _dio.get<dynamic>(
-        '$_baseUrl/luna/pc/me',
-        queryParameters: _pcQuery(),
-        options: Options(headers: _pcHeaders()),
-      );
-      final data = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
-      if (data is! Map<String, dynamic>) {
+      return await _verifyAccountStrict();
+    } on PlatformException catch (error) {
+      if (const {
+        '401',
+        '403',
+        '1000016',
+        'LOGIN_REQUIRED',
+      }.contains(error.code)) {
         _account = null;
         return null;
       }
-      final statusCode = (data['status_code'] as num?)?.toInt();
-      if (statusCode != null && statusCode != 0) {
-        _account = null;
-        return null;
-      }
-      final user = (data['my_info'] ?? data['user'] ?? data['user_info'])
-          as Map<String, dynamic>?;
-      if (user == null) {
-        _account = null;
-        return null;
-      }
-      final uid = (user['id'] ?? user['uid'] ?? '').toString();
-      if (uid.isEmpty || uid == '0') {
-        _account = null;
-        return null;
-      }
-      final nickname = (user['nickname'] ?? user['name'] ?? '').toString();
-      final isVip = user['is_vip'] == true ||
-          (user['vip_info'] is Map && user['vip_info']['is_vip'] == true) ||
-          (user['vip_stage'] != null &&
-              user['vip_stage'].toString().isNotEmpty &&
-              user['vip_stage'].toString() != 'none');
-      _account = PlatformAccount(
-        platformId: id,
-        userId: uid,
-        nickname: nickname.isNotEmpty ? nickname : '汽水用户 $uid',
-        avatarUrl: (user['avatar_url'] ?? user['avatar'])?.toString(),
-        isVip: isVip,
-        vipLabel: isVip ? '汽水 VIP' : '普通账号',
-        loggedInAt: DateTime.now(),
-      );
-      return _account;
-    } catch (_) {
-      return null;
+      rethrow;
     }
   }
 
   @override
+  Future<PlatformAccount?> refreshAccount() async {
+    if (!_hasAuthCookies) {
+      _account = null;
+      return null;
+    }
+    try {
+      return await _verifyAccountStrict();
+    } on VerificationRequiredException {
+      rethrow;
+    } on DioException {
+      return _account;
+    } on PlatformException catch (error) {
+      if (const {
+        '401',
+        '403',
+        '1000016',
+        'LOGIN_REQUIRED',
+      }.contains(error.code)) {
+        _account = null;
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<PlatformAccount> _verifyAccountStrict() async {
+    if (!_hasAuthCookies) {
+      throw PlatformException('请先登录汽水音乐账号', code: 'LOGIN_REQUIRED');
+    }
+    final uri = _sodaUri('/luna/pc/me');
+    final resp = await _dio.get<dynamic>(
+      uri.toString(),
+      queryParameters: _pcQuery(),
+      options: Options(headers: _pcHeaders(uri)),
+    );
+    _mergeSetCookies(
+      resp.headers.map['set-cookie'] ?? const <String>[],
+      uri,
+      jar: _authCookieJar,
+    );
+    final rotated = _primarySessionId(_authCookieJar, uri);
+    if (rotated.isNotEmpty) _sessionId = rotated;
+    final status = resp.statusCode ?? 0;
+    if (status == 429) {
+      throw PlatformException('汽水音乐请求过于频繁，请稍后再试', code: '429');
+    }
+    if (status == 403) {
+      throw VerificationRequiredException('汽水音乐要求完成安全验证，请稍后再试', code: '403');
+    }
+    if (status >= 400) {
+      throw PlatformException('汽水音乐请求失败（HTTP $status）', code: '$status');
+    }
+    final data = resp.data is String
+        ? jsonDecode(resp.data as String)
+        : resp.data;
+    if (data is! Map<String, dynamic>) {
+      throw PlatformException('汽水音乐账号接口返回格式异常', code: 'RESPONSE_INVALID');
+    }
+    final statusCode = (data['status_code'] as num?)?.toInt();
+    if (statusCode != null && statusCode != 0) {
+      final statusInfo = data['status_info'];
+      final message =
+          (statusInfo is Map ? statusInfo['status_msg'] : data['status_msg'])
+              ?.toString()
+              .trim() ??
+          '';
+      final lower = message.toLowerCase();
+      final authFailure =
+          const {401, 403, 1000016}.contains(statusCode) ||
+          lower.contains('login') ||
+          lower.contains('session') ||
+          message.contains('登录') ||
+          message.contains('过期');
+      final error = PlatformException(
+        message.isNotEmpty ? message : '汽水音乐登录状态已失效 ($statusCode)',
+        code: authFailure ? 'LOGIN_REQUIRED' : '$statusCode',
+      );
+      if (authFailure) _account = null;
+      throw error;
+    }
+    final user =
+        (data['my_info'] ?? data['user'] ?? data['user_info'])
+            as Map<String, dynamic>?;
+    final uid = (user?['id'] ?? user?['uid'] ?? '').toString();
+    if (user == null || uid.isEmpty || uid == '0') {
+      _account = null;
+      throw PlatformException('汽水音乐登录状态已失效', code: 'LOGIN_REQUIRED');
+    }
+    final nickname = (user['nickname'] ?? user['name'] ?? '').toString();
+    final isVip =
+        user['is_vip'] == true ||
+        (user['vip_info'] is Map && user['vip_info']['is_vip'] == true) ||
+        (user['vip_stage'] != null &&
+            user['vip_stage'].toString().isNotEmpty &&
+            user['vip_stage'].toString() != 'none');
+    _account = PlatformAccount(
+      platformId: id,
+      userId: uid,
+      nickname: nickname.isNotEmpty ? nickname : '汽水用户 $uid',
+      avatarUrl: (user['avatar_url'] ?? user['avatar'])?.toString(),
+      isVip: isVip,
+      vipLabel: isVip ? '汽水 VIP' : '普通账号',
+      loggedInAt: DateTime.now(),
+    );
+    return _account!;
+  }
+
+  @override
   Future<QrLoginSession> startQrLogin() async {
-    _qrCookies.clear();
+    _qrCookieJar.clear();
     _qrCooldownUntil = null;
     _qrLastCheckAt = null;
     _qrLastResult = null;
@@ -419,8 +544,9 @@ class SodaPlatform extends MusicPlatformAdapter
     _qrTokenValue = '';
 
     final bizTraceId = _randomBizTraceId();
+    final qrUri = _sodaUri('/passport/web/get_qrcode/');
     final resp = await _dio.get<dynamic>(
-      '$_baseUrl/passport/web/get_qrcode/',
+      qrUri.toString(),
       queryParameters: {
         ..._commonPassportParams(bizTraceId),
         'next': _baseUrl,
@@ -428,15 +554,19 @@ class SodaPlatform extends MusicPlatformAdapter
         'need_short_url': 'false',
         'is_new_login': '1',
       },
-      options: Options(headers: {
-        'Accept': 'application/json, text/javascript',
-        'User-Agent': _passportUa,
-        'x-tt-passport-verify-portrait': _qrVerifyPortraitId,
-        'x-tt-passport-trace-id': bizTraceId,
-      }),
+      options: Options(
+        headers: {
+          'Accept': 'application/json, text/javascript',
+          'User-Agent': _passportUa,
+          'x-tt-passport-verify-portrait': _qrVerifyPortraitId,
+          'x-tt-passport-trace-id': bizTraceId,
+        },
+      ),
     );
-    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[]);
-    final payload = resp.data is String ? jsonDecode(resp.data as String) : resp.data;
+    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[], qrUri);
+    final payload = resp.data is String
+        ? jsonDecode(resp.data as String)
+        : resp.data;
     final data = payload?['data'] as Map<String, dynamic>?;
     final token = data?['token']?.toString().trim() ?? '';
     final message = payload?['message']?.toString() ?? '';
@@ -454,49 +584,61 @@ class SodaPlatform extends MusicPlatformAdapter
     }
     _qrIsFrontier = data?['is_frontier'] == true;
     _qrTokenValue = token;
-    return QrLoginSession(
-      key: token,
-      qrContent: qrIndexUrl,
-    );
+    return QrLoginSession(key: token, qrContent: qrIndexUrl);
   }
 
-  String _extractSessionId(Headers headers, Map<String, dynamic> payload) {
-    _mergeSetCookies(headers.map['set-cookie'] ?? const <String>[]);
+  String _extractSessionId(
+    Headers headers,
+    Map<String, dynamic> payload,
+    Uri origin,
+  ) {
+    _mergeSetCookies(headers.map['set-cookie'] ?? const <String>[], origin);
     final data = payload['data'] as Map<String, dynamic>?;
     for (final key in const ['session_cookie', 'cookie']) {
       final v1 = data?[key]?.toString().trim() ?? '';
-      if (v1.isNotEmpty) _mergeCookieString(v1);
+      if (v1.isNotEmpty) _mergeCookieString(v1, origin);
       final v2 = payload[key]?.toString().trim() ?? '';
-      if (v2.isNotEmpty) _mergeCookieString(v2);
+      if (v2.isNotEmpty) _mergeCookieString(v2, origin);
     }
+    void putSessionId(String value) {
+      if (value.isEmpty) return;
+      _mergeCookieString('sessionid=$value', origin);
+    }
+
     for (final key in const ['sessionid', 'session_id']) {
-      final direct = data?[key]?.toString().trim() ?? '';
-      if (direct.isNotEmpty) _qrCookies['sessionid'] = direct;
+      putSessionId(data?[key]?.toString().trim() ?? '');
     }
     final auth = data?['auth'];
     if (auth is Map) {
       for (final key in const ['sessionid', 'session_id']) {
-        final v = auth[key]?.toString().trim() ?? '';
-        if (v.isNotEmpty) _qrCookies['sessionid'] = v;
+        putSessionId(auth[key]?.toString().trim() ?? '');
       }
     }
     final redirect = data?['redirect_url']?.toString() ?? '';
     if (redirect.isNotEmpty) {
       final uri = Uri.tryParse(redirect);
-      final sid = uri?.queryParameters['sessionid'];
-      if (sid != null && sid.isNotEmpty) _qrCookies['sessionid'] = sid;
+      putSessionId(uri?.queryParameters['sessionid']?.trim() ?? '');
     }
-    for (final key in const ['sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt']) {
-      final val = _qrCookies[key]?.trim() ?? '';
-      if (val.isNotEmpty) return val;
+    for (final name in const [
+      'sessionid',
+      'sessionid_ss',
+      'sid_guard',
+      'sid_tt',
+    ]) {
+      for (final cookie in _qrCookieJar.all) {
+        if (cookie.name == name && cookie.value.trim().isNotEmpty) {
+          return cookie.value.trim();
+        }
+      }
     }
-    return '';
+    return _primarySessionId(_qrCookieJar, origin);
   }
 
   Future<void> _harvestRedirectCookies(String startUrl) async {
     var currentUrl = startUrl;
     for (var hop = 0; hop < 5; hop++) {
-      final cookieHeader = _cookieHeader();
+      final currentUri = Uri.parse(currentUrl);
+      final cookieHeader = _cookieHeader(currentUri);
       final rResp = await _dio.get<dynamic>(
         currentUrl,
         options: Options(
@@ -509,15 +651,14 @@ class SodaPlatform extends MusicPlatformAdapter
           },
         ),
       );
-      _mergeSetCookies(rResp.headers.map['set-cookie'] ?? const <String>[]);
-      if (const ['sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt'].any(
-        (key) => (_qrCookies[key] ?? '').isNotEmpty,
-      )) {
-        return;
-      }
+      _mergeSetCookies(
+        rResp.headers.map['set-cookie'] ?? const <String>[],
+        currentUri,
+      );
+      if (_primarySessionId(_qrCookieJar, currentUri).isNotEmpty) return;
       final location = rResp.headers.value('location')?.trim() ?? '';
       if (location.isEmpty) return;
-      currentUrl = Uri.parse(currentUrl).resolve(location).toString();
+      currentUrl = currentUri.resolve(location).toString();
     }
   }
 
@@ -542,10 +683,11 @@ class SodaPlatform extends MusicPlatformAdapter
       'is_new_login': '1',
       'next': _baseUrl,
     });
-    final cookieHeader = _cookieHeader();
+    final pollUri = _sodaUri('/passport/web/check_qrconnect/');
+    final cookieHeader = _cookieHeader(pollUri);
 
     final resp = await _dio.post<dynamic>(
-      '$_baseUrl/passport/web/check_qrconnect/',
+      pollUri.toString(),
       queryParameters: _commonPassportParams(bizTraceId),
       data: bodyStr,
       options: Options(
@@ -560,22 +702,30 @@ class SodaPlatform extends MusicPlatformAdapter
         },
       ),
     );
-    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[]);
-    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
-        as Map<String, dynamic>;
-    return _interpretQrPayload(resp.headers, payload, now);
+    _mergeSetCookies(
+      resp.headers.map['set-cookie'] ?? const <String>[],
+      pollUri,
+    );
+    final payload =
+        (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+            as Map<String, dynamic>;
+    return _interpretQrPayload(resp.headers, payload, now, pollUri);
   }
 
   Future<QrPollResult> _interpretQrPayload(
     Headers responseHeaders,
     Map<String, dynamic> payload,
     DateTime now,
+    Uri origin,
   ) async {
     final data = payload['data'] as Map<String, dynamic>? ?? const {};
     final errorCode = (data['error_code'] as num?)?.toInt() ?? 0;
-    final desc = (data['description'] ?? payload['message'] ?? '').toString().trim();
+    final desc = (data['description'] ?? payload['message'] ?? '')
+        .toString()
+        .trim();
     final rawStatus = (data['status']?.toString() ?? '').trim().toLowerCase();
-    final confirmed = rawStatus == '3' ||
+    final confirmed =
+        rawStatus == '3' ||
         rawStatus == 'confirmed' ||
         rawStatus == 'success' ||
         data['logged_in'] == true ||
@@ -607,9 +757,12 @@ class SodaPlatform extends MusicPlatformAdapter
     }
 
     if (errorCode == 7 && !confirmed) {
-      _qrCooldownUntil = now.add(const Duration(milliseconds: _rateLimitCooldownMs));
+      _qrCooldownUntil = now.add(
+        const Duration(milliseconds: _rateLimitCooldownMs),
+      );
       _qrLastCheckAt = now;
-      final res = _qrLastResult ??
+      final res =
+          _qrLastResult ??
           const QrPollResult(
             status: QrLoginStatus.waiting,
             message: '汽水正在确认登录，请稍候…',
@@ -624,35 +777,40 @@ class SodaPlatform extends MusicPlatformAdapter
         !desc.contains('操作频繁')) {
       final hint = errorCode == 2156
           ? '汽水扫码触发风控 ($errorCode)，请切换到上方「Cookie / Token」标签页粘贴 sessionid 登录'
-          : (desc.isNotEmpty ? '$desc (错误码: $errorCode)' : '登录校验失败 (错误码: $errorCode)');
-      return QrPollResult(
-        status: QrLoginStatus.failed,
-        message: hint,
-      );
+          : (desc.isNotEmpty
+                ? '$desc (错误码: $errorCode)'
+                : '登录校验失败 (错误码: $errorCode)');
+      return QrPollResult(status: QrLoginStatus.failed, message: hint);
     }
 
     if (confirmed) {
-      var sid = _extractSessionId(responseHeaders, payload);
+      var sid = _extractSessionId(responseHeaders, payload, origin);
       if (sid.isEmpty) {
         final redirectUrl = data['redirect_url']?.toString().trim() ?? '';
         if (redirectUrl.isNotEmpty) {
           try {
             await _harvestRedirectCookies(redirectUrl);
-            sid = _extractSessionId(Headers(), const {});
+            sid = _extractSessionId(Headers(), const {}, origin);
           } catch (_) {}
         }
       }
       if (sid.isNotEmpty) {
+        final previousJar = _authCookieJar.toJson();
+        final previousSid = _sessionId;
         _adoptQrCookies();
-        final acc = await refreshAccount();
-        if (acc != null) {
+        try {
+          await _verifyAccountStrict();
           _pendingSecondVerification = null;
-          _qrCookies.clear();
+          _qrCookieJar.clear();
           _qrTokenValue = '';
-          return const QrPollResult(status: QrLoginStatus.confirmed, message: '登录成功');
+          return const QrPollResult(
+            status: QrLoginStatus.confirmed,
+            message: '登录成功',
+          );
+        } catch (_) {
+          _authCookieJar.restoreJson(previousJar);
+          _sessionId = previousSid;
         }
-        _sessionId = '';
-        _authCookies.clear();
       }
       return const QrPollResult(
         status: QrLoginStatus.failed,
@@ -665,25 +823,48 @@ class SodaPlatform extends MusicPlatformAdapter
             status: QrLoginStatus.scanned,
             message: '已扫码，请在手机上确认登录',
           )
-        : const QrPollResult(
-            status: QrLoginStatus.waiting,
-            message: '等待扫码…',
-          );
+        : const QrPollResult(status: QrLoginStatus.waiting, message: '等待扫码…');
     _qrLastResult = res;
     _qrLastCheckAt = now;
     return res;
   }
 
   void _adoptQrCookies() {
-    _authCookies.addAll(_qrCookies);
-    final sid = _qrCookies['sessionid']?.trim() ??
-        _qrCookies['sessionid_ss']?.trim() ??
-        _qrCookies['sid_guard']?.trim() ??
-        _qrCookies['sid_tt']?.trim() ??
-        '';
-    if (sid.isNotEmpty) {
-      _sessionId = sid;
+    _authCookieJar.clear();
+    final apiUri = _sodaUri('/');
+    const criticalNames = {
+      'sessionid',
+      'sessionid_ss',
+      'sid_guard',
+      'sid_tt',
+      'uid_tt',
+      'uid_tt_ss',
+      'passport_csrf_token',
+      'passport_csrf_token_default',
+      'odin_tt',
+      'ttwid',
+      'ssid_ucp_v1',
+      'session_tlb_tag',
+    };
+    for (final cookie in _qrCookieJar.all) {
+      _authCookieJar.put(cookie);
+      if (criticalNames.contains(cookie.name) &&
+          !cookie.matches(apiUri, DateTime.now().toUtc())) {
+        _authCookieJar.put(
+          SodaCookie(
+            name: cookie.name,
+            value: cookie.value,
+            domain: '.qishui.com',
+            path: '/',
+            hostOnly: false,
+            secure: true,
+            httpOnly: cookie.httpOnly,
+            expiresAt: cookie.expiresAt,
+          ),
+        );
+      }
     }
+    _sessionId = _primarySessionId(_authCookieJar, apiUri);
   }
 
   @override
@@ -717,7 +898,9 @@ class SodaPlatform extends MusicPlatformAdapter
         .where((entry) => entry.key.toLowerCase() == 'cookie')
         .map((entry) => entry.value)
         .join('; ');
-    if (suppliedCookie.trim().isNotEmpty) _mergeCookieString(suppliedCookie);
+    if (suppliedCookie.trim().isNotEmpty) {
+      _mergeCookieString(suppliedCookie, uri);
+    }
     requestHeaders.removeWhere(
       (name, _) => const {
         'cookie',
@@ -726,15 +909,10 @@ class SodaPlatform extends MusicPlatformAdapter
         'connection',
       }.contains(name.toLowerCase()),
     );
-    if (!requestHeaders.keys.any(
-      (name) => name.toLowerCase() == 'x-forwarded-for',
-    )) {
-      requestHeaders['X-Forwarded-For'] = _randomDomesticIp();
-    }
-
     final rawBody = request['body'];
     final body = rawBody?.toString();
-    final timeoutMs = int.tryParse(request['timeout']?.toString() ?? '') ?? 30000;
+    final timeoutMs =
+        int.tryParse(request['timeout']?.toString() ?? '') ?? 30000;
     final timeout = Duration(milliseconds: timeoutMs.clamp(1000, 180000));
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
@@ -748,19 +926,21 @@ class SodaPlatform extends MusicPlatformAdapter
         for (final entry in requestHeaders.entries) {
           rawRequest.headers.set(entry.key, entry.value);
         }
-        final cookie = _cookieHeader();
+        final cookie = _cookieHeader(currentUri);
         if (cookie.isNotEmpty) rawRequest.headers.set('Cookie', cookie);
         if (currentBody != null) rawRequest.write(currentBody);
         final response = await rawRequest.close().timeout(timeout);
         _mergeSetCookies(
           response.headers[HttpHeaders.setCookieHeader] ?? const <String>[],
+          currentUri,
         );
         final bytes = await response.fold<List<int>>(
           <int>[],
           (all, chunk) => all..addAll(chunk),
         );
         final location = response.headers.value(HttpHeaders.locationHeader);
-        final redirectStatus = response.statusCode == 301 ||
+        final redirectStatus =
+            response.statusCode == 301 ||
             response.statusCode == 302 ||
             response.statusCode == 303 ||
             response.statusCode == 307 ||
@@ -823,9 +1003,10 @@ class SodaPlatform extends MusicPlatformAdapter
       ..._normalizeBizParams(decision['biz_params']),
     };
     final bodyStr = _encodeFormBody(params);
-    final cookieHeader = _cookieHeader();
+    final pollUri = _sodaUri('/passport/web/check_qrconnect/');
+    final cookieHeader = _cookieHeader(pollUri);
     final resp = await _dio.post<dynamic>(
-      '$_baseUrl/passport/web/check_qrconnect/',
+      pollUri.toString(),
       queryParameters: {
         ..._commonPassportParams(bizTraceId),
         'isResend': 'true',
@@ -843,10 +1024,14 @@ class SodaPlatform extends MusicPlatformAdapter
         },
       ),
     );
-    _mergeSetCookies(resp.headers.map['set-cookie'] ?? const <String>[]);
-    final payload = (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
-        as Map<String, dynamic>;
-    return _interpretQrPayload(resp.headers, payload, DateTime.now());
+    _mergeSetCookies(
+      resp.headers.map['set-cookie'] ?? const <String>[],
+      pollUri,
+    );
+    final payload =
+        (resp.data is String ? jsonDecode(resp.data as String) : resp.data)
+            as Map<String, dynamic>;
+    return _interpretQrPayload(resp.headers, payload, DateTime.now(), pollUri);
   }
 
   bool _isAllowedVerificationUri(Uri uri) {
@@ -892,9 +1077,6 @@ class SodaPlatform extends MusicPlatformAdapter
     return const {};
   }
 
-  String _randomDomesticIp() =>
-      '116.${20 + _random.nextInt(60)}.${_random.nextInt(255)}.${_random.nextInt(255)}';
-
   @override
   Future<PlatformAccount> loginWithCookie(String cookieInput) async {
     var raw = cookieInput.trim();
@@ -902,53 +1084,37 @@ class SodaPlatform extends MusicPlatformAdapter
     if (raw.toLowerCase().startsWith('cookie:')) {
       raw = raw.substring(raw.indexOf(':') + 1).trim();
     }
-    final parsed = _parseCookiePairs(raw);
-    if (parsed.isEmpty && !raw.contains('=')) {
-      parsed['sessionid'] = raw;
+    final previous = exportSession();
+    try {
+      final origin = _sodaUri('/');
+      _authCookieJar.clear();
+      if (!raw.contains('=')) {
+        _authCookieJar.importCookieText('sessionid=$raw', origin: origin);
+      } else {
+        _authCookieJar.importCookieText(raw, origin: origin);
+      }
+      final sid = _primarySessionId(_authCookieJar, origin);
+      if (sid.isEmpty) {
+        throw PlatformException('Cookie 中缺少有效的汽水 sessionid');
+      }
+      _sessionId = sid;
+      return await _verifyAccountStrict();
+    } catch (_) {
+      await restoreSession(previous);
+      rethrow;
     }
-    final sid = parsed['sessionid'] ??
-        parsed['sessionid_ss'] ??
-        parsed['sid_guard'] ??
-        parsed['sid_tt'] ??
-        '';
-    if (sid.isEmpty) {
-      throw PlatformException('Cookie 中缺少有效的汽水 sessionid');
-    }
-    final previousSessionId = _sessionId;
-    final previousCookies = Map<String, String>.from(_authCookies);
-    _authCookies
-      ..clear()
-      ..addAll(parsed);
-    _sessionId = sid;
-    final acc = await refreshAccount();
-    if (acc == null) {
-      _sessionId = previousSessionId;
-      _authCookies
-        ..clear()
-        ..addAll(previousCookies);
-      throw PlatformException('sessionid 无效或已过期');
-    }
-    return acc;
-  }
-
-  Map<String, String> _parseCookiePairs(String raw) {
-    final result = <String, String>{};
-    for (final part in raw.split(';')) {
-      final idx = part.indexOf('=');
-      if (idx <= 0) continue;
-      final name = part.substring(0, idx).trim();
-      final value = part.substring(idx + 1).trim();
-      if (name.isNotEmpty && value.isNotEmpty) result[name] = value;
-    }
-    return result;
   }
 
   @override
   Future<void> logout() async {
     _sessionId = '';
-    _authCookies.clear();
-    _qrCookies.clear();
+    _authCookieJar.clear();
+    _qrCookieJar.clear();
     _pendingSecondVerification = null;
+    _qrLastResult = null;
+    _qrLastCheckAt = null;
+    _qrCooldownUntil = null;
+    _qrTokenValue = '';
     _account = null;
   }
 
@@ -1041,17 +1207,21 @@ class SodaPlatform extends MusicPlatformAdapter
             }
           }
           final msToken =
-              (signData['msToken'] ?? signData['ms_token'])?.toString().trim() ??
-                  '';
+              (signData['msToken'] ?? signData['ms_token'])
+                  ?.toString()
+                  .trim() ??
+              '';
           final aBogus =
               (signData['aBogus'] ?? signData['a_bogus'])?.toString().trim() ??
-                  '';
+              '';
           if (msToken.isNotEmpty || aBogus.isNotEmpty) {
-            return targetUri.replace(queryParameters: {
-              ...targetUri.queryParameters,
-              if (msToken.isNotEmpty) 'msToken': msToken,
-              if (aBogus.isNotEmpty) 'a_bogus': aBogus,
-            });
+            return targetUri.replace(
+              queryParameters: {
+                ...targetUri.queryParameters,
+                if (msToken.isNotEmpty) 'msToken': msToken,
+                if (aBogus.isNotEmpty) 'a_bogus': aBogus,
+              },
+            );
           }
           return targetUri;
         } catch (e) {
@@ -1070,7 +1240,11 @@ class SodaPlatform extends MusicPlatformAdapter
   }
 
   @override
-  Future<List<Track>> searchTracks(String keyword, {int page = 1, int pageSize = 30}) async {
+  Future<List<Track>> searchTracks(
+    String keyword, {
+    int page = 1,
+    int pageSize = 30,
+  }) async {
     final q = keyword.trim();
     if (q.isEmpty) return const [];
     final safePage = page < 1 ? 1 : page;
@@ -1095,6 +1269,7 @@ class SodaPlatform extends MusicPlatformAdapter
           '_rticket': rticket,
         },
       );
+      final cookie = _authCookieHeader(targetUri);
       final headers = <String, String>{
         'User-Agent': 'LunaPC/3.7.0(452316191)',
         'Accept': 'application/json',
@@ -1102,7 +1277,7 @@ class SodaPlatform extends MusicPlatformAdapter
         'X-Luna-Background-Type': 'foreground',
         'X-Luna-Is-Background-Req': '0',
         'X-Luna-Is-Local-User': '0',
-        if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
+        if (cookie.isNotEmpty) 'Cookie': cookie,
       };
       final signedUri = await _signPcRequest(
         targetUri: targetUri,
@@ -1116,8 +1291,10 @@ class SodaPlatform extends MusicPlatformAdapter
       );
       payload = _decodePcPayload(resp.data, '综合搜索');
     } else {
+      final searchUri = _sodaUri('/luna/search/track');
+      final cookie = _authCookieHeader(searchUri);
       final resp = await _dio.get<dynamic>(
-        '$_baseUrl/luna/search/track',
+        searchUri.toString(),
         queryParameters: {
           'device_platform': 'android',
           'os': 'android',
@@ -1141,11 +1318,12 @@ class SodaPlatform extends MusicPlatformAdapter
           'cursor': cursor,
           'count': safeSize.toString(),
         },
-        options: Options(headers: {
-          'User-Agent':
-              'com.luna.music/100198030 (Linux; U; Android 15; zh_CN_#Hans; ABR-AL80; Build/V417IR;tt-ok/3.12.13.19)',
-          if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
-        }),
+        options: Options(
+          headers: {
+            'User-Agent': 'com.luna.music/100198030 (Linux; U; Android 15; zh_CN_#Hans; ABR-AL80; Build/V417IR;tt-ok/3.12.13.19)',
+            if (cookie.isNotEmpty) 'Cookie': cookie,
+          },
+        ),
       );
       payload = _decodePcPayload(resp.data, '曲目搜索');
     }
@@ -1175,17 +1353,19 @@ class SodaPlatform extends MusicPlatformAdapter
     final title = (pl['title']?.toString().trim().isNotEmpty == true)
         ? pl['title'].toString().trim()
         : (pl['public_title']?.toString().trim().isNotEmpty == true
-            ? pl['public_title'].toString().trim()
-            : '未命名歌单');
-    final creator = (owner?['public_name']?.toString().trim().isNotEmpty == true)
+              ? pl['public_title'].toString().trim()
+              : '未命名歌单');
+    final creator =
+        (owner?['public_name']?.toString().trim().isNotEmpty == true)
         ? owner!['public_name'].toString().trim()
         : (owner?['nickname']?.toString().trim().isNotEmpty == true
-            ? owner!['nickname'].toString().trim()
-            : fallbackCreator);
+              ? owner!['nickname'].toString().trim()
+              : fallbackCreator);
     final resCnt = pl['resource_cnt'] as Map<String, dynamic>?;
     final countTracks = (pl['count_tracks'] as num?)?.toInt() ?? 0;
-    final trackCount =
-        countTracks > 0 ? countTracks : ((resCnt?['track_cnt'] as num?)?.toInt() ?? 0);
+    final trackCount = countTracks > 0
+        ? countTracks
+        : ((resCnt?['track_cnt'] as num?)?.toInt() ?? 0);
     return PlaylistSummary(
       platformId: id,
       playlistId: pid,
@@ -1220,15 +1400,16 @@ class SodaPlatform extends MusicPlatformAdapter
       try {
         var cursor = '';
         final seenCursors = <String>{};
+        final playlistUri = _sodaUri('/luna/pc/user/playlist');
         for (var round = 0; round < 10; round++) {
           final resp = await _dio.get<dynamic>(
-            '$_baseUrl/luna/pc/user/playlist',
+            playlistUri.toString(),
             queryParameters: _pcQuery({
               'user_id': userId,
               'cursor': cursor,
               'count': '50',
             }),
-            options: Options(headers: _pcHeaders()),
+            options: Options(headers: _pcHeaders(playlistUri)),
           );
           final payload = _decodePcPayload(resp.data, '用户歌单');
           final list = payload['playlists'] as List<dynamic>? ?? const [];
@@ -1254,14 +1435,12 @@ class SodaPlatform extends MusicPlatformAdapter
     try {
       var cursor = '';
       final seenCursors = <String>{};
+      final myPlaylistUri = _sodaUri('/luna/pc/me/playlist');
       for (var round = 0; round < 10; round++) {
         final resp = await _dio.get<dynamic>(
-          '$_baseUrl/luna/pc/me/playlist',
-          queryParameters: _pcQuery({
-            'cursor': cursor,
-            'count': '50',
-          }),
-          options: Options(headers: _pcHeaders()),
+          myPlaylistUri.toString(),
+          queryParameters: _pcQuery({'cursor': cursor, 'count': '50'}),
+          options: Options(headers: _pcHeaders(myPlaylistUri)),
         );
         final payload = _decodePcPayload(resp.data, '我创建的歌单');
         final list = payload['playlists'] as List<dynamic>? ?? const [];
@@ -1283,25 +1462,26 @@ class SodaPlatform extends MusicPlatformAdapter
     }
 
     // 3. Collected / favorited playlists (/luna/pc/user/collection/mixed -> fallback /luna/me/collection/mixed).
-    Future<bool> fetchCollectedMixed(String path, Map<String, String> extra) async {
+    Future<bool> fetchCollectedMixed(
+      String path,
+      Map<String, String> extra,
+    ) async {
       var cursor = '';
       final seenCursors = <String>{};
       var fetchedAny = false;
+      final collectionUri = _sodaUri(path);
       for (var round = 0; round < 10; round++) {
         final resp = await _dio.get<dynamic>(
-          '$_baseUrl$path',
+          collectionUri.toString(),
           queryParameters: {
-            ..._pcQuery({
-              ...extra,
-              'cursor': cursor,
-              'count': '50',
-            }),
+            ..._pcQuery({...extra, 'cursor': cursor, 'count': '50'}),
             'item_types': 'playlist',
           },
-          options: Options(headers: _pcHeaders()),
+          options: Options(headers: _pcHeaders(collectionUri)),
         );
         final payload = _decodePcPayload(resp.data, '收藏歌单');
-        final mixed = payload['mixed_collections'] as List<dynamic>? ?? const [];
+        final mixed =
+            payload['mixed_collections'] as List<dynamic>? ?? const [];
         for (final item in mixed.whereType<Map<String, dynamic>>()) {
           final pl = item['playlist'];
           if (pl is Map<String, dynamic>) {
@@ -1357,11 +1537,13 @@ class SodaPlatform extends MusicPlatformAdapter
         ? item['entity'] as Map<String, dynamic>
         : item;
     final wrapper = entity['track_wrapper'];
-    final track = (wrapper is Map<String, dynamic> && wrapper['track'] is Map<String, dynamic>)
+    final track =
+        (wrapper is Map<String, dynamic> &&
+            wrapper['track'] is Map<String, dynamic>)
         ? wrapper['track'] as Map<String, dynamic>
         : ((entity['track'] is Map<String, dynamic>)
-            ? entity['track'] as Map<String, dynamic>
-            : entity);
+              ? entity['track'] as Map<String, dynamic>
+              : entity);
     final tid = track['id']?.toString() ?? '';
     if (tid.isEmpty) return null;
     final artists = (track['artists'] as List<dynamic>? ?? const [])
@@ -1391,18 +1573,20 @@ class SodaPlatform extends MusicPlatformAdapter
     String? cursor,
   }) async {
     if (_sessionId.isEmpty) throw PlatformException('请先登录汽水音乐账号');
+    final detailUri = _sodaUri('/luna/pc/playlist/detail');
     final resp = await _dio.get<dynamic>(
-      '$_baseUrl/luna/pc/playlist/detail',
+      detailUri.toString(),
       queryParameters: _pcQuery({
         'playlist_id': playlistId,
         'cursor': cursor ?? '',
         'count': pageSize.toString(),
       }),
-      options: Options(headers: _pcHeaders()),
+      options: Options(headers: _pcHeaders(detailUri)),
     );
     final payload = _decodePcPayload(resp.data, '歌单详情');
     final pl = payload['playlist'] as Map<String, dynamic>?;
-    final summary = (pl != null ? _parsePlaylistItem(pl) : null) ??
+    final summary =
+        (pl != null ? _parsePlaylistItem(pl) : null) ??
         PlaylistSummary(
           platformId: id,
           playlistId: playlistId,
@@ -1433,33 +1617,45 @@ class SodaPlatform extends MusicPlatformAdapter
     var complete = false;
     var skippedResources = false;
     PlaylistSummary? summary;
+    final detailUri = _sodaUri('/luna/pc/playlist/detail');
     while (true) {
       final resp = await _dio.get<dynamic>(
-        '$_baseUrl/luna/pc/playlist/detail',
+        detailUri.toString(),
         queryParameters: _pcQuery({
           'playlist_id': playlistId,
           'cursor': cursor,
           'count': '100',
         }),
-        options: Options(headers: _pcHeaders()),
+        options: Options(headers: _pcHeaders(detailUri)),
       );
       final payload = _decodePcPayload(resp.data, '歌单详情');
       if (summary == null && payload['playlist'] is Map<String, dynamic>) {
-        summary = _parsePlaylistItem(payload['playlist'] as Map<String, dynamic>);
+        summary = _parsePlaylistItem(
+          payload['playlist'] as Map<String, dynamic>,
+        );
       }
-      final resources = payload['media_resources'] as List<dynamic>? ?? const [];
+      final resources =
+          payload['media_resources'] as List<dynamic>? ?? const [];
       for (final res in resources.whereType<Map<String, dynamic>>()) {
         final t = _parseMediaResource(res);
-        if (t != null) { tracks.add(t); } else { skippedResources = true; }
+        if (t != null) {
+          tracks.add(t);
+        } else {
+          skippedResources = true;
+        }
       }
       final hasMore = payload['has_more'] == true;
       final nextCursor = payload['next_cursor']?.toString() ?? '';
-      if (payload['has_more'] == false) { complete = true; break; }
+      if (payload['has_more'] == false) {
+        complete = true;
+        break;
+      }
       if (!hasMore || nextCursor.isEmpty || nextCursor == cursor) break;
       cursor = nextCursor;
     }
     return PlaylistDetail(
-      summary: summary ??
+      summary:
+          summary ??
           PlaylistSummary(
             platformId: id,
             playlistId: playlistId,
@@ -1486,26 +1682,37 @@ class SodaPlatform extends MusicPlatformAdapter
       urlMatch.group(0)!,
       options: Options(
         followRedirects: true,
-        headers: {'User-Agent': _webUa, 'Referer': 'https://qishui.douyin.com/'},
+        headers: {
+          'User-Agent': _webUa,
+          'Referer': 'https://qishui.douyin.com/',
+        },
         responseType: ResponseType.plain,
       ),
     );
     final finalUrl = resp.realUri.toString();
     final html = resp.data ?? '';
-    final plId = Uri.tryParse(finalUrl)?.queryParameters['playlist_id'] ??
+    final plId =
+        Uri.tryParse(finalUrl)?.queryParameters['playlist_id'] ??
         RegExp(r'"playlist_id":"?(\d+)"?').firstMatch(html)?.group(1);
     if (plId != null && plId.isNotEmpty) {
       return getPlaylistDetail(plId);
     }
-    final trackId = Uri.tryParse(finalUrl)?.queryParameters['track_id'] ??
+    final trackId =
+        Uri.tryParse(finalUrl)?.queryParameters['track_id'] ??
         RegExp(r'"track_id":"?(\d+)"?').firstMatch(html)?.group(1) ??
         RegExp(r'/qishui/song/(\d+)').firstMatch(finalUrl)?.group(1);
     if (trackId == null || trackId.isEmpty) {
       throw PlatformException('未能从汽水音乐分享页解析出歌曲或歌单 ID');
     }
     final trackInfo = await _fetchTrackPayload(trackId);
-    final t = _parseMediaResource(trackInfo) ??
-        Track(platformId: id, songId: trackId, title: '汽水曲目 $trackId', artists: const []);
+    final t =
+        _parseMediaResource(trackInfo) ??
+        Track(
+          platformId: id,
+          songId: trackId,
+          title: '汽水曲目 $trackId',
+          artists: const [],
+        );
     return PlaylistDetail(
       summary: PlaylistSummary(
         platformId: id,
@@ -1530,7 +1737,7 @@ class SodaPlatform extends MusicPlatformAdapter
     final baseQuery = _pcQuery();
     var targetUri = Uri.parse('$_baseUrl/luna/pc/track_v2')
         .replace(queryParameters: baseQuery);
-    final reqHeaders = _pcHeaders({
+    final reqHeaders = _pcHeaders(targetUri, {
       'Content-Type': 'application/json; charset=utf-8',
       'X-SS-STUB': _md5HexUpper(bodyStr),
     });
@@ -1547,10 +1754,7 @@ class SodaPlatform extends MusicPlatformAdapter
     final resp = await _dio.post<String>(
       targetUri.toString(),
       data: bodyStr,
-      options: Options(
-        headers: reqHeaders,
-        responseType: ResponseType.plain,
-      ),
+      options: Options(headers: reqHeaders, responseType: ResponseType.plain),
     );
     final raw = resp.data ?? '';
     if (raw.trim().isNotEmpty) {
@@ -1571,8 +1775,10 @@ class SodaPlatform extends MusicPlatformAdapter
     }
     // Fallback 1: web track_v2 GET (matches libresoda web_track_v2_url)
     try {
+      final webTrackUri = _sodaUri('/luna/pc/track_v2');
+      final webCookie = _authCookieHeader(webTrackUri);
       final webResp = await _dio.get<dynamic>(
-        '$_baseUrl/luna/pc/track_v2',
+        webTrackUri.toString(),
         queryParameters: {
           'track_id': trackId,
           'media_type': 'track',
@@ -1580,15 +1786,17 @@ class SodaPlatform extends MusicPlatformAdapter
           'device_platform': 'web',
           'channel': 'pc_web',
         },
-        options: Options(headers: {
-          'User-Agent': _webUa,
-          if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
-        }),
+        options: Options(
+          headers: {
+            'User-Agent': _webUa,
+            if (webCookie.isNotEmpty) 'Cookie': webCookie,
+          },
+        ),
       );
       final webData = webResp.data is String
           ? (webResp.data.toString().trim().isEmpty
-              ? null
-              : jsonDecode(webResp.data as String))
+                ? null
+                : jsonDecode(webResp.data as String))
           : webResp.data;
       if (webData is Map<String, dynamic> && webData['track_player'] != null) {
         return webData;
@@ -1597,25 +1805,29 @@ class SodaPlatform extends MusicPlatformAdapter
 
     // Fallback 2: H5 SEO track endpoint (no app signature required)
     try {
-      final seoResp = await _dio.get<dynamic>(
+      final seoUri = Uri.parse(
         'https://beta-luna.douyin.com/luna/h5/seo_track',
-        queryParameters: {
-          'track_id': trackId,
-          'device_platform': 'web',
-        },
-        options: Options(headers: {
-          'User-Agent': _webUa,
-          if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
-        }),
+      );
+      final seoCookie = _authCookieHeader(seoUri);
+      final seoResp = await _dio.get<dynamic>(
+        seoUri.toString(),
+        queryParameters: {'track_id': trackId, 'device_platform': 'web'},
+        options: Options(
+          headers: {
+            'User-Agent': _webUa,
+            if (seoCookie.isNotEmpty) 'Cookie': seoCookie,
+          },
+        ),
       );
       final seoData = seoResp.data is String
           ? (seoResp.data.toString().trim().isEmpty
-              ? null
-              : jsonDecode(seoResp.data as String))
+                ? null
+                : jsonDecode(seoResp.data as String))
           : seoResp.data;
       if (seoData is Map<String, dynamic>) {
         final seoTrack = seoData['seo_track'] as Map<String, dynamic>?;
-        final trackPlayer = seoData['track_player'] ?? seoTrack?['track_player'];
+        final trackPlayer =
+            seoData['track_player'] ?? seoTrack?['track_player'];
         if (trackPlayer != null) {
           return {
             'track_player': trackPlayer,
@@ -1628,8 +1840,9 @@ class SodaPlatform extends MusicPlatformAdapter
     } catch (_) {}
 
     // Fallback 3: luna/media-player
+    final mediaUri = _sodaUri('/luna/media-player');
     final mpResp = await _dio.get<dynamic>(
-      '$_baseUrl/luna/media-player',
+      mediaUri.toString(),
       queryParameters: {
         ..._pcQuery(),
         'device_platform': 'web',
@@ -1637,11 +1850,15 @@ class SodaPlatform extends MusicPlatformAdapter
         'media_id': trackId,
         'queue_type': 'search_one_track',
       },
-      options: Options(headers: _pcHeaders({'User-Agent': _webUa})),
+      options: Options(headers: _pcHeaders(mediaUri, {'User-Agent': _webUa})),
     );
-    final mpData = (mpResp.data is String ? jsonDecode(mpResp.data as String) : mpResp.data)
-        as Map<String, dynamic>;
-    final infos = (mpData['player_infos'] as List<dynamic>?) ??
+    final mpData =
+        (mpResp.data is String
+                ? jsonDecode(mpResp.data as String)
+                : mpResp.data)
+            as Map<String, dynamic>;
+    final infos =
+        (mpData['player_infos'] as List<dynamic>?) ??
         (mpData['player_info'] != null ? [mpData['player_info']] : const []);
     if (infos.isEmpty) {
       throw PlatformException('汽水音乐未返回可用音频地址');
@@ -1665,42 +1882,47 @@ class SodaPlatform extends MusicPlatformAdapter
     final meta = map['video_meta'] is Map
         ? (map['video_meta'] as Map).cast<String, dynamic>()
         : const <String, dynamic>{};
-    final enc = (map['encrypt_info'] ?? map['EncryptInfo'] ?? map['encryptInfo'])
-            is Map
+    final enc =
+        (map['encrypt_info'] ?? map['EncryptInfo'] ?? map['encryptInfo']) is Map
         ? ((map['encrypt_info'] ?? map['EncryptInfo'] ?? map['encryptInfo'])
-                as Map)
-            .cast<String, dynamic>()
+                  as Map)
+              .cast<String, dynamic>()
         : const <String, dynamic>{};
-    final ownAuth = (map['spade_a'] ??
-            map['SpadeA'] ??
-            map['spadeA'] ??
-            map['play_auth'] ??
-            map['PlayAuth'] ??
-            enc['spade_a'] ??
-            enc['SpadeA'] ??
-            enc['spadeA'] ??
-            enc['play_auth'] ??
-            enc['PlayAuth'] ??
-            meta['spade_a'] ??
-            meta['play_auth'])
-        ?.toString()
-        .trim();
-    final auth = (ownAuth != null && ownAuth.isNotEmpty) ? ownAuth : inheritedAuth;
-    final mainUrl = (map['main_url'] ??
-            map['main_play_url'] ??
-            map['MainPlayUrl'] ??
-            map['MainUrl'] ??
-            map['url'] ??
-            map['play_url'])
-        ?.toString()
-        .trim();
-    final backupUrl = (map['backup_url_1'] ??
-            map['backup_play_url'] ??
-            map['BackupPlayUrl'] ??
-            map['backup_url'] ??
-            map['BackupUrl'])
-        ?.toString()
-        .trim();
+    final ownAuth =
+        (map['spade_a'] ??
+                map['SpadeA'] ??
+                map['spadeA'] ??
+                map['play_auth'] ??
+                map['PlayAuth'] ??
+                enc['spade_a'] ??
+                enc['SpadeA'] ??
+                enc['spadeA'] ??
+                enc['play_auth'] ??
+                enc['PlayAuth'] ??
+                meta['spade_a'] ??
+                meta['play_auth'])
+            ?.toString()
+            .trim();
+    final auth = (ownAuth != null && ownAuth.isNotEmpty)
+        ? ownAuth
+        : inheritedAuth;
+    final mainUrl =
+        (map['main_url'] ??
+                map['main_play_url'] ??
+                map['MainPlayUrl'] ??
+                map['MainUrl'] ??
+                map['url'] ??
+                map['play_url'])
+            ?.toString()
+            .trim();
+    final backupUrl =
+        (map['backup_url_1'] ??
+                map['backup_play_url'] ??
+                map['BackupPlayUrl'] ??
+                map['backup_url'] ??
+                map['BackupUrl'])
+            ?.toString()
+            .trim();
     if ((mainUrl != null && mainUrl.isNotEmpty) ||
         (backupUrl != null && backupUrl.isNotEmpty)) {
       out.add({
@@ -1735,7 +1957,8 @@ class SodaPlatform extends MusicPlatformAdapter
       _collectStreamCandidates(vm, candidates);
     }
 
-    final trackObj = (payload['track'] ?? payload['track_info']) as Map<String, dynamic>?;
+    final trackObj =
+        (payload['track'] ?? payload['track_info']) as Map<String, dynamic>?;
     final audioInfo = trackObj?['audio_info'] as Map<String, dynamic>?;
     if (audioInfo?['play_info_list'] != null) {
       _collectStreamCandidates(audioInfo!['play_info_list'], candidates);
@@ -1745,12 +1968,16 @@ class SodaPlatform extends MusicPlatformAdapter
       final urlPlayerInfo = player?['url_player_info']?.toString().trim() ?? '';
       if (urlPlayerInfo.isNotEmpty) {
         try {
+          final piUri = Uri.parse(urlPlayerInfo);
+          final piCookie = _authCookieHeader(piUri);
           final piResp = await _dio.get<dynamic>(
             urlPlayerInfo,
-            options: Options(headers: {
-              'User-Agent': _webUa,
-              if (_authCookieHeader().isNotEmpty) 'Cookie': _authCookieHeader(),
-            }),
+            options: Options(
+              headers: {
+                'User-Agent': _webUa,
+                if (piCookie.isNotEmpty) 'Cookie': piCookie,
+              },
+            ),
           );
           final piData = piResp.data is String
               ? jsonDecode(piResp.data as String)
@@ -1779,7 +2006,9 @@ class SodaPlatform extends MusicPlatformAdapter
       chosen = candidates.first;
     } else if (requestedQuality == AudioQuality.high) {
       chosen = candidates.firstWhere(
-        (c) => ((c['bitrate'] ?? c['Bitrate'] ?? c['br'] ?? 0) as num).toInt() <= 360000,
+        (c) =>
+            ((c['bitrate'] ?? c['Bitrate'] ?? c['br'] ?? 0) as num).toInt() <=
+            360000,
         orElse: () => candidates.first,
       );
     } else {
@@ -1793,9 +2022,10 @@ class SodaPlatform extends MusicPlatformAdapter
       throw PlatformException('音频流下载地址为空');
     }
     final decryptKey = chosen['_resolved_auth']?.toString();
-    final codec = (chosen['codec_type'] ?? chosen['format'] ?? chosen['vtype'] ?? '')
-        .toString()
-        .toLowerCase();
+    final codec =
+        (chosen['codec_type'] ?? chosen['format'] ?? chosen['vtype'] ?? '')
+            .toString()
+            .toLowerCase();
     final def = (chosen['definition'] ?? chosen['quality'] ?? '')
         .toString()
         .toLowerCase();
@@ -1816,7 +2046,9 @@ class SodaPlatform extends MusicPlatformAdapter
       expectedSize: (chosen['size'] ?? chosen['Size'] as num?) is num
           ? ((chosen['size'] ?? chosen['Size']) as num).toInt()
           : null,
-      decryptKey: (decryptKey != null && decryptKey.isNotEmpty) ? decryptKey : null,
+      decryptKey: (decryptKey != null && decryptKey.isNotEmpty)
+          ? decryptKey
+          : null,
     );
   }
 
@@ -1871,7 +2103,8 @@ class SodaPlatform extends MusicPlatformAdapter
     final translations = lyricMap['translations'];
     String? transRaw;
     if (translations is Map && translations.isNotEmpty) {
-      final preferred = translations['zh'] ??
+      final preferred =
+          translations['zh'] ??
           translations['zh-Hans'] ??
           translations['cn'] ??
           translations['zh_cn'] ??

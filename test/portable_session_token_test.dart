@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:music_sync/app/app_state.dart';
@@ -67,6 +68,26 @@ class _PortableAdapter extends MusicPlatformAdapter {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+String _legacyToken({
+  required String platformId,
+  required Map<String, dynamic> session,
+  Map<String, dynamic>? account,
+}) {
+  final payload = jsonEncode({
+    'kind': 'music-sync.session',
+    'version': 1,
+    'platformId': platformId,
+    'exportedAt': '2026-01-01T00:00:00.000Z',
+    'session': session,
+    'account': account,
+  });
+  final envelope = jsonEncode({
+    'checksum': sha256.convert(utf8.encode(payload)).toString(),
+    'payload': payload,
+  });
+  return 'MS-SESSION-1.${base64UrlEncode(utf8.encode(envelope)).replaceAll('=', '')}';
+}
+
 void main() {
   test('portable session token round-trips complete session and account', () {
     final token = PortableSessionToken.encode(
@@ -84,7 +105,7 @@ void main() {
       },
       account: {'platformId': 'soda', 'userId': '42', 'nickname': '测试账号'},
     );
-    expect(token, startsWith('MS-SESSION-1.'));
+    expect(token, startsWith('MS-SESSION-2.'));
     final decoded = PortableSessionToken.decode(token);
     expect(decoded.platformId, 'soda');
     expect(decoded.session['deviceId'], '1234567890123456');
@@ -102,8 +123,24 @@ void main() {
       () => PortableSessionToken.decode(token.substring(0, token.length - 8)),
       throwsFormatException,
     );
-    final modified = token.replaceFirst('MS-SESSION-1.', 'MS-SESSION-1.X');
+    final modified = token.replaceFirst('MS-SESSION-2.', 'MS-SESSION-2.X');
     expect(() => PortableSessionToken.decode(modified), throwsFormatException);
+  });
+
+  test('legacy v1 login tokens remain importable', () {
+    final decoded = PortableSessionToken.decode(
+      _legacyToken(
+        platformId: 'netease',
+        session: const {
+          'deviceId': 'legacy-device',
+          'cookies': {'MUSIC_U': 'legacy-session'},
+        },
+        account: const {'userId': '9'},
+      ),
+    );
+    expect(decoded.version, 1);
+    expect(decoded.platformId, 'netease');
+    expect(decoded.session['deviceId'], 'legacy-device');
   });
 
   test('portable token preserves cookies without exposing them in label', () {

@@ -37,6 +37,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
   String? _pendingVerifyUrl;
   Timer? _pollTimer;
   Timer? _smsTimer;
+  bool _pollInFlight = false;
   final TextEditingController _cookieCtrl = TextEditingController();
   final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _codeCtrl = TextEditingController();
@@ -82,25 +83,34 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         _statusText = widget.adapter.id == 'soda'
             ? '请使用「汽水音乐」App 内的扫一扫登录'
             : (widget.adapter.id == 'bodian'
-                ? '请使用「波点音乐」App 扫码登录'
-                : (widget.adapter.id == 'qq'
-                    ? '请使用手机 QQ 扫码登录'
-                    : '请使用 ${widget.adapter.displayName} 客户端扫码登录'));
+                  ? '请使用「波点音乐」App 扫码登录'
+                  : (widget.adapter.id == 'qq'
+                        ? '请使用手机 QQ 扫码登录'
+                        : '请使用 ${widget.adapter.displayName} 客户端扫码登录'));
+        _error = session.warning;
       });
-      _pollTimer =
-          Timer.periodic(const Duration(milliseconds: 2600), (_) => _poll());
+      _schedulePoll();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingQr = false;
-        _error = '获取二维码失败，请检查网络后重试';
+        _error = e.toString();
+        _statusText = '获取二维码失败';
       });
     }
   }
 
+  void _schedulePoll({Duration delay = const Duration(seconds: 3)}) {
+    _pollTimer?.cancel();
+    if (!mounted) return;
+    _pollTimer = Timer(delay, _poll);
+  }
+
   Future<void> _poll() async {
     final s = _session;
-    if (s == null || !mounted) return;
+    if (s == null || !mounted || _pollInFlight) return;
+    _pollTimer?.cancel();
+    _pollInFlight = true;
     try {
       final result = await widget.adapter.pollQrLogin(s);
       if (!mounted) return;
@@ -110,6 +120,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
             _statusText = result.message ?? '等待扫码…';
             _error = null;
           });
+          _schedulePoll();
           break;
         case QrLoginStatus.scanned:
           setState(() {
@@ -118,10 +129,15 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                 : (result.message ?? '已扫码，请在手机上确认');
             _error = null;
           });
+          _schedulePoll();
           break;
         case QrLoginStatus.verificationRequired:
           _pollTimer?.cancel();
-          await _completeSecondVerification(result);
+          if (result.verificationUrl != null) {
+            await _openQrVerification(result);
+          } else {
+            await _completeSecondVerification(result);
+          }
           break;
         case QrLoginStatus.confirmed:
           _pollTimer?.cancel();
@@ -146,12 +162,55 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           break;
       }
     } catch (e) {
+      _pollTimer?.cancel();
       if (!mounted) return;
       setState(() {
         _statusText = '状态检测异常';
         _error = '状态查询失败：${e.toString()}';
       });
+    } finally {
+      _pollInFlight = false;
     }
+  }
+
+  Map<String, String> _verificationCookies() {
+    final adapter = widget.adapter;
+    return adapter is BrowserVerificationCookieSource
+        ? (adapter as BrowserVerificationCookieSource)
+              .browserVerificationCookies()
+        : const {};
+  }
+
+  Future<void> _openQrVerification(QrPollResult result) async {
+    if (!mounted) return;
+    setState(() {
+      _statusText = '需要在网页中完成安全验证';
+      _error = result.message ?? '网易云要求完成安全验证';
+    });
+    final cookieText = await WebViewLoginHelper.openVerificationWindow(
+      context,
+      title: '${widget.adapter.displayName} 安全验证',
+      url: result.verificationUrl!,
+      cookies: _verificationCookies(),
+    );
+    if (!mounted) return;
+    if (cookieText != null && cookieText.isNotEmpty) {
+      try {
+        await widget.appState.loginWithCookie(widget.adapter, cookieText);
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      } catch (_) {
+        // The verification page may only have completed an environment check.
+        // Poll the original QR key once more when no account cookie was issued.
+      }
+    }
+    await widget.appState.persistSessions();
+    if (!mounted) return;
+    setState(() {
+      _statusText = '正在确认验证结果…';
+      _error = null;
+    });
+    _schedulePoll(delay: const Duration(milliseconds: 300));
   }
 
   Future<void> _completeSecondVerification(QrPollResult initial) async {
@@ -198,8 +257,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           _statusText = current.message ?? '正在确认登录…';
           _error = null;
         });
-        _pollTimer =
-            Timer.periodic(const Duration(milliseconds: 2600), (_) => _poll());
+        _schedulePoll();
         break;
       case QrLoginStatus.expired:
         setState(() {
@@ -246,7 +304,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
       _error = null;
     });
     try {
-      if (raw.startsWith('MS-SESSION-1.')) {
+      if (raw.startsWith('MS-SESSION-1.') || raw.startsWith('MS-SESSION-2.')) {
         final payload = PortableSessionToken.decode(raw);
         if (payload.platformId != widget.adapter.id) {
           throw const FormatException('该登录令牌属于其他平台，请从账号页顶部导入');
@@ -268,18 +326,39 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
   Future<void> _handleAuthError(Object e) async {
     if (!mounted) return;
     if (e is VerificationRequiredException) {
+      final useOfficialWebLogin =
+          widget.adapter.id == 'netease' &&
+          e.verifyUrl == null &&
+          WebViewLoginHelper.isSupported(widget.adapter.id);
       setState(() {
         _pendingVerifyUrl = e.verifyUrl;
-        _error = e.verifyUrl != null
-            ? '${e.message}（请在弹出窗口中完成验证后重试）'
-            : '${e.message}（服务端未下发网页验证链接，请直接使用「扫码登录」）';
+        _error = useOfficialWebLogin
+            ? '${e.message}（正在切换到网易云官方网页登录）'
+            : (e.verifyUrl != null
+                  ? '${e.message}（请在弹出窗口中完成验证后重试）'
+                  : '${e.message}（请使用「网页自动登录」或「扫码登录」）');
       });
+      if (useOfficialWebLogin) {
+        await _loginWithWebView();
+        return;
+      }
       if (e.verifyUrl != null) {
-        await WebViewLoginHelper.openVerificationWindow(
+        final cookieText = await WebViewLoginHelper.openVerificationWindow(
           context,
           title: '${widget.adapter.displayName} 人机验证',
           url: e.verifyUrl!,
+          cookies: _verificationCookies(),
         );
+        if (cookieText != null && cookieText.isNotEmpty) {
+          try {
+            await widget.appState.loginWithCookie(widget.adapter, cookieText);
+            if (mounted) Navigator.of(context).pop(true);
+            return;
+          } catch (_) {
+            // Keep the original verification error visible when the page did
+            // not issue a usable account session yet.
+          }
+        }
       }
       return;
     }
@@ -302,6 +381,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
     });
     try {
       await widget.adapter.sendSmsCode(phone);
+      await widget.appState.persistSessions();
       if (!mounted) return;
       _smsTimer?.cancel();
       setState(() {
@@ -317,6 +397,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         }
       });
     } catch (e) {
+      await widget.appState.persistSessions();
       if (!mounted) return;
       setState(() => _sendingSms = false);
       await _handleAuthError(e);
@@ -358,7 +439,11 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
       _pendingVerifyUrl = null;
     });
     try {
-      await widget.appState.loginWithPassword(widget.adapter, account, password);
+      await widget.appState.loginWithPassword(
+        widget.adapter,
+        account,
+        password,
+      );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
@@ -405,21 +490,19 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
               if (tabs.length > 1)
                 TabBar(
                   isScrollable: tabs.length > 2,
-                  tabAlignment:
-                      tabs.length > 2 ? TabAlignment.start : TabAlignment.fill,
+                  tabAlignment: tabs.length > 2
+                      ? TabAlignment.start
+                      : TabAlignment.fill,
                   tabs: tabs,
                 ),
               const SizedBox(height: 16),
-              SizedBox(
-                height: 280,
-                child: TabBarView(children: views),
-              ),
+              SizedBox(height: 280, child: TabBarView(children: views)),
               if (_error != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   _error!,
                   style: TextStyle(color: scheme.error, fontSize: 12.5),
-                  maxLines: 3,
+                  maxLines: 5,
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (_pendingVerifyUrl != null) ...[
@@ -427,11 +510,13 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: () => WebViewLoginHelper.openVerificationWindow(
-                        context,
-                        title: '${widget.adapter.displayName} 人机验证',
-                        url: _pendingVerifyUrl!,
-                      ),
+                      onPressed: () =>
+                          WebViewLoginHelper.openVerificationWindow(
+                            context,
+                            title: '${widget.adapter.displayName} 人机验证',
+                            url: _pendingVerifyUrl!,
+                            cookies: _verificationCookies(),
+                          ),
                       icon: const Icon(Icons.verified_user_outlined, size: 16),
                       label: const Text('打开人机验证窗口'),
                     ),
@@ -517,7 +602,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           controller: _cookieCtrl,
           maxLines: 4,
           decoration: const InputDecoration(
-            hintText: '粘贴 Cookie / sessionid，或导入 MS-SESSION 登录令牌',
+            hintText: '粘贴完整 Cookie，或导入 MS-SESSION 登录身份令牌',
           ),
         ),
         const Spacer(),
@@ -549,7 +634,9 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
         TextField(
           controller: _accountCtrl,
           decoration: InputDecoration(
-            labelText: widget.adapter.id == 'netease' ? '手机号 / 邮箱' : '手机号 / 用户名',
+            labelText: widget.adapter.id == 'netease'
+                ? '手机号 / 邮箱'
+                : '手机号 / 用户名',
             prefixIcon: const Icon(Icons.person_outline_rounded),
           ),
         ),
@@ -619,7 +706,9 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
             ),
             const SizedBox(width: 10),
             FilledButton.tonal(
-              onPressed: (_sendingSms || _smsCooldown > 0) ? null : _sendSmsCode,
+              onPressed: (_sendingSms || _smsCooldown > 0)
+                  ? null
+                  : _sendSmsCode,
               child: _sendingSms
                   ? const SizedBox(
                       width: 16,

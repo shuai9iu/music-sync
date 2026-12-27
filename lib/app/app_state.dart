@@ -713,11 +713,17 @@ class AppState extends ChangeNotifier {
     final previousSession = adapter.exportSession();
     try {
       await adapter.restoreSession(payload.session);
-      final account = await adapter.refreshAccount();
+      final strictVerifier = adapter is StrictSessionVerificationSource
+          ? adapter as StrictSessionVerificationSource
+          : null;
+      final account = strictVerifier != null
+          ? await strictVerifier.verifyRestoredSession()
+          : await adapter.refreshAccount();
       if (account == null) {
         throw PlatformException('登录令牌已失效，平台未接受该会话');
       }
-      final expectedUserId = payload.account?['userId']?.toString().trim() ?? '';
+      final expectedUserId =
+          payload.account?['userId']?.toString().trim() ?? '';
       if (expectedUserId.isNotEmpty && account.userId != expectedUserId) {
         throw PlatformException('登录令牌对应的账号与服务器返回账号不一致');
       }
@@ -735,10 +741,15 @@ class AppState extends ChangeNotifier {
     MusicPlatformAdapter adapter,
     String cookie,
   ) async {
-    final account = await adapter.loginWithCookie(cookie);
-    await persistSessions();
-    notifyListeners();
-    return account;
+    try {
+      final account = await adapter.loginWithCookie(cookie);
+      await persistSessions();
+      notifyListeners();
+      return account;
+    } catch (_) {
+      await _persistIdentityAfterFailedLogin();
+      rethrow;
+    }
   }
 
   Future<PlatformAccount> loginWithSmsCode(
@@ -746,10 +757,15 @@ class AppState extends ChangeNotifier {
     String phone,
     String code,
   ) async {
-    final account = await adapter.loginWithSmsCode(phone, code);
-    await persistSessions();
-    notifyListeners();
-    return account;
+    try {
+      final account = await adapter.loginWithSmsCode(phone, code);
+      await persistSessions();
+      notifyListeners();
+      return account;
+    } catch (_) {
+      await _persistIdentityAfterFailedLogin();
+      rethrow;
+    }
   }
 
   Future<PlatformAccount> loginWithPassword(
@@ -757,10 +773,24 @@ class AppState extends ChangeNotifier {
     String accountName,
     String password,
   ) async {
-    final account = await adapter.loginWithPassword(accountName, password);
-    await persistSessions();
+    try {
+      final account = await adapter.loginWithPassword(accountName, password);
+      await persistSessions();
+      notifyListeners();
+      return account;
+    } catch (_) {
+      await _persistIdentityAfterFailedLogin();
+      rethrow;
+    }
+  }
+
+  Future<void> _persistIdentityAfterFailedLogin() async {
+    // Guest identity, NMTID and CSRF cookies can change even when the final
+    // credential request is rejected. Persisting must never hide that error.
+    try {
+      await persistSessions();
+    } catch (_) {}
     notifyListeners();
-    return account;
   }
 
   Future<void> logoutPlatform(MusicPlatformAdapter adapter) async {

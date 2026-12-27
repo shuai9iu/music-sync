@@ -72,9 +72,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
     if (_probingAll) return;
     setState(() => _probingAll = true);
     try {
-      await Future.wait(
-        widget.appState.registry.all.map(_probeOne),
-      );
+      await Future.wait(widget.appState.registry.all.map(_probeOne));
       await widget.appState.persistSessions();
     } finally {
       if (mounted) {
@@ -87,14 +85,14 @@ class _AccountsScreenState extends State<AccountsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => QrLoginDialog(appState: widget.appState, adapter: adapter),
+      builder: (_) =>
+          QrLoginDialog(appState: widget.appState, adapter: adapter),
     );
     if (ok == true && mounted) {
       await _probeOne(adapter);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已登录 ${adapter.displayName}')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已登录 ${adapter.displayName}')));
     }
   }
 
@@ -127,9 +125,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
   Future<void> _exportSessionToken(MusicPlatformAdapter adapter) async {
     final token = widget.appState.exportPortableSessionToken(adapter);
     if (token == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前账号没有可导出的登录会话')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('当前账号没有可导出的登录会话')));
       return;
     }
     await showExportSessionTokenDialog(
@@ -149,7 +146,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
     if (adapter != null) await _probeOne(adapter);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已导入并验证 ${adapter?.displayName ?? account.platformId} 登录令牌')),
+      SnackBar(
+        content: Text(
+          '已导入并验证 ${adapter?.displayName ?? account.platformId} 完整登录身份',
+        ),
+      ),
     );
   }
 
@@ -170,7 +171,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
             title: const Text('平台账号与可用性'),
             actions: [
               IconButton(
-                tooltip: '导入登录令牌',
+                tooltip: '导入完整登录身份',
                 onPressed: _importSessionToken,
                 icon: const Icon(Icons.key_rounded),
               ),
@@ -203,8 +204,10 @@ class _AccountsScreenState extends State<AccountsScreen> {
                     padding: const EdgeInsets.all(14),
                     child: Row(
                       children: [
-                        Icon(Icons.verified_user_rounded,
-                            color: scheme.primary),
+                        Icon(
+                          Icons.verified_user_rounded,
+                          color: scheme.primary,
+                        ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
@@ -250,7 +253,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
     final account = adapter.currentAccount;
     final probe = _probes[adapter.id];
     final caps = adapter.capabilities;
-    final supportsLogin = caps.supportsQrLogin ||
+    final supportsLogin =
+        caps.supportsQrLogin ||
         caps.supportsCookieLogin ||
         caps.supportsSmsLogin ||
         caps.supportsPasswordLogin;
@@ -280,8 +284,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
                 else
                   CircleAvatar(
                     radius: 22,
-                    backgroundColor:
-                        adapter.accentColor.withValues(alpha: 0.14),
+                    backgroundColor: adapter.accentColor.withValues(
+                      alpha: 0.14,
+                    ),
                     child: Icon(adapter.icon, color: adapter.accentColor),
                   ),
                 const SizedBox(width: 12),
@@ -293,9 +298,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                         children: [
                           Text(
                             adapter.displayName,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
+                            style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(width: 8),
@@ -324,8 +327,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
                         account != null
                             ? '账号：${account.nickname} (ID: ${account.userId})'
                             : (supportsLogin
-                                ? '登录后可拉取个人歌单并解锁账号会员音质'
-                                : '免登录即可使用基础搜索、链接解析与下载'),
+                                  ? '登录后可拉取个人歌单并解锁账号会员音质'
+                                  : '免登录即可使用基础搜索、链接解析与下载'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -339,7 +342,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                 const SizedBox(width: 8),
                 if (account != null) ...[
                   IconButton(
-                    tooltip: '导出登录令牌',
+                    tooltip: '导出完整登录身份',
                     onPressed: () => _exportSessionToken(adapter),
                     icon: const Icon(Icons.key_rounded),
                   ),
@@ -362,8 +365,10 @@ class _AccountsScreenState extends State<AccountsScreen> {
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(12),
@@ -379,9 +384,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                       ),
                     _MetaItem(
                       icon: Icons.high_quality_rounded,
-                      label: isVip
-                          ? '支持最高 $maxQuality'
-                          : '非会员仅限免费/标准音质',
+                      label: isVip ? '支持最高 $maxQuality' : '非会员仅限免费/标准音质',
                     ),
                     if (probe?.probeError != null)
                       _MetaItem(
@@ -404,9 +407,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
                 ),
                 _AvailabilityChip(
                   label: '我的歌单',
-                  available: caps.supportsUserPlaylists &&
+                  available:
+                      caps.supportsUserPlaylists &&
                       (!supportsLogin || account != null),
-                  locked: caps.supportsUserPlaylists &&
+                  locked:
+                      caps.supportsUserPlaylists &&
                       supportsLogin &&
                       account == null,
                 ),
@@ -429,11 +434,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
 }
 
 class _StatusPill extends StatelessWidget {
-  const _StatusPill({
-    required this.label,
-    required this.bg,
-    required this.fg,
-  });
+  const _StatusPill({required this.label, required this.bg, required this.fg});
 
   final String label;
   final Color bg;
@@ -449,22 +450,14 @@ class _StatusPill extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: fg),
       ),
     );
   }
 }
 
 class _MetaItem extends StatelessWidget {
-  const _MetaItem({
-    required this.icon,
-    required this.label,
-    this.color,
-  });
+  const _MetaItem({required this.icon, required this.label, this.color});
 
   final IconData icon;
   final String label;

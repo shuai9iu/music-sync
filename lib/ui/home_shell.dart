@@ -28,6 +28,9 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final _syncScreenKey = GlobalKey<SyncManagerScreenState>();
   final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
+  final _discoverHeroController = HeroController(
+    createRectTween: (begin, end) => MaterialRectArcTween(begin: begin, end: end),
+  );
   bool _updateDialogVisible = false;
   String? _lastReadyUpdatePath;
   String? _lastUpdateError;
@@ -45,6 +48,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.appState.removeListener(_handleUpdateStateChange);
+    _discoverHeroController.dispose();
     super.dispose();
   }
 
@@ -162,6 +166,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 720;
+    final shellRoute = ModalRoute.of(context);
 
     final destinations = [
       (
@@ -191,12 +196,16 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     final pages = [
-      HeroControllerScope.none(
+      HeroControllerScope(
         key: const ValueKey(0),
+        controller: _discoverHeroController,
         child: Navigator(
           key: _discoverNavKey,
           onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => DiscoverScreen(appState: widget.appState),
+            builder: (_) => DiscoverScreen(
+              appState: widget.appState,
+              canPreviewBack: () => _index == 0 && shellRoute?.isCurrent == true,
+            ),
           ),
         ),
       ),
@@ -234,7 +243,7 @@ class _HomeShellState extends State<HomeShell> {
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (_index == 0 && (_discoverNavKey.currentState?.canPop() ?? false)) {
-          _discoverNavKey.currentState!.pop();
+          await _discoverNavKey.currentState!.maybePop();
         } else if (_index != 0) {
           setState(() => _index = 0);
         }
@@ -327,10 +336,22 @@ class _MiniPlayerBar extends StatelessWidget {
             onTap: track == null
                 ? null
                 : () {
+                    final navigator = Navigator.of(
+                      context,
+                      rootNavigator: true,
+                    );
+                    if (Theme.of(context).platform == TargetPlatform.android) {
+                      navigator.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PlayerPage(appState: appState),
+                        ),
+                      );
+                      return;
+                    }
                     final reduceMotion = MediaQuery.disableAnimationsOf(
                       context,
                     );
-                    Navigator.of(context, rootNavigator: true).push(
+                    navigator.push(
                       PageRouteBuilder<void>(
                         transitionDuration: reduceMotion
                             ? Duration.zero

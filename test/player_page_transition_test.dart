@@ -28,7 +28,19 @@ Track _track() => const Track(
 );
 
 class _UnavailableSource implements music.MusicPlatformAdapter {
+  _UnavailableSource({this.lyrics});
+
+  final String? lyrics;
   Future<void>? waitForRetry;
+
+  @override
+  bool get isLoggedIn => false;
+
+  @override
+  Future<void> restoreSession(Map<String, dynamic>? saved) async {}
+
+  @override
+  Future<String?> fetchLyrics(Track track) async => lyrics;
   @override
   String get id => 'test';
   @override
@@ -47,12 +59,20 @@ class _UnavailableSource implements music.MusicPlatformAdapter {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-Future<AppState> _createPlayerState(WidgetTester tester) async {
+Future<AppState> _createPlayerState(
+  WidgetTester tester, {
+  String? lyrics,
+}) async {
   final tempDir = Directory.systemTemp.createTempSync('player_transition_');
   addTearDown(() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
-  final state = AppState(configStore: ConfigStore(baseDirectory: tempDir));
+  final state = AppState(
+    configStore: ConfigStore(baseDirectory: tempDir),
+    registry: lyrics == null
+        ? null
+        : PlatformRegistry([_UnavailableSource(lyrics: lyrics)]),
+  );
   addTearDown(state.dispose);
   await tester.runAsync(() async {
     await state.init();
@@ -323,6 +343,39 @@ void main() {
     await tester.drag(find.byType(PageView), const Offset(320, 0));
     await tester.pumpAndSettle();
     expect(tester.widget<Md3PillSwitcher<int>>(switcher).selected, 1);
+  });
+
+  testWidgets('timed lyrics do not interrupt the horizontal slide', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = await _createPlayerState(
+      tester,
+      lyrics: List.generate(
+        45,
+        (i) => '[00:${i.toString().padLeft(2, '0')}.00]测试歌词 $i',
+      ).join('\n'),
+    );
+    await state.playerService.seek(const Duration(seconds: 32));
+    await tester.pumpWidget(
+      MaterialApp(home: PlayerPage(appState: state)),
+    );
+    await tester.pumpAndSettle();
+
+    final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
+    final switcher = find.byType(Md3PillSwitcher<int>);
+    await tester.tap(
+      find.descendant(of: switcher, matching: find.byIcon(Icons.lyrics_rounded)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(pager.page, allOf(greaterThan(1.0), lessThan(2.0)));
+    await tester.pumpAndSettle();
+    expect(pager.page, closeTo(2, 0.01));
+    expect(find.text('测试歌词 32').hitTestable(), findsOneWidget);
   });
 
   testWidgets('wide player right pane switches cleanly without layout errors', (

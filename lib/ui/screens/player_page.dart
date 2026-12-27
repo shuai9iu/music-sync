@@ -13,9 +13,10 @@ import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
 
 class PlayerPage extends StatefulWidget {
-  const PlayerPage({super.key, required this.appState});
+  const PlayerPage({super.key, required this.appState, this.playlistArtworkTag});
 
   final AppState appState;
+  final Object? Function(Track track, int queueIndex)? playlistArtworkTag;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -148,6 +149,12 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _animateCompactPager(int target, int generation) {
+    if (!_compactPager.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _compactProgrammaticAnimation = false;
+      _compactPager.jumpToPage(target);
+      return;
+    }
     _compactProgrammaticAnimation = true;
     _compactPager
         .animateToPage(
@@ -175,7 +182,9 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   bool _handleCompactScroll(ScrollNotification notification) {
-    if (notification is ScrollStartNotification &&
+    if (notification.depth == 0 &&
+        notification.metrics.axis == Axis.horizontal &&
+        notification is ScrollStartNotification &&
         notification.dragDetails != null) {
       // A user drag interrupts a programmatic page animation. Resume live
       // selection updates from onPageChanged.
@@ -361,7 +370,12 @@ class _PlayerPageState extends State<PlayerPage> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: _buildPlaylistView(player, scheme),
+                  child: _buildPlaylistView(
+                    player,
+                    scheme,
+                    showArtworkHero:
+                        _compactTab == 0 && widget.playlistArtworkTag != null,
+                  ),
                 ),
                 GestureDetector(
                   onTap: () => _goCompactTab(2),
@@ -383,7 +397,12 @@ class _PlayerPageState extends State<PlayerPage> {
                         ),
                         child: AspectRatio(
                           aspectRatio: 1,
-                          child: _buildCoverArtwork(player, track, scheme),
+                          child: _buildCoverArtwork(
+                            player,
+                            track,
+                            scheme,
+                            showArtworkHero: _compactTab == 1,
+                          ),
                         ),
                       ),
                     ),
@@ -540,8 +559,9 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _buildCoverArtwork(
     PlayerService player,
     Track track,
-    ColorScheme scheme,
-  ) {
+    ColorScheme scheme, {
+    bool showArtworkHero = true,
+  }) {
     return AnimatedScale(
       scale: player.isPlaying ? 1.0 : 0.94,
       duration: const Duration(milliseconds: 320),
@@ -557,19 +577,21 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ],
         ),
-        child: Hero(
-          tag: 'player-art-${track.uniqueKey}',
-          child: CachedCoverImage(
-            url: track.coverUrl,
-            width: double.infinity,
-            height: double.infinity,
-            borderRadius: 24,
-            fallbackIconSize: 72,
-          ),
+        child: CachedCoverImage(
+          url: track.coverUrl,
+          width: double.infinity,
+          height: double.infinity,
+          borderRadius: 24,
+          fallbackIconSize: 72,
+          heroTag: showArtworkHero ? _artworkTag(player, track) : null,
         ),
       ),
     );
   }
+
+  Object _artworkTag(PlayerService player, Track track) =>
+      widget.playlistArtworkTag?.call(track, player.queueIndex) ??
+      'player-art-${track.uniqueKey}';
 
   Widget _buildTitleBlock(
     Track track,
@@ -1034,7 +1056,11 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _buildPlaylistView(PlayerService player, ColorScheme scheme) {
+  Widget _buildPlaylistView(
+    PlayerService player,
+    ColorScheme scheme, {
+    bool showArtworkHero = false,
+  }) {
     final queue = player.queue;
     return Card.filled(
       key: const ValueKey('playlist_view'),
@@ -1070,6 +1096,7 @@ class _PlayerPageState extends State<PlayerPage> {
               width: 42,
               height: 42,
               borderRadius: 10,
+              heroTag: active && showArtworkHero ? _artworkTag(player, item) : null,
             ),
             title: Text(
               item.title,
@@ -1186,12 +1213,15 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
   void _scrollToActive({required bool animated}) {
     if (!mounted || !_scrollCtrl.hasClients) return;
     if (_activeIdx < 0 || _activeIdx >= _keys.length) return;
-    final ctx = _keys[_activeIdx].currentContext;
-    if (ctx == null) return;
-    Scrollable.ensureVisible(
-      ctx,
+    final line = _keys[_activeIdx].currentContext?.findRenderObject();
+    if (line == null || !line.attached) return;
+    // Only scroll the lyrics. An ancestor may be the player's horizontal pager.
+    _scrollCtrl.position.ensureVisible(
+      line,
       alignment: 0.38,
-      duration: animated ? const Duration(milliseconds: 360) : Duration.zero,
+      duration: animated && !MediaQuery.disableAnimationsOf(context)
+          ? const Duration(milliseconds: 360)
+          : Duration.zero,
       curve: Curves.easeOutCubic,
     );
   }

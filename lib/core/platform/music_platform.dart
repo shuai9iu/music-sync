@@ -21,11 +21,13 @@ class QrLoginSession {
     required this.key,
     required this.qrContent,
     this.qrImageBytes,
+    this.warning,
   });
 
   final String key;
   final String qrContent;
   final Uint8List? qrImageBytes;
+  final String? warning;
 }
 
 class QrPollResult {
@@ -34,12 +36,16 @@ class QrPollResult {
     this.message,
     this.scannedNickname,
     this.verification,
+    this.verificationUrl,
+    this.code,
   });
 
   final QrLoginStatus status;
   final String? message;
   final String? scannedNickname;
   final SecondVerificationChallenge? verification;
+  final String? verificationUrl;
+  final int? code;
 }
 
 class SecondVerificationChallenge {
@@ -144,6 +150,19 @@ class PlaylistPage {
 /// Extensible contract for any music platform (NetEase, Kugou, Soda, etc.).
 /// Adding a new music platform only requires implementing this interface and
 /// registering it in [PlatformRegistry].
+/// Optional contract for platforms whose background refresh may keep a cached
+/// account during transient network failures, while token import must always
+/// verify the restored credentials against the server.
+/// Platforms that can seed a platform-owned browser verification window with
+/// the same device and session cookies used by API requests.
+abstract class BrowserVerificationCookieSource {
+  Map<String, String> browserVerificationCookies();
+}
+
+abstract class StrictSessionVerificationSource {
+  Future<PlatformAccount?> verifyRestoredSession();
+}
+
 abstract class MusicPlatformAdapter {
   String get id;
   String get displayName;
