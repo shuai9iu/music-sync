@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
+
+import '../../app/ui_style.dart';
 
 class Md3PillSegment<T> {
   const Md3PillSegment({
@@ -40,6 +43,51 @@ class Md3PillSwitcher<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (AppUi.isMiuix(context)) {
+      if (segments.every((segment) => segment.label.isEmpty)) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final segment in segments)
+              Tooltip(
+                message: segment.tooltip ?? '',
+                child: mx.MiuixIconButton(
+                  backgroundColor: selected == segment.value
+                      ? scheme.primaryContainer
+                      : null,
+                  onPressed: segment.enabled
+                      ? () => onChanged(segment.value)
+                      : null,
+                  child: Icon(
+                    segment.icon,
+                    size: 20,
+                    color: selected == segment.value
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
+      final tabs = mx.MiuixTabRowWithContour(
+        tabs: [for (final segment in segments) segment.label],
+        selectedTabIndex: segments.indexWhere(
+          (segment) => segment.value == selected,
+        ),
+        onTabSelected: (index) {
+          final segment = segments[index];
+          if (segment.enabled) onChanged(segment.value);
+        },
+        colors: mx.MiuixTabRowColors(
+          backgroundColor: scheme.surfaceContainerHighest,
+          contentColor: scheme.onSurfaceVariant,
+          selectedBackgroundColor: scheme.surface,
+          selectedContentColor: scheme.onSurface,
+        ),
+      );
+      return expanded ? tabs : SizedBox(width: 260, child: tabs);
+    }
     final row = Row(
       mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
       children: [
@@ -80,7 +128,9 @@ class Md3PillSwitcher<T> extends StatelessWidget {
           duration: duration,
           curve: curve,
           padding: EdgeInsets.symmetric(
-            horizontal: seg.label.isEmpty ? 16 : (compact ? 14 : 16),
+            horizontal: seg.label.isEmpty || !compact
+                ? 16
+                : (expanded ? 6 : 14),
             vertical: compact ? 6 : 9,
           ),
           decoration: BoxDecoration(
@@ -112,8 +162,9 @@ class Md3PillSwitcher<T> extends StatelessWidget {
                     style: TextStyle(
                       color: fgColor,
                       fontSize: compact ? 12.5 : 13.5,
-                      fontWeight:
-                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: isSelected
+                          ? FontWeight.w600
+                          : FontWeight.w500,
                     ),
                   ),
                 ),

@@ -1,19 +1,27 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/track.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart';
+import '../widgets/adaptive_controls.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/download_confirm_sheet.dart';
 import '../widgets/expressive_shapes.dart';
 import '../widgets/md3_pill_switcher.dart';
 
 class PlayerPage extends StatefulWidget {
-  const PlayerPage({super.key, required this.appState, this.playlistArtworkTag});
+  const PlayerPage({
+    super.key,
+    required this.appState,
+    this.playlistArtworkTag,
+  });
 
   final AppState appState;
   final Object? Function(Track track, int queueIndex)? playlistArtworkTag;
@@ -205,7 +213,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
         if (track == null) {
           return Scaffold(
-            appBar: AppBar(title: const Text('播放器')),
+            appBar: AppBar(title: const Text('播放器')).forUi(context),
             body: const Center(child: Text('暂无正在播放的歌曲')),
           );
         }
@@ -214,14 +222,19 @@ class _PlayerPageState extends State<PlayerPage> {
           backgroundColor: scheme.surface,
           body: DecoratedBox(
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  scheme.primaryContainer.withValues(alpha: 0.22),
-                  scheme.surface,
-                ],
-              ),
+              gradient:
+                  AppUi.isMiuix(context) ||
+                      (widget.appState.settings.amoledDark &&
+                          scheme.brightness == Brightness.dark)
+                  ? null
+                  : LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        scheme.primaryContainer.withValues(alpha: 0.22),
+                        scheme.surface,
+                      ],
+                    ),
             ),
             child: SafeArea(
               child: LayoutBuilder(
@@ -232,13 +245,17 @@ class _PlayerPageState extends State<PlayerPage> {
                       : _buildCompactLayout(player, track, scheme);
                   final scaled =
                       MediaQuery.textScalerOf(context).scale(16) / 16;
+                  // Shrink the cover before scrolling the transport buttons
+                  // off short screens. Keep space for errors and trial notices.
+                  final hasIssue = _playbackIssue(player, track) != null;
                   final minimum =
-                      (wide ? 560.0 : 590.0) +
+                      (wide
+                          ? 560.0
+                          : hasIssue
+                          ? 590.0
+                          : 480.0) +
                       (scaled - 1).clamp(0, 3) * 230 +
-                      (_playbackIssue(player, track) == null &&
-                              player.excerptLabel != null
-                          ? 64
-                          : 0);
+                      (!hasIssue && player.excerptLabel != null ? 64 : 0);
                   if (constraints.maxHeight >= minimum) return layout;
                   return SingleChildScrollView(
                     child: SizedBox(height: minimum, child: layout),
@@ -260,87 +277,88 @@ class _PlayerPageState extends State<PlayerPage> {
   ) {
     return Column(
       children: [
-        _buildTopBar(player, track, scheme, wide: true),
+        _buildTopBar(player, track, wide: true),
         Expanded(
           child: Row(
             children: [
-              // Left Pane (flex 4): Cover + Title + SeekBar + MD3 Transport
+              // Cover, metadata and playback controls.
               Expanded(
                 flex: 4,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(36, 12, 24, 28),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Spacer(),
-                      Flexible(
-                        flex: 5,
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: 320,
-                              maxHeight: 320,
-                            ),
-                            child: AspectRatio(
-                              aspectRatio: 1,
-                              child: _buildCoverArtwork(player, track, scheme),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 380),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Spacer(),
+                          Flexible(
+                            flex: 10,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 380,
+                                  maxHeight: 380,
+                                ),
+                                child: AspectRatio(
+                                  aspectRatio: 1,
+                                  child: _buildCoverArtwork(
+                                    player,
+                                    track,
+                                    scheme,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          const SizedBox(height: 22),
+                          _buildTitleBlock(track, scheme, centered: false),
+                          const SizedBox(height: 14),
+                          _buildProgressBar(player, track, scheme),
+                          const SizedBox(height: 14),
+                          _buildMainControls(player, scheme, isExpanded: true),
+                          const Spacer(),
+                        ],
                       ),
-                      const SizedBox(height: 22),
-                      _buildTitleBlock(track, scheme, centered: false),
-                      const SizedBox(height: 14),
-                      _buildProgressBar(player, track, scheme),
-                      const SizedBox(height: 14),
-                      _buildMainControls(player, scheme, isExpanded: true),
-                      const Spacer(),
-                    ],
+                    ),
                   ),
                 ),
               ),
-              // Right Pane (flex 5): MD3 SegmentedButton + Lyrics / Playlist Card
+              // The header owns the tabs so the pane can use the full height.
               Expanded(
                 flex: 5,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 36, 28),
-                  child: Column(
-                    children: [
-                      _buildWideRightTabBar(player),
-                      const SizedBox(height: 14),
-                      Expanded(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 260),
-                          reverseDuration: const Duration(milliseconds: 180),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          layoutBuilder: (currentChild, previousChildren) {
-                            return Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                ...previousChildren,
-                                if (currentChild != null) currentChild,
-                              ],
-                            );
-                          },
-                          transitionBuilder: (child, animation) {
-                            return FadeTransition(
-                              opacity: animation,
-                              child: ScaleTransition(
-                                scale: Tween<double>(
-                                  begin: 0.985,
-                                  end: 1,
-                                ).animate(animation),
-                                child: child,
-                              ),
-                            );
-                          },
-                          child: _wideRightTab == 0
-                              ? _buildLyricsView(player, scheme)
-                              : _buildPlaylistView(player, scheme),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 260),
+                    reverseDuration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (currentChild, previousChildren) {
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      );
+                    },
+                    transitionBuilder: (child, animation) {
+                      return FadeTransition(
+                        opacity: animation,
+                        child: ScaleTransition(
+                          scale: Tween<double>(
+                            begin: 0.985,
+                            end: 1,
+                          ).animate(animation),
+                          child: child,
                         ),
-                      ),
-                    ],
+                      );
+                    },
+                    child: _wideRightTab == 0
+                        ? _buildLyricsView(player, scheme)
+                        : _buildPlaylistView(player, scheme),
                   ),
                 ),
               ),
@@ -352,99 +370,131 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   // ── Compact / Mobile 3-Page Layout ────────────────────────────────────────
+  Widget _reserveBackEdges(Widget pager) {
+    final edges = MediaQuery.systemGestureInsetsOf(context);
+    if (Theme.of(context).platform != TargetPlatform.android ||
+        edges.horizontal == 0) {
+      return pager;
+    }
+    // Android can deliver a few moves to PageView before it takes ownership
+    // of a back swipe. Keep those moves from flinging us into another tab.
+    // Translucent hit testing still lets taps and vertical scrolling through.
+    Widget edge(double width, {double? left, double? right}) => Positioned(
+      top: 0,
+      bottom: 0,
+      left: left,
+      right: right,
+      width: width,
+      child: GestureDetector(
+        excludeFromSemantics: true,
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (_) {},
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        pager,
+        if (edges.left > 0) edge(edges.left, left: 0),
+        if (edges.right > 0) edge(edges.right, right: 0),
+      ],
+    );
+  }
+
   Widget _buildCompactLayout(
     PlayerService player,
     Track track,
     ColorScheme scheme,
   ) {
+    final width = MediaQuery.sizeOf(context).width;
+    final inset = (width * .074).clamp(22.0, 42.0);
+    const panelWidth = 440.0;
     return Column(
       children: [
-        _buildTopBar(player, track, scheme, wide: false),
+        _buildTopBar(player, track, wide: false),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: _handleCompactScroll,
-            child: PageView(
-              controller: _compactPager,
-              physics: const PageScrollPhysics(),
-              onPageChanged: _onCompactPageChanged,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: _buildPlaylistView(
-                    player,
-                    scheme,
-                    showArtworkHero:
-                        _compactTab == 0 && widget.playlistArtworkTag != null,
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () => _goCompactTab(2),
-                  onVerticalDragEnd: (details) {
-                    if ((details.primaryVelocity ?? 0) > 450)
-                      Navigator.maybePop(context);
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 28,
-                      vertical: 16,
+            child: _reserveBackEdges(
+              PageView(
+                controller: _compactPager,
+                physics: const PageScrollPhysics(),
+                onPageChanged: _onCompactPageChanged,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: _buildPlaylistView(
+                      player,
+                      scheme,
+                      showArtworkHero:
+                          _compactTab == 0 && widget.playlistArtworkTag != null,
                     ),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: 300,
-                          maxHeight: 300,
-                        ),
-                        child: AspectRatio(
-                          aspectRatio: 1,
-                          child: _buildCoverArtwork(
-                            player,
-                            track,
-                            scheme,
-                            showArtworkHero: _compactTab == 1,
+                  ),
+                  GestureDetector(
+                    onTap: () => _goCompactTab(2),
+                    onVerticalDragEnd: (details) {
+                      if ((details.primaryVelocity ?? 0) > 450)
+                        Navigator.maybePop(context);
+                    },
+                    behavior: HitTestBehavior.opaque,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: inset,
+                        vertical: 16,
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: panelWidth,
+                            maxHeight: panelWidth,
+                          ),
+                          child: AspectRatio(
+                            aspectRatio: 1,
+                            child: _buildCoverArtwork(
+                              player,
+                              track,
+                              scheme,
+                              showArtworkHero: _compactTab == 1,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                GestureDetector(
-                  onTap: () => _goCompactTab(1),
-                  behavior: HitTestBehavior.translucent,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                    child: _buildLyricsView(player, scheme),
+                  GestureDetector(
+                    onTap: () => _goCompactTab(1),
+                    behavior: HitTestBehavior.translucent,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: _buildLyricsView(player, scheme),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 6, 24, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildTitleBlock(track, scheme, centered: false),
-              const SizedBox(height: 10),
-              _buildProgressBar(player, track, scheme),
-              const SizedBox(height: 10),
-              _buildMainControls(player, scheme, isExpanded: false),
-              const SizedBox(height: 14),
-              _buildCompactTabStrip(),
-            ],
+          padding: EdgeInsets.fromLTRB(inset, 4, inset, width < 360 ? 16 : 30),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: panelWidth),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildTitleBlock(track, scheme, centered: false),
+                const SizedBox(height: 10),
+                _buildProgressBar(player, track, scheme),
+                const SizedBox(height: 10),
+                _buildMainControls(player, scheme, isExpanded: false),
+              ],
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildTopBar(
-    PlayerService player,
-    Track track,
-    ColorScheme scheme, {
-    required bool wide,
-  }) {
+  Widget _buildTopBar(PlayerService player, Track track, {required bool wide}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       child: Row(
@@ -455,27 +505,16 @@ class _PlayerPageState extends State<PlayerPage> {
             onPressed: () => Navigator.of(context).pop(),
             tooltip: '收起播放器',
             icon: const Icon(Icons.keyboard_arrow_down_rounded),
-          ),
-          const Spacer(),
-          if (!wide)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: List.generate(3, (i) {
-                final active = _compactTab == i;
-                return AnimatedContainer(
-                  duration: _compactTransitionDuration,
-                  curve: _compactTransitionCurve,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: active ? 18 : 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: active ? scheme.primary : scheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                );
-              }),
+          ).forUi(context),
+          Expanded(
+            child: Center(
+              child: AppUi.isMiuix(context)
+                  ? _buildMiuixPlayerTabs(player, wide)
+                  : wide
+                  ? _buildWideRightTabBar(player)
+                  : _buildCompactTabStrip(),
             ),
-          const Spacer(),
+          ),
           IconButtonM3E(
             variant: IconButtonM3EVariant.tonal,
             size: IconButtonM3ESize.sm,
@@ -507,7 +546,51 @@ class _PlayerPageState extends State<PlayerPage> {
             },
             tooltip: '下载该歌曲',
             icon: const Icon(Icons.download_rounded),
-          ),
+          ).forUi(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMiuixPlayerTabs(PlayerService player, bool wide) {
+    final colors = mx.MiuixTheme.of(context).colors;
+    final labels = wide
+        ? ['歌词', '播放列表 (${player.queue.length})']
+        : ['列表', '播放', '歌词'];
+    final selected = wide ? _wideRightTab : _compactTab;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            Semantics(
+              button: true,
+              selected: selected == i,
+              child: mx.MiuixPressable(
+                onPressed: () =>
+                    wide ? setState(() => _wideRightTab = i) : _goCompactTab(i),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: wide ? 16 : 11,
+                    vertical: 10,
+                  ),
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 180),
+                    style: Theme.of(context).textTheme.titleMedium!.copyWith(
+                      fontSize: wide ? 18 : 16,
+                      fontWeight: selected == i
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                      color: selected == i
+                          ? colors.onSurface
+                          : colors.onSurfaceVariantSummary,
+                    ),
+                    child: Text(labels[i]),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -563,27 +646,22 @@ class _PlayerPageState extends State<PlayerPage> {
     bool showArtworkHero = true,
   }) {
     return AnimatedScale(
-      scale: player.isPlaying ? 1.0 : 0.94,
+      scale: player.isPlaying ? 1.0 : 0.98,
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: scheme.shadow.withValues(alpha: 0.20),
-              blurRadius: 28,
-              offset: const Offset(0, 12),
-            ),
-          ],
-        ),
-        child: CachedCoverImage(
-          url: track.coverUrl,
-          width: double.infinity,
-          height: double.infinity,
-          borderRadius: 24,
-          fallbackIconSize: 72,
-          heroTag: showArtworkHero ? _artworkTag(player, track) : null,
+      child: CachedCoverImage(
+        url: track.coverUrl,
+        width: double.infinity,
+        height: double.infinity,
+        borderRadius: 24,
+        fallbackIconSize: 72,
+        heroTag: showArtworkHero ? _artworkTag(player, track) : null,
+        shadow: BoxShadow(
+          color: scheme.shadow.withValues(
+            alpha: AppUi.isMiuix(context) ? .09 : .20,
+          ),
+          blurRadius: 28,
+          offset: Offset(0, AppUi.isMiuix(context) ? 6 : 12),
         ),
       ),
     );
@@ -636,52 +714,71 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  void _showSourceDetails(PlayerService player, Track track, int totalMs) {
-    final error = player.error;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder: (_) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
+  Widget _sourceInfo(
+    PlayerService player,
+    Track track,
+    int totalMs,
+    Widget Function(VoidCallback open) trigger,
+  ) {
+    Widget details(BuildContext context) {
+      final error = player.error;
+      return ListView(
+        shrinkWrap: true,
+        padding: AppUi.isMiuix(context)
+            ? const EdgeInsets.symmetric(horizontal: 6, vertical: 5)
+            : null,
+        children: [
+          ListTile(
+            dense: AppUi.isMiuix(context),
+            leading: const Icon(Icons.graphic_eq_rounded),
+            title: Text(player.mediaLabel),
+            subtitle: Text(player.queueSource ?? track.title),
+          ).forUi(context),
+          if (error != null)
             ListTile(
-              leading: const Icon(Icons.graphic_eq_rounded),
-              title: Text(player.mediaLabel),
-              subtitle: Text(player.queueSource ?? track.title),
-            ),
-            if (error != null)
-              ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('播放失败原因'),
-                subtitle: SelectableText(
-                  error.replaceAll(RegExp(r'https?://[^\s]+'), '[链接]'),
-                ),
-              )
-            else ...[
-              ListTile(
-                leading: const Icon(Icons.timer_outlined),
-                title: Text(player.excerptLabel ?? '播放时长'),
-                subtitle: Text(
-                  '实际 ${player.diagnostics['durationMs'] == null ? '待确认' : formatDuration(totalMs)} · 曲库 ${track.durationMs > 0 ? formatDuration(track.durationMs) : '未知'}',
-                ),
+              dense: AppUi.isMiuix(context),
+              leading: const Icon(Icons.info_outline_rounded),
+              title: const Text('播放失败原因'),
+              subtitle: SelectableText(
+                error.replaceAll(RegExp(r'https?://[^\s]+'), '[链接]'),
               ),
-              ListTile(
-                leading: const Icon(Icons.storage_rounded),
-                title: Text(
-                  player.diagnostics['temporary'] == true
-                      ? '本次播放临时缓存'
-                      : player.diagnostics['local'] == true
-                      ? '设备文件'
-                      : player.diagnostics['loaded'] == true
-                      ? '在线播放'
-                      : '尚未加载',
-                ),
+            ).forUi(context)
+          else ...[
+            ListTile(
+              dense: AppUi.isMiuix(context),
+              leading: const Icon(Icons.timer_outlined),
+              title: Text(player.excerptLabel ?? '播放时长'),
+              subtitle: Text(
+                '实际 ${player.diagnostics['durationMs'] == null ? '待确认' : formatDuration(totalMs)} · 曲库 ${track.durationMs > 0 ? formatDuration(track.durationMs) : '未知'}',
               ),
-            ],
+            ).forUi(context),
+            ListTile(
+              dense: AppUi.isMiuix(context),
+              leading: const Icon(Icons.storage_rounded),
+              title: Text(
+                player.diagnostics['temporary'] == true
+                    ? '本次播放临时缓存'
+                    : player.diagnostics['local'] == true
+                    ? '设备文件'
+                    : player.diagnostics['loaded'] == true
+                    ? '在线播放'
+                    : '尚未加载',
+              ),
+            ).forUi(context),
           ],
-        ),
+        ],
+      );
+    }
+
+    if (AppUi.isMiuix(context)) {
+      return _SourceInfoAnchor(trigger: trigger, details: details);
+    }
+    return trigger(
+      () => showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        useSafeArea: true,
+        builder: (ctx) => SafeArea(child: details(ctx)),
       ),
     );
   }
@@ -716,55 +813,57 @@ class _PlayerPageState extends State<PlayerPage> {
       child: Row(
         children: [
           Expanded(
-            child: InkWell(
-              onTap: retrying
-                  ? null
-                  : () => _showSourceDetails(player, track, totalMs),
-              child: Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(12, 9, 4, 9),
-                child: Row(
-                  children: [
-                    SizedBox.square(
-                      dimension: 20,
-                      child: retrying
-                          ? MediaQuery.disableAnimationsOf(context)
-                                ? Icon(
-                                    Icons.refresh_rounded,
-                                    color: scheme.primary,
-                                    size: 20,
-                                  )
-                                : CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    semanticsLabel: '正在重试播放',
-                                    color: scheme.primary,
-                                  )
-                          : Icon(
-                              Icons.info_outline_rounded,
-                              color: scheme.error,
-                              size: 20,
-                            ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                            Text(
-                              '${player.sourceName} · $hint',
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
+            child: _sourceInfo(
+              player,
+              track,
+              totalMs,
+              (open) => InkWell(
+                onTap: retrying ? null : open,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(12, 9, 4, 9),
+                  child: Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 20,
+                        child: retrying
+                            ? MediaQuery.disableAnimationsOf(context)
+                                  ? Icon(
+                                      Icons.refresh_rounded,
+                                      color: scheme.primary,
+                                      size: 20,
+                                    )
+                                  : Semantics(
+                                      label: '正在重试播放',
+                                      child: const UiLoadingIndicator(size: 20),
+                                    )
+                            : Icon(
+                                Icons.info_outline_rounded,
+                                color: scheme.error,
+                                size: 20,
+                              ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              Text(
+                                '${player.sourceName} · $hint',
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -816,20 +915,61 @@ class _PlayerPageState extends State<PlayerPage> {
       children: [
         Align(
           alignment: AlignmentDirectional.centerStart,
-          child: TextButton.icon(
-            onPressed: () => _showSourceDetails(player, track, totalMs),
-            icon: Icon(
-              track.platformId == 'device'
-                  ? Icons.sd_storage_rounded
-                  : Icons.graphic_eq_rounded,
-              size: 16,
-            ),
-            label: Text(
+          child: _sourceInfo(player, track, totalMs, (open) {
+            final device = track.platformId == 'device';
+            final label = Text(
               player.mediaLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-            ),
-          ),
+            );
+            if (!AppUi.isMiuix(context)) {
+              return TextButton.icon(
+                onPressed: open,
+                icon: Icon(
+                  device ? Icons.sd_storage_rounded : Icons.graphic_eq_rounded,
+                  size: 16,
+                ),
+                label: label,
+              );
+            }
+            return mx.MiuixPressable(
+              onPressed: open,
+              semanticLabel: '播放信息',
+              shape: const mx.MiuixSquircleBorder(cornerRadius: 10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    mx.MiuixIcon(
+                      vector: device
+                          ? mx.MiuixIcons.os4.recordingTape
+                          : mx.MiuixIcons.os4.music,
+                      size: 17,
+                      tint: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: DefaultTextStyle.merge(
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 14,
+                        ),
+                        child: label,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    mx.MiuixIcon(
+                      vector: mx.MiuixIcons.basic.arrowUpDown,
+                      size: 13,
+                      tint: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+              ),
+            );
+          }),
         ),
         if (player.excerptLabel != null)
           Padding(
@@ -873,23 +1013,56 @@ class _PlayerPageState extends State<PlayerPage> {
           valueListenable: player.clock,
           builder: (context, position, _) {
             final posMs = position.inMilliseconds.clamp(0, totalMs);
+            final next = (posMs + 5000).clamp(0, totalMs);
+            final previous = (posMs - 5000).clamp(0, totalMs);
+            String label(int ms) =>
+                "${ms == 0 ? '00:00' : formatDuration(ms)} / ${formatDuration(totalMs)}";
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                WavySeekSlider(
-                  value: posMs.toDouble(),
-                  max: totalMs.toDouble(),
-                  isPlaying: player.isPlaying && !player.isLoading,
-                  onChanged: (v) =>
-                      player.seek(Duration(milliseconds: v.round())),
-                ),
+                if (AppUi.isMiuix(context))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Semantics(
+                      label: '播放进度',
+                      value: label(posMs),
+                      increasedValue: label(next),
+                      decreasedValue: label(previous),
+                      onIncrease: () =>
+                          player.seek(Duration(milliseconds: next)),
+                      onDecrease: () =>
+                          player.seek(Duration(milliseconds: previous)),
+                      child: SizedBox(
+                        // MiuixSlider paints into its constraints and otherwise
+                        // collapses to zero width inside a Column or Center.
+                        width: double.infinity,
+                        child: mx.MiuixSlider(
+                          height: 22,
+                          value: posMs.toDouble(),
+                          max: totalMs.toDouble(),
+                          onValueChanged: (v) =>
+                              player.seek(Duration(milliseconds: v.round())),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  WavySeekSlider(
+                    value: posMs.toDouble(),
+                    max: totalMs.toDouble(),
+                    isPlaying: player.isPlaying && !player.isLoading,
+                    onChanged: (v) =>
+                        player.seek(Duration(milliseconds: v.round())),
+                  ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: AppUi.isMiuix(context) ? 0 : 12,
+                  ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        formatDuration(posMs),
+                        posMs == 0 ? '00:00' : formatDuration(posMs),
                         style: TextStyle(
                           color: scheme.onSurfaceVariant,
                           fontSize: 12,
@@ -918,8 +1091,12 @@ class _PlayerPageState extends State<PlayerPage> {
     ColorScheme scheme, {
     required bool isExpanded,
   }) {
-    final playSize = isExpanded ? 62.0 : 70.0;
-    final spacing = isExpanded ? 10.0 : 12.0;
+    final playSize = isExpanded ? 66.0 : 72.0;
+    final spacing = AppUi.isMiuix(context)
+        ? (MediaQuery.sizeOf(context).width < 360 ? 12.0 : 22.0)
+        : isExpanded
+        ? 10.0
+        : 12.0;
     final transportSize = isExpanded
         ? IconButtonM3ESize.md
         : IconButtonM3ESize.sm;
@@ -935,10 +1112,10 @@ class _PlayerPageState extends State<PlayerPage> {
               onPressed: player.cycleLoopMode,
               tooltip: player.loopMode.label,
               icon: Icon(_loopIcon(player.loopMode)),
-            ),
+            ).forUi(context),
           ),
         ),
-        // MD3 3-button transport cluster
+        // Transport controls
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -948,10 +1125,12 @@ class _PlayerPageState extends State<PlayerPage> {
               onPressed: player.hasPrevious ? player.playPrevious : null,
               tooltip: '上一首',
               icon: const Icon(Icons.skip_previous_rounded),
-            ),
+            ).forUi(context),
             SizedBox(width: spacing),
             ExpressivePolygonPlayButton(
               size: playSize,
+              backgroundColor: AppUi.isMiuix(context) ? scheme.onSurface : null,
+              foregroundColor: AppUi.isMiuix(context) ? scheme.surface : null,
               isLoading: player.isLoading,
               isPlaying: player.isPlaying,
               onPressed: () {
@@ -971,7 +1150,7 @@ class _PlayerPageState extends State<PlayerPage> {
               onPressed: player.hasNext ? player.playNext : null,
               tooltip: '下一首',
               icon: const Icon(Icons.skip_next_rounded),
-            ),
+            ).forUi(context),
           ],
         ),
         Expanded(
@@ -989,7 +1168,7 @@ class _PlayerPageState extends State<PlayerPage> {
               },
               tooltip: '播放列表',
               icon: const Icon(Icons.queue_music_rounded),
-            ),
+            ).forUi(context),
           ),
         ),
       ],
@@ -1004,7 +1183,9 @@ class _PlayerPageState extends State<PlayerPage> {
     if (raw == null || raw.trim().isEmpty) {
       return Card.filled(
         key: const ValueKey('lyrics_empty'),
-        color: scheme.surfaceContainerHigh,
+        color: AppUi.isMiuix(context)
+            ? Colors.transparent
+            : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: Center(
           child: Text(
@@ -1012,7 +1193,7 @@ class _PlayerPageState extends State<PlayerPage> {
             style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 15),
           ),
         ),
-      );
+      ).forUi(context);
     }
 
     if (_lastLyrics != raw) {
@@ -1023,7 +1204,9 @@ class _PlayerPageState extends State<PlayerPage> {
     if (timedLyrics.isEmpty) {
       return Card.filled(
         key: const ValueKey('lyrics_plain'),
-        color: scheme.surfaceContainerHigh,
+        color: AppUi.isMiuix(context)
+            ? Colors.transparent
+            : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: Padding(
           padding: const EdgeInsets.all(22),
@@ -1039,12 +1222,14 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         ),
-      );
+      ).forUi(context);
     }
 
     return Card.filled(
       key: const ValueKey('lyrics_timed'),
-      color: scheme.surfaceContainerHigh,
+      color: AppUi.isMiuix(context)
+          ? Colors.transparent
+          : scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       clipBehavior: Clip.antiAlias,
       child: _TimedLyricsList(
@@ -1053,7 +1238,7 @@ class _PlayerPageState extends State<PlayerPage> {
         scheme: scheme,
         onSeek: (ms) => player.seek(Duration(milliseconds: ms)),
       ),
-    );
+    ).forUi(context);
   }
 
   Widget _buildPlaylistView(
@@ -1064,7 +1249,9 @@ class _PlayerPageState extends State<PlayerPage> {
     final queue = player.queue;
     return Card.filled(
       key: const ValueKey('playlist_view'),
-      color: scheme.surfaceContainerHigh,
+      color: AppUi.isMiuix(context)
+          ? Colors.transparent
+          : scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       clipBehavior: Clip.antiAlias,
       child: ListView.builder(
@@ -1072,6 +1259,13 @@ class _PlayerPageState extends State<PlayerPage> {
         itemCount: queue.length + 1,
         itemBuilder: (context, index) {
           if (index == 0) {
+            if (AppUi.isMiuix(context)) {
+              return mx.MiuixBasicComponent(
+                title: '播放来源',
+                summary: player.queueSource ?? '当前播放',
+                startAction: mx.MiuixIcon(vector: mx.MiuixIcons.os4.playlist),
+              );
+            }
             return ListTile(
               leading: Icon(Icons.queue_music_rounded, color: scheme.primary),
               title: const Text('播放来源'),
@@ -1085,19 +1279,62 @@ class _PlayerPageState extends State<PlayerPage> {
           final i = index - 1;
           final item = queue[i];
           final active = i == player.queueIndex;
+          final cover = CachedCoverImage(
+            url: item.coverUrl,
+            width: 42,
+            height: 42,
+            borderRadius: 10,
+            heroTag: active && showArtworkHero
+                ? _artworkTag(player, item)
+                : null,
+          );
+          if (AppUi.isMiuix(context)) {
+            return mx.MiuixBasicComponent(
+              insideMargin: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              onClick: () => player.playAt(i),
+              startAction: cover,
+              content: [
+                mx.MiuixText(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  fontSize: 16,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? scheme.onPrimaryContainer : scheme.onSurface,
+                ),
+                mx.MiuixText(
+                  item.artistDisplay,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  fontSize: 13,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+              endActions: [
+                if (active)
+                  mx.MiuixIcon(
+                    vector: mx.MiuixIcons.os4.music,
+                    tint: scheme.primary,
+                  )
+                else
+                  mx.MiuixText(
+                    formatDuration(item.durationMs),
+                    fontSize: 13,
+                    color: scheme.onSurfaceVariant,
+                  ),
+              ],
+            );
+          }
           return ListTile(
             selected: active,
             selectedTileColor: scheme.secondaryContainer.withValues(
               alpha: 0.65,
             ),
             onTap: () => player.playAt(i),
-            leading: CachedCoverImage(
-              url: item.coverUrl,
-              width: 42,
-              height: 42,
-              borderRadius: 10,
-              heroTag: active && showArtworkHero ? _artworkTag(player, item) : null,
-            ),
+            leading: cover,
             title: Text(
               item.title,
               maxLines: 1,
@@ -1124,7 +1361,7 @@ class _PlayerPageState extends State<PlayerPage> {
           );
         },
       ),
-    );
+    ).forUi(context);
   }
 }
 
@@ -1304,6 +1541,102 @@ class _TimedLyricsListState extends State<_TimedLyricsList> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The window popup sits above the Navigator. Handle Back on its owning page
+/// so it dismisses only this popup.
+class _SourceInfoAnchor extends StatefulWidget {
+  const _SourceInfoAnchor({required this.trigger, required this.details});
+
+  final Widget Function(VoidCallback open) trigger;
+  final WidgetBuilder details;
+
+  @override
+  State<_SourceInfoAnchor> createState() => _SourceInfoAnchorState();
+}
+
+class _SourceInfoAnchorState extends State<_SourceInfoAnchor> {
+  Rect _anchor = Rect.zero;
+  bool _show = false;
+  final _focus = FocusNode(debugLabel: 'Playback information');
+
+  Rect _bounds() {
+    final box = context.findRenderObject()! as RenderBox;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  void _open() {
+    if (_show) return;
+    setState(() {
+      _anchor = _bounds();
+      _show = true;
+    });
+    _focus.requestFocus();
+  }
+
+  void _close() {
+    if (_show) setState(() => _show = false);
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    if (_show) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_show) return;
+        final bounds = _bounds();
+        if (bounds != _anchor) setState(() => _anchor = bounds);
+      });
+    }
+    return PopScope(
+      canPop: !_show,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: Stack(
+        children: [
+          widget.trigger(_open),
+          Positioned.fill(
+            child: mx.MiuixWindowListPopup(
+              show: _show,
+              anchorBounds: _anchor,
+              onDismissRequest: _close,
+              maxHeight: media.size.height * .6,
+              content: Focus(
+                focusNode: _focus,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    _close();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Semantics(
+                  label: '播放信息',
+                  container: true,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          (media.size.width - media.padding.horizontal - 32)
+                              .clamp(0.0, 304.0),
+                    ),
+                    child: Builder(builder: widget.details),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app/app_state.dart';
 import '../../core/platform/music_platform.dart';
+import 'adaptive_controls.dart';
 
 class WebViewLoginConfig {
   const WebViewLoginConfig({
@@ -403,7 +404,7 @@ class _AndroidWebViewLoginPageState extends State<_AndroidWebViewLoginPage> {
             child: const Text('我已登录'),
           ),
         ],
-      ),
+      ).forUi(context),
       body: WebViewWidget(controller: _controller),
     );
   }
@@ -490,15 +491,11 @@ class _AndroidVerificationPageState extends State<_AndroidVerificationPage> {
           TextButton(
             onPressed: _finishing ? null : _finish,
             child: _finishing
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const UiLoadingIndicator(size: 16)
                 : const Text('完成'),
           ),
         ],
-      ),
+      ).forUi(context),
       body: WebViewWidget(controller: _controller),
     );
   }

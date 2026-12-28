@@ -1,10 +1,20 @@
 import 'package:flutter/material.dart';
 
+import '../../app/ui_style.dart';
+import 'ui_dialog.dart';
+
 Future<T?> showDeviceDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) {
+  if (AppUi.isMiuix(context)) {
+    return showUiDialog<T>(
+      context: context,
+      builder: builder,
+      barrierDismissible: barrierDismissible,
+    );
+  }
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<T>(
     context: context,
@@ -36,10 +46,10 @@ Future<void> showDeviceList({
   required Widget Function(BuildContext, ScrollController?) content,
   required List<Widget> Function(BuildContext) actions,
 }) {
-  if (MediaQuery.sizeOf(context).width >= 600) {
+  if (AppUi.isMiuix(context) || MediaQuery.sizeOf(context).width >= 600) {
     return showDeviceDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         icon: Icon(icon),
         title: Text(title),
         content: content(ctx, null),

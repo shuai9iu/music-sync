@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
+import '../../app/ui_style.dart';
+import 'adaptive_controls.dart';
 import 'device_dialog.dart';
+import 'miuix_icons.dart';
+import 'ui_dialog.dart';
 
 Future<void> showDeviceSyncGuide(BuildContext context) {
   return showDeviceDialog<void>(
     context: context,
-    builder: (dialog) => AlertDialog(
+    builder: (dialog) => UiDialog(
       icon: const Icon(Icons.help_outline_rounded),
       title: const Text('随身听同步 · 使用说明'),
       scrollable: true,
@@ -47,7 +51,7 @@ Future<void> showDeviceSyncGuide(BuildContext context) {
         ButtonM3E(
           onPressed: () => Navigator.pop(dialog),
           label: const Text('明白了'),
-        ),
+        ).forUi(context),
       ],
     ),
   );
@@ -68,7 +72,10 @@ class _GuideSection extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 21, color: theme.colorScheme.primary),
+          if (AppUi.isMiuix(context))
+            miuixIcon(Icon(icon), size: 22, tint: theme.colorScheme.primary)
+          else
+            Icon(icon, size: 21, color: theme.colorScheme.primary),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

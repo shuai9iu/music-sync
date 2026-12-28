@@ -1,15 +1,21 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
+import '../widgets/adaptive_controls.dart';
+import '../widgets/artwork_route.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/md3_pill_switcher.dart';
 import '../widgets/md3_polygon_refresh.dart';
+import '../widgets/miuix_discovery.dart';
 import '../widgets/qr_login_dialog.dart';
 import '../widgets/track_tile.dart';
+import '../widgets/ui_dialog.dart';
 import 'accounts_screen.dart';
 import 'player_page.dart';
 import 'playlist_detail_page.dart';
@@ -26,19 +32,6 @@ class DiscoverScreen extends StatefulWidget {
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
-}
-
-class _DiscoverPlaylistRoute extends MaterialPageRoute<void> {
-  _DiscoverPlaylistRoute({
-    required super.builder,
-    required this.canPreviewBack,
-  });
-
-  final bool Function() canPreviewBack;
-
-  // A route can be current in the nested navigator under a root overlay.
-  @override
-  bool get popGestureEnabled => canPreviewBack() && super.popGestureEnabled;
 }
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
@@ -143,7 +136,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Future<void> _pushPlaylist(PlaylistDetailPage page) async {
     await Navigator.of(context).push(
-      _DiscoverPlaylistRoute(
+      ArtworkRoute(
+        context: context,
         builder: (_) => page,
         canPreviewBack: widget.canPreviewBack,
       ),
@@ -190,7 +184,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Future<void> _openLoginDialog() async {
     final platform = widget.appState.activePlatform;
-    final ok = await showDialog<bool>(
+    final ok = await showUiDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) =>
@@ -215,6 +209,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  void _selectPlatform(MusicPlatformAdapter adapter) {
+    if (adapter.id == widget.appState.activePlatform.id) return;
+    widget.appState.setActivePlatform(adapter.id);
+    setState(() {
+      _requestGeneration++;
+      _loading = false;
+      _error = null;
+      _searchResults = [];
+      if (_section == 0 && !adapter.capabilities.supportsSearch) {
+        _section = 1;
+      }
+    });
+    if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
+      _loadMyPlaylists();
+    }
+  }
+
+  void _selectSection(int next) {
+    setState(() {
+      _requestGeneration++;
+      _loading = false;
+      _sectionDirection = next >= _section ? 1 : -1;
+      _section = next;
+      _error = null;
+    });
+    if (next == 1) _loadMyPlaylists();
+  }
+
   @override
   Widget build(BuildContext context) {
     final platform = widget.appState.activePlatform;
@@ -224,107 +246,90 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
     return Column(
       children: [
-        // Platform Selector Bar (left-aligned horizontal scroll + mouse wheel, MD3 ChoiceChip)
-        SizedBox(
-          height: 52,
-          child: Listener(
-            onPointerSignal: (event) {
-              if (event is PointerScrollEvent &&
-                  _platformScrollCtrl.hasClients) {
-                final next =
-                    (_platformScrollCtrl.offset +
-                            event.scrollDelta.dy +
-                            event.scrollDelta.dx)
-                        .clamp(
-                          0.0,
-                          _platformScrollCtrl.position.maxScrollExtent,
-                        );
-                _platformScrollCtrl.jumpTo(next);
-              }
-            },
-            child: ListView.separated(
-              controller: _platformScrollCtrl,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              itemCount: adapters.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final adapter = adapters[index];
-                final selected = adapter.id == platform.id;
-                return ChoiceChip(
-                  showCheckmark: false,
-                  avatar: Icon(
-                    adapter.icon,
-                    size: 18,
-                    color: selected
-                        ? scheme.onSecondaryContainer
-                        : adapter.accentColor,
-                  ),
-                  label: Text(
-                    compact ? adapter.shortName : adapter.displayName,
-                  ),
-                  selected: selected,
-                  onSelected: (_) {
-                    if (selected) return;
-                    widget.appState.setActivePlatform(adapter.id);
-                    setState(() {
-                      _requestGeneration++;
-                      _loading = false;
-                      _error = null;
-                      _searchResults = [];
-                      if (_section == 0 &&
-                          !adapter.capabilities.supportsSearch) {
-                        _section = 1;
-                      }
-                    });
-                    if (_section == 1 && _loadedPlaylistsFor != adapter.id) {
-                      _loadMyPlaylists();
-                    }
-                  },
-                );
+        if (AppUi.isMiuix(context))
+          MiuixDiscoveryHeader(
+            platform: platform,
+            platforms: adapters,
+            section: _section,
+            selectPlatform: _selectPlatform,
+            selectSection: _selectSection,
+          )
+        else ...[
+          SizedBox(
+            height: 52,
+            child: Listener(
+              onPointerSignal: (event) {
+                if (event is PointerScrollEvent &&
+                    _platformScrollCtrl.hasClients) {
+                  final next =
+                      (_platformScrollCtrl.offset +
+                              event.scrollDelta.dy +
+                              event.scrollDelta.dx)
+                          .clamp(
+                            0.0,
+                            _platformScrollCtrl.position.maxScrollExtent,
+                          );
+                  _platformScrollCtrl.jumpTo(next);
+                }
               },
+              child: ListView.separated(
+                controller: _platformScrollCtrl,
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                itemCount: adapters.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final adapter = adapters[index];
+                  final selected = adapter.id == platform.id;
+                  return ChoiceChip(
+                    showCheckmark: false,
+                    avatar: Icon(
+                      adapter.icon,
+                      size: 18,
+                      color: selected
+                          ? scheme.onSecondaryContainer
+                          : adapter.accentColor,
+                    ),
+                    label: Text(
+                      compact ? adapter.shortName : adapter.displayName,
+                    ),
+                    selected: selected,
+                    onSelected: (_) => _selectPlatform(adapter),
+                  );
+                },
+              ),
             ),
           ),
-        ),
 
-        // Mode A Sub-navigation (borderless MD3E tonal pill switcher)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
-          child: Md3PillSwitcher<int>(
-            expanded: true,
-            compact: true,
-            selected: _section,
-            onChanged: (next) {
-              setState(() {
-                _requestGeneration++;
-                _loading = false;
-                _sectionDirection = next >= _section ? 1 : -1;
-                _section = next;
-                _error = null;
-              });
-              if (next == 1) _loadMyPlaylists();
-            },
-            segments: [
-              Md3PillSegment<int>(
-                value: 0,
-                enabled: platform.capabilities.supportsSearch,
-                icon: Icons.search_rounded,
-                label: '搜索',
-              ),
-              const Md3PillSegment<int>(
-                value: 1,
-                icon: Icons.library_music_rounded,
-                label: '我的歌单',
-              ),
-              const Md3PillSegment<int>(
-                value: 2,
-                icon: Icons.link_rounded,
-                label: '链接解析',
-              ),
-            ],
+          // Mode A Sub-navigation (borderless MD3E tonal pill switcher)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+            child: Md3PillSwitcher<int>(
+              expanded: true,
+              compact: true,
+              selected: _section,
+              onChanged: _selectSection,
+              segments: [
+                Md3PillSegment<int>(
+                  value: 0,
+                  enabled: platform.capabilities.supportsSearch,
+                  icon: Icons.search_rounded,
+                  label: '搜索',
+                ),
+                const Md3PillSegment<int>(
+                  value: 1,
+                  icon: Icons.library_music_rounded,
+                  label: '我的歌单',
+                ),
+                const Md3PillSegment<int>(
+                  value: 2,
+                  icon: Icons.link_rounded,
+                  label: '链接解析',
+                ),
+              ],
+            ),
           ),
-        ),
-
+        ],
         if (_error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -367,7 +372,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ],
                 ),
               ),
-            ),
+            ).forUi(context),
           ),
 
         Expanded(
@@ -430,52 +435,91 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final platform = widget.appState.activePlatform;
     final compact = MediaQuery.sizeOf(context).width < 600;
     final results = _searchResults;
+    final hint = compact ? '搜索歌曲、歌手…' : '在 ${platform.displayName} 搜索歌曲、歌手或专辑…';
     return Column(
       children: [
         Padding(
           padding: EdgeInsets.fromLTRB(16, compact ? 6 : 10, 16, 8),
-          child: SearchBar(
-            controller: _searchCtrl,
-            elevation: const WidgetStatePropertyAll(0),
-            backgroundColor: WidgetStatePropertyAll(
-              scheme.surfaceContainerHigh,
-            ),
-            padding: const WidgetStatePropertyAll(
-              EdgeInsets.symmetric(horizontal: 14),
-            ),
-            leading: const Icon(Icons.search_rounded),
-            hintText: compact
-                ? '搜索歌曲、歌手…'
-                : '在 ${platform.displayName} 搜索歌曲、歌手或专辑…',
-            onSubmitted: (_) => _doSearch(),
-            onChanged: (_) => setState(() {}),
-            trailing: [
-              if (_searchCtrl.text.isNotEmpty)
-                IconButton(
-                  tooltip: '清空',
-                  onPressed: () {
-                    _searchCtrl.clear();
-                    setState(() {});
-                  },
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              if (compact)
-                IconButton.filledTonal(
-                  tooltip: '搜索',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _loading ? null : _doSearch,
-                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+          child: AppUi.isMiuix(context)
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Theme(
+                        data: Theme.of(context).copyWith(
+                          inputDecorationTheme: const InputDecorationThemeData(
+                            filled: false,
+                          ),
+                        ),
+                        child: mx.MiuixInputField(
+                          color: mx.MiuixTheme.of(context)
+                              .colors
+                              .surfaceContainer,
+                          query: _searchCtrl.text,
+                          label: hint,
+                          expanded: false,
+                          onExpandedChange: (_) {},
+                          onQueryChange: (value) =>
+                              setState(() => _searchCtrl.text = value),
+                          onSearch: (_) => _doSearch(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    mx.MiuixButton(
+                      minHeight: 45,
+                      cornerRadius: 24,
+                      colors: mx.MiuixButtonDefaults.buttonColorsPrimary(
+                        context,
+                      ),
+                      insideMargin: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      onPressed: _loading ? null : _doSearch,
+                      child: const Text('搜索'),
+                    ),
+                  ],
                 )
-              else
-                FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
+              : SearchBar(
+                  controller: _searchCtrl,
+                  elevation: const WidgetStatePropertyAll(0),
+                  backgroundColor: WidgetStatePropertyAll(
+                    scheme.surfaceContainerHigh,
                   ),
-                  onPressed: _loading ? null : _doSearch,
-                  child: const Text('搜索'),
+                  padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  leading: const Icon(Icons.search_rounded),
+                  hintText: hint,
+                  onSubmitted: (_) => _doSearch(),
+                  onChanged: (_) => setState(() {}),
+                  trailing: [
+                    if (_searchCtrl.text.isNotEmpty)
+                      IconButton(
+                        tooltip: '清空',
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {});
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    if (compact)
+                      IconButton.filledTonal(
+                        tooltip: '搜索',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _loading ? null : _doSearch,
+                        icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                      )
+                    else
+                      FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _loading ? null : _doSearch,
+                        child: const Text('搜索'),
+                      ),
+                  ],
                 ),
-            ],
-          ),
         ),
         Expanded(
           child: results.isEmpty
@@ -503,7 +547,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             sourceLabel: '搜索结果',
                           );
                           Navigator.of(context, rootNavigator: true).push(
-                            MaterialPageRoute<void>(
+                            ArtworkRoute(
+                              context: context,
                               builder: (_) =>
                                   PlayerPage(appState: widget.appState),
                             ),
@@ -556,12 +601,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     onPressed: _openAccountsPage,
                     icon: const Icon(Icons.manage_accounts_rounded, size: 18),
                     label: const Text('前往平台账号登录'),
-                  ),
+                  ).forUi(context, primary: true),
                   OutlinedButton.icon(
                     onPressed: _openLoginDialog,
                     icon: const Icon(Icons.login_rounded, size: 18),
                     label: Text('直接登录 ${platform.shortName}'),
-                  ),
+                  ).forUi(context),
                 ],
               ),
             ],
@@ -575,45 +620,56 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           onPressed: _loadMyPlaylists,
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('刷新我的歌单'),
-        ),
+        ).forUi(context),
       );
     }
     return Md3PolygonRefreshIndicator(
       onRefresh: _loadMyPlaylists,
-      child: ListView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(12),
-        itemCount: playlists.length,
-        itemBuilder: (context, index) {
-          final pl = playlists[index];
-          final coverTag = ('playlist-art', 'mine', index, pl.uniqueKey);
-          return Card(
-            margin: const EdgeInsets.only(bottom: 10),
-            child: ListTile(
-              leading: CachedCoverImage(
-                url: pl.coverUrl,
-                width: 52,
-                height: 52,
-                borderRadius: 10,
-                fallbackIcon: Icons.queue_music_rounded,
-                heroTag: coverTag,
-              ),
-              title: Text(
-                pl.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                '${pl.trackCount} 首歌曲'
-                '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _openPlaylistPage(pl, platform, coverTag),
+      child: AppUi.isMiuix(context)
+          ? CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                MiuixPlaylistGroup(
+                  playlists: playlists,
+                  open: (playlist, tag) =>
+                      _openPlaylistPage(playlist, platform, tag),
+                ),
+              ],
+            )
+          : ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(12),
+              itemCount: playlists.length,
+              itemBuilder: (context, index) {
+                final pl = playlists[index];
+                final coverTag = ('playlist-art', 'mine', index, pl.uniqueKey);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: ListTile(
+                    leading: CachedCoverImage(
+                      url: pl.coverUrl,
+                      width: 52,
+                      height: 52,
+                      borderRadius: 10,
+                      fallbackIcon: Icons.queue_music_rounded,
+                      heroTag: coverTag,
+                    ),
+                    title: Text(
+                      pl.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      '${pl.trackCount} 首歌曲'
+                      '${pl.creatorName.isNotEmpty ? ' · ${pl.creatorName}' : ''}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _openPlaylistPage(pl, platform, coverTag),
+                  ),
+                );
+              },
             ),
-          );
-        },
-      ),
     );
   }
 
@@ -621,6 +677,24 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final platform = widget.appState.activePlatform;
     final compact = MediaQuery.sizeOf(context).width < 600;
     final bookmarked = widget.appState.bookmarkedPlaylists;
+    if (AppUi.isMiuix(context)) {
+      return MiuixLinkResolver(
+        platformName: platform.displayName,
+        controller: _linkCtrl,
+        loading: _loading,
+        resolve: (bookmark) => _resolveLink(bookmark: bookmark),
+        playlists: bookmarked,
+        sourceName: (playlist) =>
+            widget.appState.registry.byId(playlist.platformId)?.shortName ??
+            playlist.platformId,
+        open: (playlist, tag) {
+          final adapter = widget.appState.registry.byId(playlist.platformId);
+          if (adapter != null) _openPlaylistPage(playlist, adapter, tag);
+        },
+        remove: (playlist) =>
+            widget.appState.removeBookmarkPlaylist(playlist.uniqueKey),
+      );
+    }
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -654,8 +728,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   decoration: const InputDecoration(hintText: '粘贴分享链接或 ID…'),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 10,
+                  runSpacing: 8,
                   children: [
                     OutlinedButton.icon(
                       onPressed: _loading
@@ -664,7 +740,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       icon: const Icon(Icons.bookmark_add_outlined),
                       label: const Text('解析并收藏'),
                     ),
-                    const SizedBox(width: 10),
                     FilledButton.icon(
                       onPressed: _loading ? null : _resolveLink,
                       icon: const Icon(Icons.auto_fix_high_rounded),

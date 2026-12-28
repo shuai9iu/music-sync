@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../core/services/update_service.dart';
 import '../../core/utils/file_utils.dart';
+import 'adaptive_controls.dart';
+import 'ui_dialog.dart';
 
 Future<void> showUpdateDownloadDialog(
   BuildContext context, {
@@ -24,7 +26,7 @@ Future<void> showUpdateDownloadDialog(
   if (shouldStart) {
     unawaited(appState.downloadUpdate(release));
   }
-  return showDialog<void>(
+  return showUiDialog<void>(
     context: context,
     builder: (_) => _UpdateDownloadDialog(appState: appState, release: release),
   );
@@ -51,7 +53,7 @@ class _UpdateDownloadDialog extends StatelessWidget {
             status == UpdateDownloadStatus.verifying;
         final scheme = Theme.of(context).colorScheme;
 
-        return AlertDialog(
+        return UiDialog(
           icon: const Icon(Icons.system_update_rounded),
           title: Text('更新到 ${release.tagName}'),
           content: SizedBox(
@@ -84,7 +86,8 @@ class _UpdateDownloadDialog extends StatelessWidget {
                   const SizedBox(height: 10),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(value: state?.progress),
+                    child: LinearProgressIndicator(value: state?.progress)
+                        .forUi(context),
                   ),
                   const SizedBox(height: 10),
                   Text(
@@ -225,7 +228,7 @@ class _UpdateDownloadDialog extends StatelessWidget {
                   size: 18,
                 ),
                 label: Text(Platform.isAndroid ? '安装更新' : '打开文件夹'),
-              ),
+              ).forUi(context, primary: true),
             ] else if (status == UpdateDownloadStatus.failed ||
                 status == UpdateDownloadStatus.cancelled) ...[
               TextButton(
@@ -236,7 +239,7 @@ class _UpdateDownloadDialog extends StatelessWidget {
                 onPressed: () => unawaited(appState.downloadUpdate(release)),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
                 label: const Text('重试'),
-              ),
+              ).forUi(context, primary: true),
             ] else
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),

@@ -6,6 +6,8 @@ import '../../app/app_state.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/platform/music_platform.dart';
+import '../widgets/adaptive_controls.dart';
+import '../widgets/artwork_route.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/download_confirm_sheet.dart';
 import '../widgets/md3_polygon_refresh.dart';
@@ -138,7 +140,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       sourceLabel: _summary?.title,
     );
     Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
+      ArtworkRoute(
+        context: context,
         builder: (_) => PlayerPage(
           appState: widget.appState,
           playlistArtworkTag: (current, queueIndex) => _visibleCoverTag(
@@ -275,10 +278,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                     size: 18,
                   ),
                   label: Text(allSelected ? '取消全选' : '全选'),
-                ),
+                ).forUi(context),
               ),
           ],
-        ),
+        ).forUi(context),
         body: Column(
           children: [
             if (_summary != null)
@@ -386,7 +389,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                   ),
                   if (_tracks.isEmpty && _loading)
                     const IgnorePointer(
-                      child: Center(child: CircularProgressIndicator()),
+                      child: Center(child: UiLoadingIndicator()),
                     ),
                 ],
               ),
@@ -404,7 +407,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                         : _showDownloadConfirmCard,
                     icon: const Icon(Icons.download_for_offline_rounded),
                     label: Text('下载已选 (${_selectedIds.length} 首)'),
-                  ),
+                  ).forUi(context, primary: true),
                 ),
               ),
       ),

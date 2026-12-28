@@ -3,6 +3,8 @@ import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../core/services/device_manifest.dart';
 import '../../core/services/device_sync_service.dart';
+import 'adaptive_controls.dart';
+import 'ui_dialog.dart';
 
 const syncedCelebrationTitle = '🎉 恭喜！当前 MP3 是 Free 的!!';
 
@@ -51,7 +53,7 @@ class DeviceSyncConfirmation extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final upToDate = _alreadyUpToDate;
-    return AlertDialog(
+    return UiDialog(
       icon: upToDate
           ? const SyncCelebrationIcon()
           : const Icon(Icons.sync_rounded),
@@ -210,7 +212,7 @@ class DeviceSyncConfirmation extends StatelessWidget {
           onPressed: () => Navigator.pop(context, !upToDate),
           icon: Icon(upToDate ? Icons.check_rounded : Icons.sync_rounded),
           label: Text(upToDate ? '太棒了' : '开始同步'),
-        ),
+        ).forUi(context),
       ],
     );
   }

@@ -1,7 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
+
+import '../../app/ui_style.dart';
+import 'miuix_icons.dart';
 
 /// A [ShapeBorder] driven by [RoundedPolygon] / [Morph] from `material_new_shapes`.
 class ExpressivePolygonShapeBorder extends ShapeBorder {
@@ -94,7 +98,7 @@ class _ExpressivePolygonPlayButtonState
   }
 
   void _animate() {
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (AppUi.isMiuix(context) || MediaQuery.disableAnimationsOf(context)) {
       _spinCtrl.stop();
       _morphCtrl.value = widget.isPlaying ? 1 : 0;
       return;
@@ -125,6 +129,25 @@ class _ExpressivePolygonPlayButtonState
     final fg = widget.foregroundColor ?? scheme.onPrimary;
     final targetSize = math.max(widget.size, 48.0);
 
+    if (AppUi.isMiuix(context)) {
+      return Semantics(
+        label: widget.isPlaying ? '暂停' : '播放',
+        child: mx.MiuixIconButton(
+          minWidth: targetSize,
+          minHeight: targetSize,
+          cornerRadius: targetSize / 2,
+          backgroundColor: bg,
+          onPressed: widget.isLoading ? null : widget.onPressed,
+          child: widget.isLoading
+              ? mx.MiuixInfiniteProgressIndicator(size: 24, color: fg)
+              : MiuixPlaybackIcon(
+                  playing: widget.isPlaying,
+                  size: widget.size * .5,
+                  color: fg,
+                ),
+        ),
+      );
+    }
     return Semantics(
       button: true,
       enabled: !widget.isLoading && widget.onPressed != null,
@@ -212,6 +235,19 @@ class ExpressiveSegmentedGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (children.isEmpty) return const SizedBox.shrink();
+    if (AppUi.isMiuix(context)) {
+      return mx.MiuixCard(
+        child: Material(
+          type: MaterialType.transparency,
+          shape: const mx.MiuixSquircleBorder(cornerRadius: 16),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      );
+    }
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final bg =

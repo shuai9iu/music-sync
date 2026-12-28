@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/platform/music_platform.dart';
+import '../widgets/adaptive_controls.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/qr_login_dialog.dart';
 import '../widgets/session_token_dialogs.dart';
+import '../widgets/ui_dialog.dart';
 
 class _PlatformProbeResult {
   const _PlatformProbeResult({
@@ -31,6 +35,7 @@ class AccountsScreen extends StatefulWidget {
 class _AccountsScreenState extends State<AccountsScreen> {
   final Map<String, _PlatformProbeResult> _probes = {};
   bool _probingAll = false;
+  String? _expandedId;
 
   @override
   void initState() {
@@ -69,7 +74,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
   }
 
   Future<void> _refreshAndProbeAll() async {
-    if (_probingAll) return;
+    if (!mounted || _probingAll) return;
     setState(() => _probingAll = true);
     try {
       await Future.wait(widget.appState.registry.all.map(_probeOne));
@@ -82,13 +87,14 @@ class _AccountsScreenState extends State<AccountsScreen> {
   }
 
   Future<void> _openLogin(MusicPlatformAdapter adapter) async {
-    final ok = await showDialog<bool>(
+    final ok = await showUiDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) =>
           QrLoginDialog(appState: widget.appState, adapter: adapter),
     );
     if (ok == true && mounted) {
+      setState(() => _expandedId = null);
       await _probeOne(adapter);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -97,9 +103,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
   }
 
   Future<void> _confirmLogout(MusicPlatformAdapter adapter) async {
-    final ok = await showDialog<bool>(
+    final ok = await showUiDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         title: Text('退出 ${adapter.displayName}？'),
         content: const Text('退出后将清除本地登录凭证，需要重新登录才能拉取个人歌单与会员音质。'),
         actions: [
@@ -110,14 +116,17 @@ class _AccountsScreenState extends State<AccountsScreen> {
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('确认退出'),
-          ),
+          ).forUi(context, primary: true),
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true && mounted) {
       await widget.appState.logoutPlatform(adapter);
       if (mounted) {
-        setState(() => _probes.remove(adapter.id));
+        setState(() {
+          _probes.remove(adapter.id);
+          _expandedId = null;
+        });
       }
     }
   }
@@ -156,88 +165,107 @@ class _AccountsScreenState extends State<AccountsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final miuix = AppUi.isMiuix(context);
     final scheme = Theme.of(context).colorScheme;
     return ListenableBuilder(
       listenable: widget.appState,
       builder: (context, _) {
         final adapters = widget.appState.registry.all;
-        final loggedInCount = adapters.where((a) => a.isLoggedIn).length;
-        final vipCount = adapters
+        final signedIn = adapters.where((a) => a.isLoggedIn).toList();
+        final others = adapters.where((a) => !a.isLoggedIn).toList();
+        final vipCount = signedIn
             .where((a) => a.currentAccount?.isVip == true)
             .length;
-
         return Scaffold(
           appBar: AppBar(
-            title: const Text('平台账号与可用性'),
+            title: const Text('平台账号'),
             actions: [
-              IconButton(
-                tooltip: '导入完整登录身份',
-                onPressed: _importSessionToken,
-                icon: const Icon(Icons.key_rounded),
-              ),
               if (_probingAll)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: miuix
+                      ? mx.MiuixInfiniteProgressIndicator(size: 20)
+                      : const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
                 )
               else
                 IconButton(
                   tooltip: '刷新并检测所有平台',
                   onPressed: _refreshAndProbeAll,
                   icon: const Icon(Icons.refresh_rounded),
-                ),
+                ).forUi(context),
             ],
-          ),
-          body: Md3PolygonRefreshIndicator(
-            onRefresh: _refreshAndProbeAll,
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(16),
-              children: [
-                Card.filled(
-                  color: scheme.primaryContainer.withValues(alpha: 0.45),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.verified_user_rounded,
-                          color: scheme.primary,
+          ).forUi(context),
+          body: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Md3PolygonRefreshIndicator(
+                  onRefresh: _refreshAndProbeAll,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                    children: [
+                      if (signedIn.isNotEmpty)
+                        _group(
+                          context,
+                          '已登录 ${signedIn.length} / ${adapters.length}',
+                          signedIn,
+                          note: vipCount > 0 ? '会员 $vipCount 个' : null,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '已登录 $loggedInCount / ${adapters.length} 个平台 · 会员 $vipCount 个',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '下拉或点击右上角刷新，可实时检测各平台接口连通性与当前账号可用功能。',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
+                      if (signedIn.isNotEmpty && others.isNotEmpty)
+                        const SizedBox(height: 20),
+                      if (others.isNotEmpty)
+                        _group(
+                          context,
+                          signedIn.isEmpty ? '音乐平台' : '其他平台',
+                          others,
                         ),
-                      ],
-                    ),
+                      const SizedBox(height: 16),
+                      Align(
+                        child: miuix
+                            ? mx.MiuixPressable(
+                                onPressed: _importSessionToken,
+                                shape: const mx.MiuixSquircleBorder(
+                                  cornerRadius: 14,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 12,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      mx.MiuixIcon(
+                                        vector: mx.MiuixIcons.os4.import,
+                                        size: 19,
+                                        tint: scheme.primary,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '导入登录身份',
+                                        style: TextStyle(
+                                          color: scheme.primary,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : TextButton.icon(
+                                onPressed: _importSessionToken,
+                                icon: const Icon(Icons.file_download_outlined),
+                                label: const Text('导入登录身份'),
+                              ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                for (final adapter in adapters)
-                  _buildPlatformCard(context, scheme, adapter),
-              ],
+              ),
             ),
           ),
         );
@@ -245,11 +273,59 @@ class _AccountsScreenState extends State<AccountsScreen> {
     );
   }
 
-  Widget _buildPlatformCard(
+  Widget _group(
     BuildContext context,
-    ColorScheme scheme,
-    MusicPlatformAdapter adapter,
-  ) {
+    String title,
+    List<MusicPlatformAdapter> adapters, {
+    String? note,
+  }) {
+    final miuix = AppUi.isMiuix(context);
+    final scheme = Theme.of(context).colorScheme;
+    final rows = Column(
+      children: [for (final adapter in adapters) _platform(context, adapter)],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 14, right: 14, bottom: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: miuix ? scheme.onSurfaceVariant : scheme.primary,
+                  ),
+                ),
+              ),
+              if (note != null)
+                Text(
+                  note,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+            ],
+          ),
+        ),
+        if (miuix)
+          mx.MiuixCard(child: rows)
+        else
+          Card.filled(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: rows,
+          ),
+      ],
+    );
+  }
+
+  Widget _platform(BuildContext context, MusicPlatformAdapter adapter) {
+    final scheme = Theme.of(context).colorScheme;
+    final miuix = AppUi.isMiuix(context);
     final account = adapter.currentAccount;
     final probe = _probes[adapter.id];
     final caps = adapter.capabilities;
@@ -258,282 +334,236 @@ class _AccountsScreenState extends State<AccountsScreen> {
         caps.supportsCookieLogin ||
         caps.supportsSmsLogin ||
         caps.supportsPasswordLogin;
-    final isVip = account?.isVip == true;
-    final maxQuality = caps.supportedQualities.isNotEmpty
-        ? caps.supportedQualities.first.shortLabel
-        : '标准';
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                if (account?.avatarUrl != null &&
-                    account!.avatarUrl!.isNotEmpty)
-                  CachedCoverImage(
-                    url: account.avatarUrl,
-                    width: 44,
-                    height: 44,
-                    borderRadius: 22,
-                    fallbackIcon: adapter.icon,
-                  )
-                else
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: adapter.accentColor.withValues(
-                      alpha: 0.14,
-                    ),
-                    child: Icon(adapter.icon, color: adapter.accentColor),
-                  ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            adapter.displayName,
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(width: 8),
-                          if (account != null)
-                            _StatusPill(
-                              label: isVip
-                                  ? (account.vipLabel ?? 'VIP')
-                                  : '已登录',
-                              bg: isVip
-                                  ? scheme.primaryContainer
-                                  : scheme.secondaryContainer,
-                              fg: isVip
-                                  ? scheme.onPrimaryContainer
-                                  : scheme.onSecondaryContainer,
-                            )
-                          else
-                            _StatusPill(
-                              label: supportsLogin ? '未登录' : '免登录',
-                              bg: scheme.surfaceContainerHighest,
-                              fg: scheme.onSurfaceVariant,
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        account != null
-                            ? '账号：${account.nickname} (ID: ${account.userId})'
-                            : (supportsLogin
-                                  ? '登录后可拉取个人歌单并解锁账号会员音质'
-                                  : '免登录即可使用基础搜索、链接解析与下载'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (account != null) ...[
-                  IconButton(
-                    tooltip: '导出完整登录身份',
-                    onPressed: () => _exportSessionToken(adapter),
-                    icon: const Icon(Icons.key_rounded),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => _confirmLogout(adapter),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: scheme.error,
-                    ),
-                    child: const Text('退出'),
-                  ),
-                ] else if (supportsLogin)
-                  FilledButton.tonalIcon(
-                    onPressed: () => _openLogin(adapter),
-                    icon: const Icon(Icons.login_rounded, size: 18),
-                    label: const Text('登录'),
-                  ),
-              ],
-            ),
-            if (account != null || probe != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Wrap(
-                  spacing: 14,
-                  runSpacing: 4,
-                  children: [
-                    if (probe?.playlistCount != null)
-                      _MetaItem(
-                        icon: Icons.library_music_rounded,
-                        label: '个人歌单 ${probe!.playlistCount} 个',
-                      ),
-                    _MetaItem(
-                      icon: Icons.high_quality_rounded,
-                      label: isVip ? '支持最高 $maxQuality' : '非会员仅限免费/标准音质',
-                    ),
-                    if (probe?.probeError != null)
-                      _MetaItem(
-                        icon: Icons.warning_amber_rounded,
-                        label: '检测异常：${probe!.probeError}',
-                        color: scheme.error,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                _AvailabilityChip(
-                  label: '搜索歌曲',
-                  available: caps.supportsSearch,
-                ),
-                _AvailabilityChip(
-                  label: '我的歌单',
-                  available:
-                      caps.supportsUserPlaylists &&
-                      (!supportsLogin || account != null),
-                  locked:
-                      caps.supportsUserPlaylists &&
-                      supportsLogin &&
-                      account == null,
-                ),
-                _AvailabilityChip(
-                  label: '链接解析',
-                  available: caps.supportsPlaylistLink,
-                ),
-                _AvailabilityChip(
-                  label: 'VIP / 无损',
-                  available: isVip,
-                  locked: account == null && supportsLogin,
-                ),
-              ],
-            ),
-          ],
-        ),
+    final canLogin = account == null && supportsLogin;
+    final expanded = _expandedId == adapter.id;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 240);
+    final avatar = account?.avatarUrl?.isNotEmpty == true
+        ? CachedCoverImage(
+            url: account!.avatarUrl,
+            width: 40,
+            height: 40,
+            borderRadius: 20,
+            fallbackIcon: adapter.icon,
+          )
+        : CircleAvatar(
+            radius: 20,
+            backgroundColor: adapter.accentColor.withValues(alpha: .12),
+            child: Icon(adapter.icon, color: adapter.accentColor, size: 22),
+          );
+    final subtitle = probe?.probeError != null
+        ? '检测异常，点按查看'
+        : account?.nickname ?? (supportsLogin ? null : '免登录');
+    final expand = AnimatedRotation(
+      duration: duration,
+      turns: expanded ? .25 : 0,
+      curve: Curves.easeOutCubic,
+      child: miuix
+          ? mx.MiuixIcon(
+              vector: mx.MiuixIcons.os4.chevronForward,
+              size: 18,
+              tint: scheme.onSurfaceVariant,
+            )
+          : Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+    );
+    void toggle() => setState(() => _expandedId = expanded ? null : adapter.id);
+    final title = Text(
+      adapter.displayName,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        color: scheme.onSurface,
       ),
     );
-  }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.label, required this.bg, required this.fg});
-
-  final String label;
-  final Color bg;
-  final Color fg;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: fg),
-      ),
-    );
-  }
-}
-
-class _MetaItem extends StatelessWidget {
-  const _MetaItem({required this.icon, required this.label, this.color});
-
-  final IconData icon;
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = color ?? Theme.of(context).colorScheme.onSurfaceVariant;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 14, color: c),
-        const SizedBox(width: 5),
-        Flexible(
-          child: Text(
-            label,
+    final caption = subtitle == null
+        ? null
+        : Text(
+            subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: c),
+            style: TextStyle(
+              fontSize: 13,
+              color: probe?.probeError == null
+                  ? scheme.onSurfaceVariant
+                  : scheme.error,
+            ),
+          );
+    final trailing = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (account?.isVip == true)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * .22,
+              ),
+              child: Text(
+                account!.vipLabel ?? 'VIP',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ),
+        expand,
+      ],
+    );
+    return Column(
+      key: ValueKey(adapter.id),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                expanded: expanded,
+                child: miuix
+                    ? mx.MiuixBasicComponent(
+                        onClick: toggle,
+                        insideMargin: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 13,
+                        ),
+                        startAction: avatar,
+                        content: [title, ?caption],
+                        endActions: canLogin ? null : [trailing],
+                      )
+                    : ListTile(
+                        onTap: toggle,
+                        minTileHeight: 68,
+                        leading: avatar,
+                        title: title,
+                        subtitle: caption,
+                        trailing: canLogin ? null : trailing,
+                      ),
+              ),
+            ),
+            if (canLogin)
+              Padding(
+                padding: const EdgeInsets.only(right: 14),
+                child: miuix
+                    ? mx.MiuixTextButton(
+                        '登录',
+                        onPressed: () => _openLogin(adapter),
+                        minWidth: 68,
+                        minHeight: 40,
+                        insideMargin: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        textStyle: TextStyle(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      )
+                    : FilledButton.tonal(
+                        onPressed: () => _openLogin(adapter),
+                        child: const Text('登录'),
+                      ),
+              ),
+          ],
+        ),
+        AnimatedSize(
+          duration: duration,
+          alignment: Alignment.topCenter,
+          curve: Curves.easeOutCubic,
+          child: expanded
+              ? _details(context, adapter, supportsLogin)
+              : const SizedBox(width: double.infinity),
         ),
       ],
     );
   }
-}
 
-class _AvailabilityChip extends StatelessWidget {
-  const _AvailabilityChip({
-    required this.label,
-    required this.available,
-    this.locked = false,
-  });
-
-  final String label;
-  final bool available;
-  final bool locked;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _details(
+    BuildContext context,
+    MusicPlatformAdapter adapter,
+    bool supportsLogin,
+  ) {
     final scheme = Theme.of(context).colorScheme;
-    final IconData icon;
-    final Color fg;
-    final Color bg;
-    if (available) {
-      icon = Icons.check_circle_rounded;
-      fg = scheme.primary;
-      bg = scheme.primaryContainer.withValues(alpha: 0.45);
-    } else if (locked) {
-      icon = Icons.lock_outline_rounded;
-      fg = scheme.onSurfaceVariant;
-      bg = scheme.surfaceContainerHighest.withValues(alpha: 0.7);
-    } else {
-      icon = Icons.cancel_outlined;
-      fg = scheme.error.withValues(alpha: 0.85);
-      bg = scheme.errorContainer.withValues(alpha: 0.4);
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
+    final account = adapter.currentAccount;
+    final caps = adapter.capabilities;
+    final probe = _probes[adapter.id];
+    final time = probe?.checkedAt;
+    final features = [
+      if (caps.supportsSearch) '搜索歌曲',
+      if (caps.supportsUserPlaylists && (account != null || !supportsLogin))
+        '我的歌单',
+      if (caps.supportsPlaylistLink) '链接解析',
+    ];
+    final unsupported = [
+      if (!caps.supportsSearch) '搜索歌曲',
+      if (!caps.supportsUserPlaylists) '我的歌单',
+      if (!caps.supportsPlaylistLink) '链接解析',
+    ];
+    final quality = caps.supportedQualities.firstOrNull?.shortLabel ?? '标准';
+    Widget field(String name, String value, {bool error = false}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 13.5, color: fg),
-          const SizedBox(width: 5),
-          Text(
-            locked ? '$label (需登录)' : label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              color: fg,
+          SizedBox(
+            width: 82,
+            child: Text(name, style: TextStyle(color: scheme.onSurfaceVariant)),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(color: error ? scheme.error : scheme.onSurface),
             ),
           ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (account != null) field('账号 ID', account.userId),
+          if (probe?.playlistCount case final count?) field('个人歌单', '$count 个'),
+          if (features.isNotEmpty) field('可用功能', features.join(' · ')),
+          if (account == null && supportsLogin && caps.supportsUserPlaylists)
+            field('登录后可用', '我的歌单'),
+          if (unsupported.isNotEmpty) field('暂不支持', unsupported.join(' · ')),
+          field(
+            '音质',
+            account?.isVip == true
+                ? '最高 $quality'
+                : account == null && supportsLogin
+                ? '登录后查看会员音质'
+                : '免费或标准音质',
+          ),
+          if (probe?.probeError case final message?)
+            field('检测异常', message, error: true)
+          else if (time != null && account != null)
+            field('上次检测', TimeOfDay.fromDateTime(time).format(context)),
+          if (account != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 10,
+              runSpacing: 6,
+              children: [
+                TextButton(
+                  onPressed: () => _exportSessionToken(adapter),
+                  child: const Text('导出登录身份'),
+                ).forUi(context),
+                TextButton(
+                  onPressed: () => _confirmLogout(adapter),
+                  child: Text('退出登录', style: TextStyle(color: scheme.error)),
+                ).forUi(context),
+              ],
+            ),
+          ],
         ],
       ),
     );

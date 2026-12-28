@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/platform/music_platform.dart';
 import '../../core/services/soda_verification_bridge.dart';
+import 'adaptive_controls.dart';
 
 /// Runs the official Soda/Douyin security component against the active QR
 /// session. The page itself is hosted on loopback and only the bridge routes
@@ -147,7 +148,7 @@ class _SodaSecondVerificationPageState
           ),
           title: const Text('汽水安全验证'),
           actions: [TextButton(onPressed: _cancel, child: const Text('取消'))],
-        ),
+        ).forUi(context),
         body: _buildBody(scheme),
       ),
     );
@@ -165,7 +166,10 @@ class _SodaSecondVerificationPageState
               const SizedBox(height: 12),
               Text(_error!, textAlign: TextAlign.center),
               const SizedBox(height: 16),
-              FilledButton.tonal(onPressed: _cancel, child: const Text('返回登录')),
+              FilledButton.tonal(
+                onPressed: _cancel,
+                child: const Text('返回登录'),
+              ).forUi(context),
             ],
           ),
         ),
@@ -176,7 +180,7 @@ class _SodaSecondVerificationPageState
       return Stack(
         children: [
           WebViewWidget(controller: _controller!),
-          if (_opening) const Center(child: CircularProgressIndicator()),
+          if (_opening) const Center(child: UiLoadingIndicator()),
         ],
       );
     }
@@ -188,7 +192,7 @@ class _SodaSecondVerificationPageState
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_opening)
-              const CircularProgressIndicator()
+              const UiLoadingIndicator()
             else
               Icon(
                 Icons.verified_user_rounded,

@@ -6,7 +6,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../app/app_state.dart';
 import '../../core/platform/music_platform.dart';
 import '../../core/services/portable_session_token.dart';
+import 'adaptive_controls.dart';
 import 'soda_second_verification_page.dart';
+import 'ui_dialog.dart';
 import 'webview_login_helper.dart';
 
 class QrLoginDialog extends StatefulWidget {
@@ -474,7 +476,8 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
 
     return DefaultTabController(
       length: tabs.length,
-      child: AlertDialog(
+      child: UiDialog(
+        scrollable: true,
         title: Row(
           children: [
             Icon(widget.adapter.icon, color: widget.adapter.accentColor),
@@ -532,7 +535,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
               onPressed: _loginWithWebView,
               icon: const Icon(Icons.public_rounded, size: 18),
               label: const Text('网页自动登录'),
-            ),
+            ).forUi(context),
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
             child: const Text('取消'),
@@ -553,7 +556,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           onPressed: _initQr,
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('重新获取二维码'),
-        ),
+        ).forUi(context, primary: true),
       );
     }
     return Column(
@@ -615,7 +618,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('验证并登录'),
-        ),
+        ).forUi(context, primary: true),
       ],
     );
   }
@@ -667,7 +670,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('登录'),
-        ),
+        ).forUi(context, primary: true),
       ],
     );
   }
@@ -716,7 +719,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : Text(_smsCooldown > 0 ? '${_smsCooldown}s' : '获取验证码'),
-            ),
+            ).forUi(context),
           ],
         ),
         const Spacer(),
@@ -729,7 +732,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('验证并登录'),
-        ),
+        ).forUi(context, primary: true),
       ],
     );
   }

@@ -5,18 +5,24 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
+import '../../core/models/app_settings.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/update_service.dart';
 import '../../core/utils/file_utils.dart';
+import '../widgets/adaptive_controls.dart';
 import '../widgets/audio_fallback_sources_dialog.dart';
 import '../widgets/expressive_shapes.dart';
-import '../widgets/md3_pill_switcher.dart';
+import '../widgets/miuix_icons.dart';
+import '../widgets/ui_dialog.dart';
 import '../widgets/update_download_dialog.dart';
 import 'accounts_screen.dart';
+import 'theme_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -68,7 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _editAudioFallbackSources(Map<String, String> platforms) async {
-    final selection = await showDialog<AudioFallbackSelection>(
+    final selection = await showUiDialog<AudioFallbackSelection>(
       context: context,
       builder: (_) => AudioFallbackSourcesDialog(
         platforms: platforms,
@@ -193,7 +199,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final adapters = widget.appState.registry.all;
     final loggedInCount = adapters.where((a) => a.isLoggedIn).length;
     final fallbackPlatforms = {
-      for (final platform in widget.appState.downloadManager.supportedAudioFallbackPlatforms)
+      for (final platform
+          in widget.appState.downloadManager.supportedAudioFallbackPlatforms)
         platform.id: platform.displayName,
     };
     final fallbackNames = (s.audioFallbackSourceIds ?? fallbackPlatforms.keys)
@@ -201,39 +208,152 @@ class _SettingsScreenState extends State<SettingsScreen> {
         .nonNulls
         .join(' → ');
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: scheme.primaryContainer,
-              child: Icon(
-                Icons.manage_accounts_rounded,
-                color: scheme.onPrimaryContainer,
-              ),
-            ),
-            title: const Text(
-              '平台账号与可用性',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              '已登录 $loggedInCount / ${adapters.length} 个平台 · 查看可用功能与会员状态',
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => AccountsScreen(appState: widget.appState),
-                ),
-              );
-            },
+    const orderDetails = <ListTile>[
+      ListTile(
+        title: Text('先检查本地文件和原平台'),
+        subtitle: Text('同步优先复用已验证的本地歌曲，下载会先核对已有任务记录，再尝试原平台。'),
+      ),
+      ListTile(
+        title: Text('再查找备用音源'),
+        subtitle: Text('已自定义时逐个平台尝试。每个平台内优先匹配歌名和歌手，也可使用同名的其他演唱版本。'),
+      ),
+      ListTile(
+        title: Text('当前可用的备用平台'),
+        subtitle: Text('网易云按当前账号权限获取。QQ 音乐需登录并提供免费下载。酷我公开免费歌曲可免登录。'),
+      ),
+    ];
+    final miuix = AppUi.isMiuix(context);
+    final themeSummary = [
+      if (s.colorSource != ThemeColorSource.miuix) s.uiStyle.label,
+      s.colorSource.label,
+      if (s.colorSource == ThemeColorSource.custom && s.customMonochrome) '黑白灰',
+    ].join(' · ');
+    void openTheme() => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ThemeScreen(appState: widget.appState),
+      ),
+    );
+    void openAccounts() => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AccountsScreen(appState: widget.appState),
+      ),
+    );
+    Widget shortcut(
+      mx.MiuixVectorIcon icon,
+      String title,
+      String detail,
+      VoidCallback onTap,
+    ) {
+      return mx.MiuixArrowPreference(
+        title: title,
+        summary: detail,
+        insideMargin: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        startAction: Container(
+          width: 38,
+          height: 38,
+          decoration: ShapeDecoration(
+            color: scheme.primary,
+            shape: const mx.MiuixSquircleBorder(cornerRadius: 12),
+          ),
+          child: Center(
+            child: mx.MiuixIcon(vector: icon, size: 23, tint: scheme.onPrimary),
           ),
         ),
+        onClick: onTap,
+      );
+    }
+
+    Widget directory({required bool repo}) {
+      final label = repo ? '本地歌曲缓存目录' : '默认下载目录';
+      final path = repo ? s.repositoryDirectory : s.downloadDirectory;
+      final icon = Icon(
+        repo ? Icons.inventory_2_rounded : Icons.folder_rounded,
+      );
+      if (miuix) {
+        return mx.MiuixArrowPreference(
+          title: label,
+          summary: path.isEmpty ? '未设置' : path,
+          insideMargin: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 12,
+          ),
+          startAction: miuixIcon(icon),
+          onClick: () => _pickDir(isRepo: repo),
+        );
+      }
+      return ListTile(
+        leading: icon,
+        title: Text(label),
+        subtitle: Text(path),
+        trailing: TextButton(
+          onPressed: () => _pickDir(isRepo: repo),
+          child: const Text('更改'),
+        ),
+      );
+    }
+
+    return ListView(
+      key: ValueKey(s.uiStyle),
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (miuix) ...[
+          const MiuixPageTitle('设置'),
+          mx.MiuixCard(
+            child: Column(
+              children: [
+                shortcut(
+                  mx.MiuixIcons.os4.contacts,
+                  '平台账号',
+                  '已登录 $loggedInCount / ${adapters.length} 个平台',
+                  openAccounts,
+                ),
+                shortcut(
+                  mx.MiuixIcons.os4.theme,
+                  '主题',
+                  themeSummary,
+                  openTheme,
+                ),
+              ],
+            ),
+          ),
+        ] else
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final item in [
+                  (
+                    title: '平台账号',
+                    summary: '已登录 $loggedInCount / ${adapters.length} 个平台',
+                    icon: Icons.manage_accounts_rounded,
+                    action: openAccounts,
+                  ),
+                  (
+                    title: '主题',
+                    summary: themeSummary,
+                    icon: Icons.palette_outlined,
+                    action: openTheme,
+                  ),
+                ])
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: scheme.primaryContainer,
+                      child: Icon(item.icon, color: scheme.onPrimaryContainer),
+                    ),
+                    title: Text(
+                      item.title,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(item.summary),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: item.action,
+                  ),
+              ],
+            ),
+          ),
         const SizedBox(height: 20),
         if (!kIsWeb && Platform.isAndroid) ...[
-          Text('Android 存储权限', style: Theme.of(context).textTheme.titleSmall),
+          const UiSectionTitle('Android 存储权限'),
           const SizedBox(height: 8),
           Card(
             child: FutureBuilder<bool>(
@@ -257,40 +377,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (mounted) setState(() {});
                     },
                     child: Text(granted ? '已授权' : '去授权'),
-                  ),
-                );
+                  ).forUi(context),
+                ).forUi(context);
               },
             ),
-          ),
+          ).forUi(context),
           const SizedBox(height: 20),
         ],
-        Text('目录与存储', style: Theme.of(context).textTheme.titleSmall),
+        const UiSectionTitle('目录与存储'),
         const SizedBox(height: 8),
         ExpressiveSegmentedGroup(
           children: [
-            ListTile(
-              leading: const Icon(Icons.folder_rounded),
-              title: const Text('默认下载目录'),
-              subtitle: Text(s.downloadDirectory),
-              trailing: TextButton(
-                onPressed: () => _pickDir(isRepo: false),
-                child: const Text('更改'),
-              ),
-            ),
+            directory(repo: false),
             SwitchListTile(
               secondary: const Icon(Icons.translate_rounded),
               title: const Text('合并翻译歌词'),
-              subtitle: const Text('补全歌曲信息和保存 LRC 时，保留同一时间的译文'),
+              subtitle: Text(
+                miuix ? '将同一时间的译文写入歌词文件' : '补全歌曲信息和保存 LRC 时，保留同一时间的译文',
+              ),
               value: s.includeTranslatedLyrics,
               onChanged: (v) => widget.appState.updateSettings(
                 s.copyWith(includeTranslatedLyrics: v),
               ),
-            ),
+            ).forUi(context),
             SwitchListTile(
               secondary: const Icon(Icons.sd_storage_rounded),
               title: const Text('同步后保留本地歌曲缓存'),
               subtitle: Text(
-                s.keepSyncLocalCache
+                miuix
+                    ? (s.keepSyncLocalCache
+                          ? '下次同步时复用已缓存的原曲'
+                          : '同步成功后清理本次缓存，保留未完成的文件')
+                    : s.keepSyncLocalCache
                     ? '已开启：同步成功的原曲保留在本地缓存目录，后续换设备同步可直接复用'
                     : '已关闭（省空间）：整次同步成功后清理本次缓存，失败或取消会保留已下载部分供重试',
               ),
@@ -298,17 +416,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (v) => widget.appState.updateSettings(
                 s.copyWith(keepSyncLocalCache: v),
               ),
-            ),
-            if (s.keepSyncLocalCache)
-              ListTile(
-                leading: const Icon(Icons.inventory_2_rounded),
-                title: const Text('本地歌曲缓存目录'),
-                subtitle: Text(s.repositoryDirectory),
-                trailing: TextButton(
-                  onPressed: () => _pickDir(isRepo: true),
-                  child: const Text('更改'),
-                ),
-              ),
+            ).forUi(context),
+            if (s.keepSyncLocalCache) directory(repo: true),
             SwitchListTile(
               secondary: const Icon(Icons.create_new_folder_rounded),
               title: const Text('按歌单自动创建子文件夹'),
@@ -317,251 +426,304 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (v) => widget.appState.updateSettings(
                 s.copyWith(autoCreatePlaylistSubfolder: v),
               ),
-            ),
+            ).forUi(context),
           ],
         ),
         const SizedBox(height: 20),
-        Text('音质与多线程下载', style: Theme.of(context).textTheme.titleSmall),
+        const UiSectionTitle('音质与多线程下载'),
         const SizedBox(height: 8),
         ExpressiveSegmentedGroup(
           children: [
             SwitchListTile(
               secondary: const Icon(Icons.swap_horiz_rounded),
               title: const Text('自动换音源'),
-              subtitle: const Text('下载或同步时优先使用原平台播放流媒体，只有试听、无完整音源或文件无效时，才在其他平台查找同一首歌。'),
+              subtitle: Text(
+                miuix
+                    ? '原平台仅提供试听或完整音源不可用时，尝试其他平台'
+                    : '下载或同步时优先使用原平台播放流媒体，只有试听、无完整音源或文件无效时，才在其他平台查找同一首歌。',
+              ),
               value: s.autoReplaceAudioSource,
               onChanged: (enabled) => widget.appState.updateSettings(
                 widget.appState.settings.copyWith(
                   autoReplaceAudioSource: enabled,
                 ),
               ),
-            ),
+            ).forUi(context),
             ListTile(
               leading: const Icon(Icons.tune_rounded),
               title: const Text('自定义备用音源'),
-              subtitle: Text(fallbackNames.isEmpty
-                  ? '未选择备用平台'
-                  : s.audioFallbackSourceIds == null
-                  ? '默认启用 · ${fallbackPlatforms.values.join('、')}'
-                  : fallbackNames),
+              subtitle: Text(
+                fallbackNames.isEmpty
+                    ? '未选择备用平台'
+                    : s.audioFallbackSourceIds == null
+                    ? '默认启用 · ${fallbackPlatforms.values.join('、')}'
+                    : fallbackNames,
+              ),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => _editAudioFallbackSources(fallbackPlatforms),
-            ),
-            ExpansionTile(
-              leading: const Icon(Icons.low_priority_rounded),
-              title: const Text('查看换源顺序'),
-              shape: const Border(),
-              collapsedShape: const Border(),
-              children: const [
-                ListTile(
-                  title: Text('先检查本地文件和原平台'),
-                  subtitle: Text('同步优先复用已验证的本地歌曲，下载会先核对已有任务记录，再尝试原平台。'),
+            ).asPreference(context),
+            if (miuix)
+              mx.MiuixArrowPreference(
+                startAction: mx.MiuixIcon(
+                  vector: mx.MiuixIcons.os4.sort,
+                  size: 22,
                 ),
-                ListTile(
-                  title: Text('再查找备用音源'),
-                  subtitle: Text('已自定义时逐个平台尝试。每个平台内优先匹配歌名和歌手，也可使用同名的其他演唱版本。'),
+                title: '查看换源顺序',
+                onClick: () => showUiDialog<void>(
+                  context: context,
+                  builder: (ctx) => UiDialog(
+                    title: const Text('换源顺序'),
+                    scrollable: true,
+                    content: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final row in orderDetails) row.forUi(ctx),
+                      ],
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('知道了'),
+                      ),
+                    ],
+                  ),
                 ),
-                ListTile(
-                  title: Text('当前可用的备用平台'),
-                  subtitle: Text('网易云按当前账号权限获取。QQ 音乐需登录并提供免费下载。酷我公开免费歌曲可免登录。'),
-                ),
-              ],
-            ),
+              )
+            else
+              const ExpansionTile(
+                leading: Icon(Icons.low_priority_rounded),
+                title: Text('查看换源顺序'),
+                shape: Border(),
+                collapsedShape: Border(),
+                children: orderDetails,
+              ),
           ],
         ),
         const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
+        if (miuix)
+          mx.MiuixCard(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Text(
-                      '优先下载音质',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '不可用时自动降级',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final q in _allowedQualities)
-                      ChoiceChip(
-                        showCheckmark: false,
-                        selected: currentQuality == q,
-                        label: Text(q.label),
-                        onSelected: (_) => widget.appState.updateSettings(
-                          s.copyWith(preferredQuality: q),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  child: Align(
-                    key: ValueKey(currentQuality.id),
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      currentQuality.description,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
+                mx.MiuixWindowDropdownPreference(
+                  title: '优先下载音质',
+                  summary: '${currentQuality.description}，不可用时自动降级',
+                  items: [for (final q in _allowedQualities) q.label],
+                  selectedIndex: _allowedQualities.indexOf(currentQuality),
+                  onSelectedIndexChange: (i) => widget.appState.updateSettings(
+                    s.copyWith(preferredQuality: _allowedQualities[i]),
                   ),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Text('并发下载线程数'),
-                    const Spacer(),
-                    Text(
-                      '${s.maxConcurrentDownloads} 线程',
-                      style: TextStyle(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-                SliderM3E(
-                  value: s.maxConcurrentDownloads.toDouble(),
+                mx.MiuixSliderPreference(
+                  title: '并发下载线程数',
+                  valueText: '${s.maxConcurrentDownloads} 线程',
                   min: 1,
                   max: 32,
-                  divisions: 31,
-                  label: '${s.maxConcurrentDownloads}',
-                  size: SliderM3ESize.medium,
-                  shapeFamily: SliderM3EShapeFamily.round,
-                  onChanged: (v) {
-                    widget.appState.updateSettings(
-                      s.copyWith(maxConcurrentDownloads: v.round()),
-                    );
-                  },
+                  steps: 30,
+                  sliderHeight: 22,
+                  value: s.maxConcurrentDownloads.toDouble(),
+                  onValueChange: (v) => widget.appState.updateSettings(
+                    s.copyWith(maxConcurrentDownloads: v.round()),
+                  ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text(
-                      '歌曲文件命名',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const Spacer(),
-                    Text(
-                      currentPreset.preview,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
+                mx.MiuixWindowDropdownPreference(
+                  title: '歌曲文件命名',
+                  summary: currentPreset.preview,
+                  items: [for (final preset in _namingPresets) preset.label],
+                  selectedIndex: _namingPresets.indexOf(currentPreset),
+                  onSelectedIndexChange: (i) => widget.appState.updateSettings(
+                    s.copyWith(filenameTemplate: _namingPresets[i].template),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        '优先下载音质',
+                        style: TextStyle(fontWeight: FontWeight.w600),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final preset in _namingPresets)
-                      ChoiceChip(
-                        showCheckmark: false,
-                        selected: currentTemplate == preset.template,
-                        label: Text(preset.label),
-                        onSelected: (_) => widget.appState.updateSettings(
-                          s.copyWith(filenameTemplate: preset.template),
+                      const Spacer(),
+                      Text(
+                        '不可用时自动降级',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final q in _allowedQualities)
+                        ChoiceChip(
+                          showCheckmark: false,
+                          selected: currentQuality == q,
+                          label: Text(q.label),
+                          onSelected: (_) => widget.appState.updateSettings(
+                            s.copyWith(preferredQuality: q),
+                          ),
+                        ).forUi(context),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: Align(
+                      key: ValueKey(currentQuality.id),
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        currentQuality.description,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Text('并发下载线程数'),
+                      const Spacer(),
+                      Text(
+                        '${s.maxConcurrentDownloads} 线程',
+                        style: TextStyle(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SliderM3E(
+                    value: s.maxConcurrentDownloads.toDouble(),
+                    min: 1,
+                    max: 32,
+                    divisions: 31,
+                    label: '${s.maxConcurrentDownloads}',
+                    size: SliderM3ESize.medium,
+                    shapeFamily: SliderM3EShapeFamily.round,
+                    onChanged: (v) {
+                      widget.appState.updateSettings(
+                        s.copyWith(maxConcurrentDownloads: v.round()),
+                      );
+                    },
+                  ).forUi(context),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Text(
+                        '歌曲文件命名',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const Spacer(),
+                      Text(
+                        currentPreset.preview,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final preset in _namingPresets)
+                        ChoiceChip(
+                          showCheckmark: false,
+                          selected: currentTemplate == preset.template,
+                          label: Text(preset.label),
+                          onSelected: (_) => widget.appState.updateSettings(
+                            s.copyWith(filenameTemplate: preset.template),
+                          ),
+                        ).forUi(context),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          ).forUi(context),
         const SizedBox(height: 20),
-        Text('汽水音乐完整音源', style: Theme.of(context).textTheme.titleSmall),
+        const UiSectionTitle('汽水音乐完整音源'),
         const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextFormField(
-                  initialValue: s.sodaSignerUrl,
-                  decoration: const InputDecoration(
-                    labelText: '签名服务地址（可选）',
-                    hintText: 'https://example.com/sign',
-                  ),
-                  onChanged: (v) => widget.appState.updateSettings(
-                    s.copyWith(sodaSignerUrl: v.trim()),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: s.sodaSignerToken,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: '访问令牌（可选）',
-                    hintText: 'Bearer Token',
-                  ),
-                  onChanged: (v) => widget.appState.updateSettings(
-                    s.copyWith(sodaSignerToken: v.trim()),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '默认已填入公共签名服务，可获取汽水完整整曲与无损音质；也可替换为自建服务地址。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
+        if (miuix) ...[
+          MiuixInput(
+            label: '签名服务地址（可选）',
+            initialValue: s.sodaSignerUrl,
+            onChanged: (v) => widget.appState.updateSettings(
+              widget.appState.settings.copyWith(sodaSignerUrl: v.trim()),
             ),
           ),
-        ),
-        const SizedBox(height: 20),
-        Text('外观', style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Md3PillSwitcher<ThemeMode>(
-              expanded: true,
-              compact: true,
-              selected: s.themeMode,
-              onChanged: (v) =>
-                  widget.appState.updateSettings(s.copyWith(themeMode: v)),
-              segments: const [
-                Md3PillSegment(
-                  value: ThemeMode.system,
-                  icon: Icons.brightness_auto_rounded,
-                  label: '跟随系统',
-                ),
-                Md3PillSegment(
-                  value: ThemeMode.light,
-                  icon: Icons.light_mode_rounded,
-                  label: '浅色',
-                ),
-                Md3PillSegment(
-                  value: ThemeMode.dark,
-                  icon: Icons.dark_mode_rounded,
-                  label: '深色',
-                ),
-              ],
+          const SizedBox(height: 10),
+          MiuixInput(
+            label: '访问令牌（可选）',
+            initialValue: s.sodaSignerToken,
+            obscureText: true,
+            onChanged: (v) => widget.appState.updateSettings(
+              widget.appState.settings.copyWith(sodaSignerToken: v.trim()),
             ),
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: mx.MiuixText(
+              '默认使用公共签名服务获取整曲和无损音质，也可以填写自建服务地址。',
+              fontSize: 13,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ] else
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextFormField(
+                    initialValue: s.sodaSignerUrl,
+                    decoration: const InputDecoration(
+                      labelText: '签名服务地址（可选）',
+                      hintText: 'https://example.com/sign',
+                    ),
+                    onChanged: (v) => widget.appState.updateSettings(
+                      s.copyWith(sodaSignerUrl: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    initialValue: s.sodaSignerToken,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: '访问令牌（可选）',
+                      hintText: 'Bearer Token',
+                    ),
+                    onChanged: (v) => widget.appState.updateSettings(
+                      s.copyWith(sodaSignerToken: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '默认已填入公共签名服务，可获取汽水完整整曲与无损音质；也可替换为自建服务地址。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ).forUi(context),
         const SizedBox(height: 20),
-        Text('关于', style: Theme.of(context).textTheme.titleSmall),
+        const UiSectionTitle('关于'),
         const SizedBox(height: 8),
         ExpressiveSegmentedGroup(
           children: [
@@ -643,7 +805,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.bug_report_outlined),
+              leading: miuix
+                  ? miuixIcon(const Icon(Icons.bug_report_outlined))
+                  : const Icon(Icons.bug_report_outlined),
               title: const Text('导出诊断日志'),
               subtitle: const Text('保存本次运行的播放、账号状态和同步记录，隐藏账号和文件名'),
               onTap: () async {
@@ -667,9 +831,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }
                 }
               },
-            ),
+            ).forUi(context),
             ListTile(
-              leading: const Icon(Icons.code_rounded),
+              leading: miuix
+                  ? miuixIcon(const Icon(Icons.code_rounded))
+                  : const Icon(Icons.code_rounded),
               title: const Text('GitHub 开源仓库'),
               subtitle: const Text(UpdateService.repoUrl),
               trailing: Row(
@@ -687,7 +853,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ).showSnackBar(const SnackBar(content: Text('已复制仓库地址')));
                     },
                     icon: const Icon(Icons.copy_rounded, size: 18),
-                  ),
+                  ).forUi(context),
                   IconButton(
                     tooltip: '在浏览器中打开',
                     onPressed: () async {
@@ -705,11 +871,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       }
                     },
                     icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                  ),
+                  ).forUi(context),
                 ],
               ),
               onTap: () => UpdateService.openExternalUrl(UpdateService.repoUrl),
-            ),
+            ).forUi(context),
             ListenableBuilder(
               listenable: widget.appState,
               builder: (context, _) {
@@ -777,15 +943,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 Widget? trailing;
                 if (checking) {
-                  trailing = LoadingIndicatorM3E(
-                    constraints: BoxConstraints.tight(const Size(24, 24)),
+                  trailing = const UiLoadingIndicator(
+                    size: 24,
+                    expressive: true,
                   );
                 } else if (active && download != null) {
                   trailing = OutlinedButton.icon(
                     onPressed: widget.appState.cancelUpdateDownload,
                     icon: const Icon(Icons.close_rounded, size: 16),
                     label: const Text('取消'),
-                  );
+                  ).forUi(context);
                 } else if (ready) {
                   trailing = FilledButton.tonalIcon(
                     onPressed: () => _openDownloadedUpdate(context),
@@ -796,7 +963,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       size: 16,
                     ),
                     label: Text(Platform.isAndroid ? '安装更新' : '打开文件夹'),
-                  );
+                  ).forUi(context);
                 } else if (retryable && release != null) {
                   trailing = FilledButton.tonalIcon(
                     onPressed: () => showUpdateDownloadDialog(
@@ -806,7 +973,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     icon: const Icon(Icons.refresh_rounded, size: 16),
                     label: const Text('重试'),
-                  );
+                  ).forUi(context);
                 } else if (release != null && release.hasUpdate) {
                   trailing = FilledButton.tonalIcon(
                     onPressed: release.preferredAsset == null
@@ -825,12 +992,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     label: Text(
                       release.preferredAsset == null ? '发布页' : '下载更新',
                     ),
-                  );
+                  ).forUi(context);
                 } else {
                   trailing = OutlinedButton(
                     onPressed: () => _checkUpdates(context),
                     child: const Text('检查更新'),
-                  );
+                  ).forUi(context);
                 }
 
                 return ListTile(
@@ -852,7 +1019,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           borderRadius: BorderRadius.circular(999),
                           child: LinearProgressIndicator(
                             value: download?.progress,
-                          ),
+                          ).forUi(context),
                         ),
                       ],
                       if (release != null &&
@@ -908,7 +1075,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           }
                         }
                       : null,
-                );
+                ).forUi(context);
               },
             ),
           ],

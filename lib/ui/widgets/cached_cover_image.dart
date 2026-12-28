@@ -2,7 +2,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../app/ui_style.dart';
 import '../../core/services/cover_cache_service.dart';
+import 'miuix_icons.dart';
 
 class CachedCoverImage extends StatefulWidget {
   const CachedCoverImage({
@@ -14,6 +16,7 @@ class CachedCoverImage extends StatefulWidget {
     this.fallbackIcon = Icons.music_note_rounded,
     this.fallbackIconSize = 24,
     this.heroTag,
+    this.shadow,
   });
 
   final String? url;
@@ -23,6 +26,7 @@ class CachedCoverImage extends StatefulWidget {
   final IconData fallbackIcon;
   final double fallbackIconSize;
   final Object? heroTag;
+  final BoxShadow? shadow;
 
   @override
   State<CachedCoverImage> createState() => _CachedCoverImageState();
@@ -91,8 +95,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final image = ClipRRect(
-      borderRadius: BorderRadius.circular(widget.borderRadius),
+    final image = _CoverSurface(
+      radius: widget.borderRadius,
+      shadow: widget.shadow,
+      iconSize: widget.fallbackIconSize,
       child: _bytes != null && _loadedUrl != null
           ? Image.memory(
               _bytes!,
@@ -107,19 +113,92 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     final tag = widget.heroTag;
     return tag == null || MediaQuery.disableAnimationsOf(context)
         ? image
-        : Hero(tag: tag, child: image);
+        : Hero(
+            tag: tag,
+            transitionOnUserGestures: true,
+            // ArtworkRoute already eases its controller, including the
+            // continuation of an interrupted gesture.
+            curve: Curves.linear,
+            reverseCurve: Curves.linear,
+            createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+            flightShuttleBuilder: _coverFlight,
+            child: image,
+          );
   }
 
   Widget _fallback(ColorScheme scheme) {
+    final icon = Icon(
+      widget.fallbackIcon,
+      size: widget.fallbackIconSize,
+      color: scheme.onSurfaceVariant,
+    );
     return Container(
       width: widget.width,
       height: widget.height,
       color: scheme.surfaceContainerHighest,
-      child: Icon(
-        widget.fallbackIcon,
-        size: widget.fallbackIconSize,
-        color: scheme.onSurfaceVariant,
-      ),
+      child: Center(child: AppUi.isMiuix(context) ? miuixIcon(icon) : icon),
     );
   }
+}
+
+class _CoverSurface extends StatelessWidget {
+  const _CoverSurface({
+    required this.radius,
+    required this.shadow,
+    required this.iconSize,
+    required this.child,
+  });
+  final double radius;
+  final BoxShadow? shadow;
+  final double iconSize;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final corners = BorderRadius.circular(radius);
+    final clipped = ClipRRect(borderRadius: corners, child: child);
+    if (shadow == null) return clipped;
+    return DecoratedBox(
+      decoration: BoxDecoration(borderRadius: corners, boxShadow: [shadow!]),
+      child: clipped,
+    );
+  }
+}
+
+Widget _coverFlight(
+  BuildContext context,
+  Animation<double> animation,
+  HeroFlightDirection direction,
+  BuildContext source,
+  BuildContext destination,
+) {
+  final from = (source.widget as Hero).child as _CoverSurface;
+  final to = (destination.widget as Hero).child as _CoverSurface;
+  // Prefer a decoded image over an endpoint that is still loading.
+  final face = from.child is Image ? from : to;
+  return AnimatedBuilder(
+    key: ValueKey(('cover-flight', (source.widget as Hero).tag)),
+    animation: animation,
+    child: face.child,
+    builder: (context, child) {
+      final t = direction == HeroFlightDirection.push
+          ? animation.value
+          : 1 - animation.value;
+      final iconSize = from.iconSize + (to.iconSize - from.iconSize) * t;
+      return _CoverSurface(
+        radius: from.radius + (to.radius - from.radius) * t,
+        shadow: BoxShadow.lerp(from.shadow, to.shadow, t),
+        iconSize: iconSize,
+        child: face.child is Image
+            ? child!
+            : ColoredBox(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: Transform.scale(
+                  scale: iconSize / face.iconSize,
+                  child: child,
+                ),
+              ),
+      );
+    },
+  );
 }

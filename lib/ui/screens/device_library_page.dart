@@ -6,26 +6,32 @@ import 'dart:ui' show FontFeature;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
-import '../../core/utils/file_utils.dart' show formatBytes;
-import '../../core/services/device_manifest.dart';
 import '../../core/services/device_health.dart';
-import '../../core/services/device_sync_batch.dart';
+import '../../core/services/device_manifest.dart';
 import '../../core/services/device_storage.dart';
+import '../../core/services/device_sync_batch.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/player_service.dart';
-import '../widgets/cached_cover_image.dart';
+import '../../core/utils/file_utils.dart' show formatBytes;
+import '../widgets/adaptive_controls.dart';
+import '../widgets/artwork_route.dart';
 import '../widgets/audio_replacement_badge.dart';
+import '../widgets/cached_cover_image.dart';
+import '../widgets/device_dialog.dart';
 import '../widgets/device_sync_confirmation.dart';
 import '../widgets/device_sync_failure_dialog.dart';
-import '../widgets/device_dialog.dart';
 import '../widgets/folder_queue_sheet.dart';
 import '../widgets/md3_pill_switcher.dart';
+import '../widgets/miuix_icons.dart';
+import '../widgets/ui_dialog.dart';
 import 'playlist_detail_page.dart';
 
 typedef DeviceConfigEditor = Future<bool> Function(
@@ -201,9 +207,15 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
 
   @override
   Widget build(BuildContext context) {
+    final refresh = _busy
+        ? null
+        : () => setState(() {
+            _partitions = null;
+            _devices = PlatformStorageService.listUsbOtgDevices();
+          });
     return PopScope(
       canPop: !_busy,
-      child: AlertDialog(
+      child: UiDialog(
         title: const Text('打开随身听'),
         content: SizedBox(
           width: 420,
@@ -212,20 +224,20 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_busy) const LinearProgressIndicator(),
+                if (_busy) const LinearProgressIndicator().forUi(context),
                 if (_partitions != null)
                   for (final partition in _partitions!)
                     ListTile(
                       leading: const Icon(Icons.sd_storage_outlined),
                       title: Text(partition.label),
                       onTap: _busy ? null : () => _selectPartition(partition),
-                    )
+                    ).forUi(context)
                 else
                   FutureBuilder(
                     future: _devices,
                     builder: (context, snapshot) {
                       if (!snapshot.hasData)
-                        return const LinearProgressIndicator();
+                        return const LinearProgressIndicator().forUi(context);
                       final devices = snapshot.data!;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -248,7 +260,7 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
                                     : '轻触授权并打开',
                               ),
                               onTap: _busy ? null : () => _openUsb(device),
-                            ),
+                            ).forUi(context),
                         ],
                       );
                     },
@@ -266,25 +278,20 @@ class _AndroidDevicePickerState extends State<_AndroidDevicePicker> {
                   title: const Text('使用系统文件选择器'),
                   subtitle: const Text('可选时授权整个盘，也可以授权其中一个目录'),
                   onTap: _busy ? null : _openSaf,
-                ),
+                ).forUi(context),
               ],
             ),
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                    _partitions = null;
-                    _devices = PlatformStorageService.listUsbOtgDevices();
-                  }),
-            child: const Text('刷新设备'),
-          ),
+          if (!AppUi.isMiuix(context))
+            TextButton(onPressed: refresh, child: const Text('刷新设备')),
           TextButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
             child: const Text('取消'),
           ),
+          if (AppUi.isMiuix(context))
+            FilledButton(onPressed: refresh, child: const Text('刷新设备')),
         ],
       ),
     );
@@ -382,9 +389,12 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
   Widget build(BuildContext context) {
     final home =
         Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    final refresh = _busy
+        ? null
+        : () => setState(() => _locations = _mountedLocations());
     return PopScope(
       canPop: !_busy,
-      child: AlertDialog(
+      child: UiDialog(
         title: const Text('选择设备'),
         content: SizedBox(
           width: 440,
@@ -397,7 +407,7 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
                   future: _locations,
                   builder: (_, snapshot) {
                     if (snapshot.connectionState != ConnectionState.done) {
-                      return const LinearProgressIndicator();
+                      return const LinearProgressIndicator().forUi(context);
                     }
                     final locations = snapshot.data ?? const <String>[];
                     if (locations.isEmpty) {
@@ -424,8 +434,8 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
                               tooltip: '浏览 ${_name(path)}',
                               onPressed: _busy ? null : () => _browse(path),
                               icon: const Icon(Icons.chevron_right),
-                            ),
-                          ),
+                            ).forUi(context),
+                          ).forUi(context),
                       ],
                     );
                   },
@@ -437,14 +447,14 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
-                const Divider(),
+                if (!AppUi.isMiuix(context)) const Divider(),
                 if (home != null)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.folder_open_outlined),
                     title: const Text('浏览文件夹'),
                     onTap: _busy ? null : () => _browse(home),
-                  ),
+                  ).forUi(context),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.open_in_new),
@@ -459,22 +469,20 @@ class _DesktopDevicePickerState extends State<_DesktopDevicePicker> {
                               ? null
                               : DeviceFolder.openLocal(uri.toFilePath());
                         }),
-                ),
+                ).forUi(context),
               ],
             ),
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() => _locations = _mountedLocations()),
-            child: const Text('刷新设备'),
-          ),
+          if (!AppUi.isMiuix(context))
+            TextButton(onPressed: refresh, child: const Text('刷新设备')),
           TextButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
             child: const Text('取消'),
           ),
+          if (AppUi.isMiuix(context))
+            FilledButton(onPressed: refresh, child: const Text('刷新设备')),
         ],
       ),
     );
@@ -869,7 +877,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
 
   Future<void> _showScanIssues() => showDeviceDialog<void>(
     context: context,
-    builder: (dialog) => AlertDialog(
+    builder: (dialog) => UiDialog(
       icon: const Icon(Icons.folder_off_outlined),
       title: const Text('目录读取明细'),
       scrollable: true,
@@ -887,7 +895,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       : issue.folder.relativePath,
                 ),
                 subtitle: Text(issue.details.join('\n')),
-              ),
+              ).forUi(context),
           ],
         ),
       ),
@@ -907,7 +915,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     }
     final choice = await showDeviceDialog<({DeviceFolder? folder})>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         icon: const Icon(Icons.playlist_add_rounded),
         title: const Text('添加歌单'),
         content: SizedBox(
@@ -924,13 +932,13 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       title: Text(_folderName(entry.folder, entry.document)),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.pop(ctx, (folder: entry.folder)),
-                    ),
+                    ).forUi(context),
                 ListTile(
                   leading: const Icon(Icons.create_new_folder_outlined),
                   title: const Text('选择其他文件夹'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.pop(ctx, (folder: null)),
-                ),
+                ).forUi(context),
               ],
             ),
           ),
@@ -1019,7 +1027,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     if (!mounted || _disconnected) return;
     final repair = await showDeviceDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         icon: const Icon(Icons.health_and_safety_outlined),
         title: Text('已检查 ${report.checked} 首'),
         scrollable: true,
@@ -1031,7 +1039,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               ListTile(
                 leading: const Icon(Icons.check_circle_outline_rounded),
                 title: Text('检查通过 ${report.healthy} 首'),
-              ),
+              ).forUi(context),
               if (!report.decoded)
                 const Text('部分歌曲无法逐帧解码，已按文件结构、可用时长和同步校验值检查。'),
               for (final issue in report.issues.entries)
@@ -1039,7 +1047,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   title: Text('${issue.key} · ${issue.value.length} 首'),
                   children: [
                     for (final name in issue.value)
-                      ListTile(dense: true, title: Text(name)),
+                      ListTile(dense: true, title: Text(name)).forUi(context),
                   ],
                 ),
               if (report.canRepair) const Text('按当前歌单重新检查并补齐歌曲和信息，保留内容异常的原文件。'),
@@ -1058,7 +1066,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               onPressed: () => Navigator.pop(ctx, true),
               icon: const Icon(Icons.auto_fix_high_rounded),
               label: const Text('检查并修复'),
-            ),
+            ).forUi(context, primary: true),
         ],
       ),
     );
@@ -1140,7 +1148,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         cleanup =
             await showDeviceDialog<bool>(
               context: context,
-              builder: (ctx) => AlertDialog(
+              builder: (ctx) => UiDialog(
                 title: const Text('确认大批量清理'),
                 content: Text(
                   '新增歌曲全部写入后，将清理 ${plan.orphanedTracks.length} 首设备上的歌曲。',
@@ -1153,7 +1161,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   FilledButton(
                     onPressed: () => Navigator.pop(ctx, true),
                     child: const Text('同意清理'),
-                  ),
+                  ).forUi(context, primary: true),
                 ],
               ),
             ) ??
@@ -1202,7 +1210,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
       } else if (result.audioReplacements.isNotEmpty) {
         await showDeviceDialog<void>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
+          builder: (dialogContext) => UiDialog(
             icon: Icon(
               result.cancelled
                   ? Icons.stop_circle_outlined
@@ -1228,7 +1236,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               ButtonM3E(
                 onPressed: () => Navigator.pop(dialogContext),
                 label: const Text('完成'),
-              ),
+              ).forUi(context),
             ],
           ),
         );
@@ -1334,7 +1342,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     final confirmed = await showDeviceDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
+        builder: (context, update) => UiDialog(
           icon: const Icon(Icons.playlist_play_rounded),
           title: const Text('批量同步歌单'),
           scrollable: true,
@@ -1354,7 +1362,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       selected.remove(entry.folder.location);
                     }
                   }),
-                ),
+                ).forUi(context),
             ],
           ),
           actions: [
@@ -1368,7 +1376,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   : () => Navigator.pop(dialogContext, true),
               icon: const Icon(Icons.sync_rounded),
               label: Text('同步 ${selected.length} 个文件夹'),
-            ),
+            ).forUi(context),
           ],
         ),
       ),
@@ -1416,7 +1424,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     DeviceSyncSelection? retry;
     final reconnect = await showDeviceDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => UiDialog(
         icon: allCurrent
             ? const SyncCelebrationIcon()
             : Icon(
@@ -1467,7 +1475,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       ListTile(
                         dense: true,
                         title: Text(syncErrorMessage(failure)),
-                      ),
+                      ).forUi(context),
                     if (item.result case final result?) ...[
                       SyncFailedSongs(songs: result.failedTracks),
                       if (result.audioReplacements.isNotEmpty)
@@ -1504,7 +1512,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   ? '太棒了'
                   : '完成',
             ),
-          ),
+          ).forUi(context),
         ],
       ),
     );
@@ -1522,7 +1530,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     required String description,
   }) => showDeviceDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
+    builder: (ctx) => UiDialog(
       icon: const Icon(Icons.delete_outline_rounded),
       title: Text(title),
       content: Text(description),
@@ -1534,7 +1542,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         FilledButton.tonal(
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('保留歌曲'),
-        ),
+        ).forUi(context),
         TextButton(
           style: TextButton.styleFrom(
             foregroundColor: Theme.of(ctx).colorScheme.error,
@@ -1631,6 +1639,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         ? '设备已有 ${audio.length} / ${orderedIds.length} 首'
         : audio.isNotEmpty
         ? '文件夹已同步 ${audio.length} 首 · 待补歌单顺序'
+        : AppUi.isMiuix(context)
+        ? '暂无同步歌曲'
         : '设备上还没有同步歌曲';
     final adapter = widget.app.registry.byId(summary.platformId);
     final saved = widget.app.isPlaylistBookmarked(summary.uniqueKey);
@@ -1675,25 +1685,20 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 _notice('收藏保存失败 · $error');
               }
             },
-          ),
+          ).forUi(context),
           if (!doc.readOnly &&
               folder.writeBlockReason == null &&
               _scannedFolders.contains(folder.location))
-            PopupMenuButton<String>(
+            UiActionMenu<String>(
               tooltip: '歌单操作',
               enabled: enabled,
               onSelected: (_) =>
                   _removePlaylistBinding(folder, doc, summary.uniqueKey),
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Row(
-                    children: [
-                      Icon(Icons.delete_outline_rounded),
-                      SizedBox(width: 12),
-                      Text('删除'),
-                    ],
-                  ),
+              items: const [
+                (
+                  action: 'delete',
+                  icon: Icons.delete_outline_rounded,
+                  label: '删除',
                 ),
               ],
             ),
@@ -1764,7 +1769,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           tooltip: '播放 ${file.track.title}',
                           onPressed: playFile,
                           icon: const Icon(Icons.play_arrow_rounded),
-                        ),
+                        ).forUi(context),
                         title: Text(
                           file.track.title,
                           maxLines: 1,
@@ -1778,7 +1783,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                               )
                             : null,
                         onTap: playFile,
-                      );
+                      ).forUi(context);
                     },
                   ),
                 ),
@@ -1796,7 +1801,8 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               onPressed: () {
                 Navigator.pop(ctx);
                 Navigator.of(context).push(
-                  MaterialPageRoute(
+                  ArtworkRoute(
+                    context: context,
                     builder: (_) => PlaylistDetailPage(
                       appState: widget.app,
                       adapter: adapter,
@@ -1825,7 +1831,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 Navigator.pop(ctx);
                 unawaited(_sync(folder, doc));
               },
-            ),
+            ).forUi(context),
           if (audio.isNotEmpty)
             ButtonM3E(
               icon: const Icon(Icons.play_arrow_rounded),
@@ -1840,10 +1846,10 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                   ),
                 );
               },
-            ),
+            ).forUi(context),
         ],
       ),
-    );
+    ).forUi(context);
   }
 
   Future<void> _removePlaylistBinding(
@@ -1913,7 +1919,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           index: index,
           child: Card.filled(
             margin: const EdgeInsets.symmetric(vertical: 5),
-            color: scheme.surfaceContainerLow,
+            color: AppUi.isMiuix(context) ? null : scheme.surfaceContainerLow,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(26),
             ),
@@ -1922,7 +1928,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Material(
-                  color: scheme.secondaryContainer.withValues(alpha: .63),
+                  color: AppUi.isMiuix(context)
+                      ? Colors.transparent
+                      : scheme.secondaryContainer.withValues(alpha: .63),
                   child: ListTile(
                     leading: _tonalIcon(context, Icons.folder_special_rounded),
                     title: Text(
@@ -1950,14 +1958,11 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                                 ? () => _sync(folder, doc)
                                 : null,
                             icon: const Icon(Icons.sync_rounded),
-                          ),
-                        PopupMenuButton<String>(
+                          ).forUi(context),
+                        UiActionMenu<String>(
                           tooltip: '文件夹设置',
                           enabled: enabled,
-                          icon: const Icon(Icons.more_vert_rounded),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                          ),
+                          separateLast: canChange,
                           onSelected: (action) async {
                             if (widget.app.isSyncing) return;
                             if (action == 'health') {
@@ -1991,56 +1996,34 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                               await _removeFolderSync(folder, doc);
                             }
                           },
-                          itemBuilder: (_) => [
-                            const PopupMenuItem(
-                              value: 'health',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.health_and_safety_outlined),
-                                  SizedBox(width: 12),
-                                  Text('完整检查歌曲'),
-                                ],
-                              ),
+                          items: [
+                            (
+                              action: 'health',
+                              icon: Icons.health_and_safety_outlined,
+                              label: '完整检查歌曲',
                             ),
                             if (canChange)
-                              const PopupMenuItem(
-                                value: 'edit',
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.tune_rounded),
-                                    SizedBox(width: 12),
-                                    Text('编辑同步设置'),
-                                  ],
-                                ),
+                              (
+                                action: 'edit',
+                                icon: Icons.tune_rounded,
+                                label: '编辑同步设置',
                               ),
-                            const PopupMenuItem(
-                              value: 'path',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.folder_open_rounded),
-                                  SizedBox(width: 12),
-                                  Text('查看文件夹位置'),
-                                ],
-                              ),
+                            (
+                              action: 'path',
+                              icon: Icons.folder_open_rounded,
+                              label: '查看文件夹位置',
                             ),
-                            if (canChange) ...[
-                              const PopupMenuDivider(),
-                              const PopupMenuItem(
-                                value: 'delete',
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.delete_outline_rounded),
-                                    SizedBox(width: 12),
-                                    Text('删除'),
-                                  ],
-                                ),
+                            if (canChange)
+                              (
+                                action: 'delete',
+                                icon: Icons.delete_outline_rounded,
+                                label: '删除',
                               ),
-                            ],
                           ],
                         ),
                       ],
                     ),
-                  ),
+                  ).forUi(context),
                 ),
                 if (rows is List)
                   for (final row in rows.whereType<Map>())
@@ -2063,7 +2046,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       ),
               ],
             ),
-          ),
+          ).forUi(context),
         );
       },
     );
@@ -2079,7 +2062,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: AppUi.isMiuix(context)
+              ? const EdgeInsets.fromLTRB(16, 10, 16, 12)
+              : const EdgeInsets.all(12),
           child: TextField(
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search),
@@ -2087,7 +2072,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             ),
             onChanged: (value) =>
                 setState(() => _query = value.trim().toLowerCase()),
-          ),
+          ).forUi(context),
         ),
         Expanded(
           child: AnimatedSwitcher(
@@ -2123,7 +2108,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                             overflow: TextOverflow.ellipsis,
                           ),
                           onTap: () => _play(file, files),
-                        ),
+                        ).forUi(context),
                       );
                     },
                   ),
@@ -2134,6 +2119,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   }
 
   Widget _tonalIcon(BuildContext context, IconData icon) {
+    if (AppUi.isMiuix(context)) return miuixIcon(Icon(icon), size: 24);
     final colors = Theme.of(context).colorScheme;
     return Material(
       color: colors.primaryContainer,
@@ -2175,7 +2161,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
           ),
           if (_scanning) ...[
             const SizedBox(height: 6),
-            const LinearProgressIndicator(minHeight: 4),
+            const LinearProgressIndicator(minHeight: 4).forUi(context),
           ],
         ],
       ),
@@ -2235,7 +2221,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           : widget.app.cancelActiveSync,
                       icon: const Icon(Icons.stop_rounded),
                       label: const Text('停止'),
-                    ),
+                    ).forUi(context),
                   ),
                 ],
               ),
@@ -2266,7 +2252,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 child: LinearProgressIndicator(
                   minHeight: 5,
                   value: stopping || total == 0 ? null : completed / total,
-                ),
+                ).forUi(context),
               ),
               if (!checking) ...[
                 const SizedBox(height: 8),
@@ -2326,47 +2312,79 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
         type: MaterialType.transparency,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(25),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      _tonalIcon(context, Icons.sd_storage_rounded),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          widget.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
+            if (AppUi.isMiuix(context))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 12, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: mx.MiuixText(
+                        widget.name,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 24,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      Tooltip(
-                        message: '切换设备',
-                        child: ButtonM3E(
-                          style: ButtonM3EStyle.tonal,
-                          icon: const Icon(Icons.swap_horiz_rounded),
-                          label: const Text('切换设备'),
-                          onPressed: checking ? null : widget.onSwitchDevice,
-                        ),
+                    ),
+                    Tooltip(
+                      message: '切换设备',
+                      child: mx.MiuixIconButton(
+                        onPressed: checking ? null : widget.onSwitchDevice,
+                        child: mx.MiuixIcon(vector: mx.MiuixIcons.os4.replace),
                       ),
-                      IconButtonM3E(
-                        size: IconButtonM3ESize.sm,
-                        tooltip: '随身听同步使用说明',
-                        icon: const Icon(Icons.help_outline_rounded),
+                    ),
+                    Tooltip(
+                      message: '随身听同步使用说明',
+                      child: mx.MiuixIconButton(
                         onPressed: widget.onHelp,
+                        child: mx.MiuixIcon(vector: mx.MiuixIcons.os4.help),
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(25),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Row(
+                      children: [
+                        _tonalIcon(context, Icons.sd_storage_rounded),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            widget.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        Tooltip(
+                          message: '切换设备',
+                          child: ButtonM3E(
+                            style: ButtonM3EStyle.tonal,
+                            icon: const Icon(Icons.swap_horiz_rounded),
+                            label: const Text('切换设备'),
+                            onPressed: checking ? null : widget.onSwitchDevice,
+                          ).forUi(context),
+                        ),
+                        IconButtonM3E(
+                          size: IconButtonM3ESize.sm,
+                          tooltip: '随身听同步使用说明',
+                          icon: const Icon(Icons.help_outline_rounded),
+                          onPressed: widget.onHelp,
+                        ).forUi(context),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 12, 5),
               child: Row(
@@ -2404,7 +2422,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                         widget.app.folderQueue,
                         (job) => _resumeFolders([job]),
                       ),
-                    ),
+                    ).forUi(context),
                   if (_batchCandidates().length > 1 && !checking)
                     ListenableBuilder(
                       listenable: _tabs,
@@ -2416,7 +2434,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                               onPressed: checking || _disconnected
                                   ? null
                                   : _chooseBatch,
-                            )
+                            ).forUi(context)
                           : const SizedBox.shrink(),
                     ),
                   IconButtonM3E(
@@ -2437,7 +2455,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                         : _scanning
                         ? () => unawaited(_stopScan())
                         : () => unawaited(_scan()),
-                  ),
+                  ).forUi(context),
                 ],
               ),
             ),
@@ -2456,7 +2474,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                       onPressed: () =>
                           setState(() => widget.app.interruptedFolders = []),
                       icon: const Icon(Icons.close_rounded),
-                    ),
+                    ).forUi(context),
                     FilledButton(
                       onPressed: checking || _scanning
                           ? null
@@ -2464,21 +2482,21 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                           ? widget.onSwitchDevice
                           : () => _resumeFolders(widget.app.interruptedFolders),
                       child: Text(_disconnected ? '重新连接' : '继续'),
-                    ),
+                    ).forUi(context, primary: true),
                   ],
                 ),
-              )
+              ).forUi(context)
             else if (_disconnected)
-              const ListTile(
+              ListTile(
                 leading: Icon(Icons.usb_off),
                 title: Text('设备已断开，可以切换设备'),
-              ),
+              ).forUi(context),
             if (!_disconnected && widget.root.writeBlockReason != null)
               ListTile(
                 leading: const Icon(Icons.lock_outline_rounded),
                 title: const Text('设备只读'),
                 subtitle: Text(widget.root.writeBlockReason!),
-              ),
+              ).forUi(context),
             if (!_disconnected && (!checking || _scanning) && !_scanComplete)
               _scanStatus(context),
             if (_hasUnreadable && !_disconnected)
@@ -2487,7 +2505,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 title: Text('${_scanIssues.length} 个文件夹未完整读取'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _showScanIssues,
-              )
+              ).forUi(context)
             else if (widget.root.isSaf)
               Padding(
                 padding: const EdgeInsets.all(8),
@@ -2527,11 +2545,37 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                     Positioned(
                       right: 18,
                       bottom: 16,
-                      child: ExtendedFabM3E(
-                        icon: const Icon(Icons.playlist_add_rounded),
-                        label: const Text('添加歌单'),
-                        onPressed: _addPlaylist,
-                      ),
+                      child: AppUi.isMiuix(context)
+                          ? ListenableBuilder(
+                              listenable: _tabs,
+                              builder: (context, _) => _tabs.index != 0
+                                  ? const SizedBox.shrink()
+                                  : mx.MiuixButton(
+                                      colors:
+                                          mx.MiuixButtonDefaults.buttonColorsPrimary(
+                                            context,
+                                          ),
+                                      minHeight: 46,
+                                      cornerRadius: 24,
+                                      onPressed: _addPlaylist,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          mx.MiuixIcon(
+                                            vector: mx.MiuixIcons.os4.add,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          const Text('添加歌单'),
+                                        ],
+                                      ),
+                                    ),
+                            )
+                          : ExtendedFabM3E(
+                              icon: const Icon(Icons.playlist_add_rounded),
+                              label: const Text('添加歌单'),
+                              onPressed: _addPlaylist,
+                            ),
                     ),
                 ],
               ),
@@ -2571,7 +2615,7 @@ class _ScanSkeleton extends StatelessWidget {
             widthFactor: .3,
             child: Divider(height: 20, thickness: 6, color: color),
           ),
-        ),
+        ).forUi(context),
       ),
     );
   }
@@ -2665,13 +2709,13 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
     String folderName = '';
     final name = await showDeviceDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         title: const Text('新建文件夹'),
         content: TextField(
           onChanged: (value) => folderName = value,
           autofocus: true,
           decoration: const InputDecoration(labelText: '文件夹名称'),
-        ),
+        ).forUi(context),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -2680,7 +2724,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
           FilledButton(
             onPressed: () => Navigator.pop(ctx, folderName.trim()),
             child: const Text('新建'),
-          ),
+          ).forUi(context, primary: true),
         ],
       ),
     );
@@ -2711,10 +2755,10 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
     final listHeight = math
         .max(120.0, math.min(300.0, availableHeight * .34))
         .toDouble();
-    return AlertDialog(
+    return UiDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       constraints: BoxConstraints(maxHeight: availableHeight * .88),
-      scrollable: true,
+      scrollable: !AppUi.isMiuix(context),
       icon: const Icon(Icons.folder_open_rounded),
       title: Text(
         !widget.allowCreate
@@ -2727,7 +2771,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
       ),
       content: SizedBox(
         width: math.min(420.0, media.size.width - 32).toDouble(),
-        height: listHeight,
+        height: AppUi.isMiuix(context) ? null : listHeight,
         child: FutureBuilder(
           future: _entries,
           builder: (context, snapshot) {
@@ -2740,7 +2784,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
               );
             }
             if (!snapshot.hasData)
-              return const Center(child: CircularProgressIndicator());
+              return const Center(child: UiLoadingIndicator());
             final folders =
                 snapshot.data!
                     .where(
@@ -2751,6 +2795,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
                     .toList()
                   ..sort((a, b) => a.name.compareTo(b.name));
             return ListView(
+              shrinkWrap: AppUi.isMiuix(context),
               children: [
                 if (_stack.length > 1 ||
                     (!widget.allowCreate &&
@@ -2763,7 +2808,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
                     leading: const Icon(Icons.arrow_upward),
                     title: const Text('上一级'),
                     onTap: _up,
-                  ),
+                  ).forUi(context),
                 for (final entry in folders)
                   ListTile(
                     dense: true,
@@ -2774,7 +2819,7 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
                       _stack.add(entry.folder);
                       _refreshEntries();
                     }),
-                  ),
+                  ).forUi(context),
               ],
             );
           },
@@ -2789,14 +2834,14 @@ class _DeviceFolderPickerState extends State<_DeviceFolderPicker> {
           FilledButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('关闭'),
-          )
+          ).forUi(context, primary: true)
         else if (widget.allowCreate)
           TextButton(onPressed: _create, child: const Text('新建文件夹')),
         if (!widget.locationOnly)
           FilledButton(
             onPressed: () => Navigator.pop(context, folder),
             child: const Text('使用此文件夹'),
-          ),
+          ).forUi(context, primary: true),
       ],
     );
   }

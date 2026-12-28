@@ -3,6 +3,7 @@ import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../core/models/track.dart';
 import '../../core/utils/file_utils.dart';
+import 'adaptive_controls.dart';
 import 'cached_cover_image.dart';
 
 class TrackTile extends StatelessWidget {
@@ -40,7 +41,7 @@ class TrackTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (selected != null && onSelectChanged != null)
-            Checkbox(value: selected, onChanged: onSelectChanged),
+            Checkbox(value: selected, onChanged: onSelectChanged).forUi(context),
           CachedCoverImage(
             url: track.coverUrl,
             width: 46,
@@ -125,7 +126,7 @@ class TrackTile extends StatelessWidget {
                   onPressed: onPlay,
                   icon: const Icon(Icons.play_arrow_rounded),
                   tooltip: '试听',
-                ),
+                ).forUi(context),
               if (onDownload != null)
                 IconButtonM3E(
                   variant: IconButtonM3EVariant.tonal,
@@ -133,7 +134,7 @@ class TrackTile extends StatelessWidget {
                   onPressed: onDownload,
                   icon: const Icon(Icons.download_rounded),
                   tooltip: '下载',
-                ),
+                ).forUi(context),
             ],
           ),
     );

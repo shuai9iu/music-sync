@@ -3,13 +3,17 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:path/path.dart' as p;
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/track.dart';
 import '../../core/utils/file_utils.dart';
+import 'adaptive_controls.dart';
 import 'android_directory_browser.dart';
+import 'ui_dialog.dart';
 
 class DownloadConfirmResult {
   const DownloadConfirmResult({
@@ -30,16 +34,23 @@ Future<DownloadConfirmResult?> showDownloadConfirmSheet(
   String? playlistTitle,
   String? sourcePlatformName,
 }) {
+  final sheet = _DownloadConfirmSheet(
+    appState: appState,
+    tracks: tracks,
+    playlistTitle: playlistTitle,
+    sourcePlatformName: sourcePlatformName,
+  );
+  if (AppUi.isMiuix(context)) {
+    return showUiDialog<DownloadConfirmResult>(
+      context: context,
+      builder: (_) => sheet,
+    );
+  }
   return showModalBottomSheet<DownloadConfirmResult>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (ctx) => _DownloadConfirmSheet(
-      appState: appState,
-      tracks: tracks,
-      playlistTitle: playlistTitle,
-      sourcePlatformName: sourcePlatformName,
-    ),
+    builder: (_) => sheet,
   );
 }
 
@@ -101,7 +112,7 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
   Future<void> _pickCustomDirectory() async {
     String? picked;
     if (!kIsWeb && Platform.isAndroid) {
-      picked = await showDialog<String>(
+      picked = await showUiDialog<String>(
         context: context,
         builder: (_) => AndroidDirectoryBrowserDialog(initialPath: _baseDir),
       );
@@ -140,6 +151,136 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
         _createSubfolder !=
             widget.appState.settings.autoCreatePlaylistSubfolder;
 
+    final miuix = AppUi.isMiuix(context);
+    final title = singleTrackMode
+        ? '确认下载歌曲'
+        : '确认下载已选歌曲 (${widget.tracks.length} 首)';
+    void reset() {
+      final settings = widget.appState.settings;
+      setState(() {
+        _quality = settings.preferredQuality;
+        _customBaseDir = null;
+        _createSubfolder = settings.autoCreatePlaylistSubfolder;
+        _allowOtherSources = false;
+      });
+    }
+
+    void confirm() => Navigator.of(context).pop(
+      DownloadConfirmResult(
+        quality: _quality,
+        targetDirectory: _effectiveDir,
+        allowSourceFallback:
+            source == null || (canAllowOtherSources && _allowOtherSources),
+      ),
+    );
+
+    final itemCount = widget.tracks.length + (source == null ? 0 : 1);
+    Widget item(int idx) {
+      if (source != null && idx == 0) {
+        if (!canAllowOtherSources) {
+          return ListTile(
+            contentPadding: miuix ? EdgeInsets.zero : null,
+            dense: true,
+            leading: const Icon(Icons.lock_outline_rounded),
+            title: Text('只从$source下载'),
+          ).forUi(context);
+        }
+        return SwitchListTile(
+          contentPadding: miuix ? EdgeInsets.zero : null,
+          dense: true,
+          secondary: const Icon(Icons.swap_horiz_rounded),
+          title: const Text('允许换音源'),
+          subtitle: Text(
+            _allowOtherSources ? '$source无法下载时，继续尝试备用平台' : '只从$source下载',
+          ),
+          value: _allowOtherSources,
+          onChanged: (value) => setState(() => _allowOtherSources = value),
+        ).forUi(context);
+      }
+      final trackIndex = source == null ? idx : idx - 1;
+      final t = widget.tracks[trackIndex];
+      return ListTile(
+        contentPadding: miuix ? EdgeInsets.zero : null,
+        dense: true,
+        leading: Text(
+          '${trackIndex + 1}',
+          style: TextStyle(color: scheme.onSurfaceVariant),
+        ),
+        title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(
+          t.artistDisplay,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: t.maxQualityHint != null
+            ? Text(
+                t.maxQualityHint!,
+                style: TextStyle(
+                  color: scheme.primary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              )
+            : null,
+      ).forUi(context);
+    }
+
+    if (miuix) {
+      const margin = EdgeInsets.symmetric(vertical: 10);
+      return UiDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 460,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: itemCount + 1,
+            itemBuilder: (_, index) {
+              if (index > 0) return item(index - 1);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  mx.MiuixWindowDropdownPreference(
+                    title: '下载音质',
+                    insideMargin: margin,
+                    items: [for (final q in AudioQuality.values) q.label],
+                    selectedIndex: _quality.index,
+                    onSelectedIndexChange: (i) =>
+                        setState(() => _quality = AudioQuality.values[i]),
+                  ),
+                  mx.MiuixArrowPreference(
+                    title: '下载目录',
+                    insideMargin: margin,
+                    summary: _effectiveDir,
+                    onClick: _pickCustomDirectory,
+                  ),
+                  if (_customBaseDir != null)
+                    mx.MiuixTextButton(
+                      '用默认目录',
+                      onPressed: () => setState(() => _customBaseDir = null),
+                    ),
+                  if (hasPlaylist)
+                    mx.MiuixSwitchPreference(
+                      title: '按歌单名建子文件夹',
+                      insideMargin: margin,
+                      summary: safeFileName(widget.playlistTitle!),
+                      value: _createSubfolder,
+                      onChanged: (v) => setState(() => _createSubfolder = v),
+                    ),
+                  if (isModified) mx.MiuixTextButton('恢复默认', onPressed: reset),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(onPressed: confirm, child: const Text('开始下载')),
+        ],
+      );
+    }
     return DraggableScrollableSheet(
       initialChildSize: source != null
           ? 0.54
@@ -170,24 +311,14 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                 children: [
                   Expanded(
                     child: Text(
-                      singleTrackMode
-                          ? '确认下载歌曲'
-                          : '确认下载已选歌曲 (${widget.tracks.length} 首)',
+                      title,
                       style: Theme.of(ctx).textTheme.titleMedium
                           ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                   ),
                   if (isModified)
                     TextButton(
-                      onPressed: () {
-                        final s = widget.appState.settings;
-                        setState(() {
-                          _quality = s.preferredQuality;
-                          _customBaseDir = null;
-                          _createSubfolder = s.autoCreatePlaylistSubfolder;
-                          _allowOtherSources = false;
-                        });
-                      },
+                      onPressed: reset,
                       style: TextButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                       ),
@@ -336,60 +467,8 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
               Expanded(
                 child: ListView.builder(
                   controller: sc,
-                  itemCount: widget.tracks.length + (source == null ? 0 : 1),
-                  itemBuilder: (_, idx) {
-                    if (source != null && idx == 0) {
-                      if (!canAllowOtherSources) {
-                        return ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.lock_outline_rounded),
-                          title: Text('只从$source下载'),
-                        );
-                      }
-                      return SwitchListTile(
-                        dense: true,
-                        secondary: const Icon(Icons.swap_horiz_rounded),
-                        title: const Text('允许换音源'),
-                        subtitle: Text(
-                          _allowOtherSources
-                              ? '$source无法下载时，继续尝试备用平台'
-                              : '只从$source下载',
-                        ),
-                        value: _allowOtherSources,
-                        onChanged: (value) =>
-                            setState(() => _allowOtherSources = value),
-                      );
-                    }
-                    final trackIndex = source == null ? idx : idx - 1;
-                    final t = widget.tracks[trackIndex];
-                    return ListTile(
-                      dense: true,
-                      leading: Text(
-                        '${trackIndex + 1}',
-                        style: TextStyle(color: scheme.onSurfaceVariant),
-                      ),
-                      title: Text(
-                        t.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        t.artistDisplay,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: t.maxQualityHint != null
-                          ? Text(
-                              t.maxQualityHint!,
-                              style: TextStyle(
-                                color: scheme.primary,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            )
-                          : null,
-                    );
-                  },
+                  itemCount: itemCount,
+                  itemBuilder: (_, idx) => item(idx),
                 ),
               ),
               const SizedBox(height: 12),
@@ -404,15 +483,7 @@ class _DownloadConfirmSheetState extends State<_DownloadConfirmSheet> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: () => Navigator.of(ctx).pop(
-                        DownloadConfirmResult(
-                          quality: _quality,
-                          targetDirectory: _effectiveDir,
-                          allowSourceFallback:
-                              source == null ||
-                              (canAllowOtherSources && _allowOtherSources),
-                        ),
-                      ),
+                      onPressed: confirm,
                       icon: const Icon(Icons.download_rounded),
                       label: const Text('开始下载'),
                     ),

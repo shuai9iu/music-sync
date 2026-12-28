@@ -5,7 +5,9 @@ import '../../core/models/sync_target.dart';
 import '../../core/models/track.dart';
 import '../../core/services/device_sync_batch.dart' show syncErrorMessage;
 import '../../core/services/device_sync_service.dart';
+import 'adaptive_controls.dart';
 import 'audio_replacement_badge.dart';
+import 'ui_dialog.dart';
 
 class DeviceSyncFailureDialog extends StatelessWidget {
   const DeviceSyncFailureDialog({
@@ -60,7 +62,7 @@ class DeviceSyncFailureDialog extends StatelessWidget {
             ),
           );
 
-    return AlertDialog(
+    return UiDialog(
       icon: Icon(Icons.error_outline_rounded, color: theme.colorScheme.error),
       title: Text(folderName == null ? '同步未完成' : '「$folderName」同步未完成'),
       scrollable: true,
@@ -101,7 +103,7 @@ class DeviceSyncFailureDialog extends StatelessWidget {
                     ListTile(
                       dense: true,
                       title: Text(syncErrorMessage(playlist)),
-                    ),
+                    ).forUi(context),
                 ],
               ),
             ],
@@ -134,7 +136,7 @@ class DeviceSyncFailureDialog extends StatelessWidget {
             onPressed: onReconnect,
             icon: const Icon(Icons.usb_rounded),
             label: const Text('重新连接'),
-          )
+          ).forUi(context)
         else if (allowRetry)
           ButtonM3E(
             onPressed: () => Navigator.pop(
@@ -147,7 +149,7 @@ class DeviceSyncFailureDialog extends StatelessWidget {
             label: Text(
               songs.isEmpty || failedPlaylists.isNotEmpty ? '重新检查' : '重试未完成歌曲',
             ),
-          ),
+          ).forUi(context),
       ],
     );
   }
@@ -207,12 +209,12 @@ class SyncFailedSongs extends StatelessWidget {
                               tooltip: '重试这首歌',
                               icon: const Icon(Icons.refresh_rounded),
                               onPressed: () => onRetryTrack!(track),
-                            )
+                            ).forUi(context)
                           : null,
-                    ),
+                    ).forUi(context),
                 ],
               ),
-            ),
+            ).forUi(context),
           ),
       ],
     );

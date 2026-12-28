@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app/app_state.dart';
 import 'app/cli_server.dart';
 import 'app/theme.dart';
+import 'app/ui_style.dart';
 import 'ui/home_shell.dart';
+import 'ui/widgets/adaptive_controls.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,11 +29,31 @@ class MusicSyncApp extends StatefulWidget {
 class _MusicSyncAppState extends State<MusicSyncApp> {
   late final AppState _appState;
   MusicSyncCliServer? _cliServer;
+  late final AppLifecycleListener _lifecycle;
+  ColorScheme? _light;
+  ColorScheme? _dark;
+
+  Future<void> _refreshPalette() async {
+    try {
+      final palette = await DynamicColorPlugin.getCorePalette();
+      if (!mounted) return;
+      setState(() {
+        _light = palette?.toColorScheme();
+        _dark = palette?.toColorScheme(brightness: Brightness.dark);
+      });
+    } on MissingPluginException {
+      // No system palette on this platform.
+    } on PlatformException catch (error) {
+      debugPrint('Dynamic colors: ${error.code}');
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _appState = widget.appState ?? AppState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshPalette);
+    unawaited(_refreshPalette());
     unawaited(_initialize());
   }
 
@@ -50,6 +74,7 @@ class _MusicSyncAppState extends State<MusicSyncApp> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     unawaited(_cliServer?.close());
     if (widget.appState == null) {
       _appState.dispose();
@@ -62,7 +87,8 @@ class _MusicSyncAppState extends State<MusicSyncApp> {
     return ListenableBuilder(
       listenable: _appState,
       builder: (context, _) {
-        final seed = _appState.activePlatform.accentColor;
+        final settings = _appState.settings;
+        final platformColor = _appState.activePlatform.accentColor;
         return MaterialApp(
           title: 'Music Sync',
           debugShowCheckedModeBanner: false,
@@ -73,14 +99,27 @@ class _MusicSyncAppState extends State<MusicSyncApp> {
               PointerDeviceKind.trackpad,
             },
           ),
-          themeMode: _appState.settings.themeMode,
-          theme: AppTheme.build(Brightness.light, seedColor: seed),
-          darkTheme: AppTheme.build(Brightness.dark, seedColor: seed),
+          builder: (context, child) => AppUi(
+            style: settings.uiStyle,
+            theme: Theme.of(context),
+            child: child!,
+          ),
+          themeMode: settings.themeMode,
+          theme: AppTheme.build(
+            Brightness.light,
+            settings: settings,
+            platformColor: platformColor,
+            wallpaper: _light,
+          ),
+          darkTheme: AppTheme.build(
+            Brightness.dark,
+            settings: settings,
+            platformColor: platformColor,
+            wallpaper: _dark,
+          ),
           home: _appState.initialized
               ? HomeShell(appState: _appState)
-              : const Scaffold(
-                  body: Center(child: CircularProgressIndicator()),
-                ),
+              : const Scaffold(body: Center(child: UiLoadingIndicator())),
         );
       },
     );

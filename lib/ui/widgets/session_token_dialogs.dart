@@ -3,15 +3,18 @@ import 'package:flutter/services.dart';
 
 import '../../app/app_state.dart';
 import '../../core/models/platform_account.dart';
+import 'adaptive_controls.dart';
+import 'ui_dialog.dart';
 
 Future<void> showExportSessionTokenDialog(
   BuildContext context, {
   required String platformName,
   required String token,
 }) {
-  return showDialog<void>(
+  return showUiDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => UiDialog(
+      scrollable: true,
       icon: const Icon(Icons.key_rounded),
       title: Text('$platformName 完整登录身份'),
       content: SizedBox(
@@ -72,7 +75,7 @@ Future<void> showExportSessionTokenDialog(
           },
           icon: const Icon(Icons.copy_rounded, size: 18),
           label: const Text('复制令牌'),
-        ),
+        ).forUi(context, primary: true),
       ],
     ),
   );
@@ -82,7 +85,7 @@ Future<PlatformAccount?> showImportSessionTokenDialog(
   BuildContext context, {
   required AppState appState,
 }) {
-  return showDialog<PlatformAccount>(
+  return showUiDialog<PlatformAccount>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _ImportSessionTokenDialog(appState: appState),
@@ -143,7 +146,8 @@ class _ImportSessionTokenDialogState extends State<_ImportSessionTokenDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return AlertDialog(
+    return UiDialog(
+      scrollable: true,
       icon: const Icon(Icons.key_rounded),
       title: const Text('导入完整登录身份'),
       content: SizedBox(
@@ -198,7 +202,7 @@ class _ImportSessionTokenDialogState extends State<_ImportSessionTokenDialog> {
                 )
               : const Icon(Icons.verified_user_rounded, size: 18),
           label: const Text('验证并导入'),
-        ),
+        ).forUi(context, primary: true),
       ],
     );
   }

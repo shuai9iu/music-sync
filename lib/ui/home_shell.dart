@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../app/app_state.dart';
+import '../app/ui_style.dart';
 import '../core/services/update_service.dart';
 import 'screens/discover_screen.dart';
 import 'screens/downloads_screen.dart';
@@ -12,7 +14,9 @@ import 'screens/player_page.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sync_manager_screen.dart';
 import 'widgets/cached_cover_image.dart';
+import 'widgets/artwork_route.dart';
 import 'widgets/expressive_shapes.dart';
+import 'widgets/miuix_player_bar.dart';
 import 'widgets/update_download_dialog.dart';
 
 class HomeShell extends StatefulWidget {
@@ -26,10 +30,14 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final _rail = mx.MiuixNavigationRailState(
+    initialValue: mx.MiuixNavigationRailValue.expanded,
+  );
   final _syncScreenKey = GlobalKey<SyncManagerScreenState>();
   final GlobalKey<NavigatorState> _discoverNavKey = GlobalKey<NavigatorState>();
   final _discoverHeroController = HeroController(
-    createRectTween: (begin, end) => MaterialRectArcTween(begin: begin, end: end),
+    createRectTween: (begin, end) =>
+        MaterialRectArcTween(begin: begin, end: end),
   );
   bool _updateDialogVisible = false;
   String? _lastReadyUpdatePath;
@@ -48,6 +56,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.appState.removeListener(_handleUpdateStateChange);
+    _rail.dispose();
     _discoverHeroController.dispose();
     super.dispose();
   }
@@ -166,7 +175,10 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 720;
+    final miuix = AppUi.isMiuix(context);
     final shellRoute = ModalRoute.of(context);
+    final desktop = MediaQuery.sizeOf(context).width >= 960;
+    final colors = mx.MiuixTheme.of(context).colors;
 
     final destinations = [
       (
@@ -204,7 +216,8 @@ class _HomeShellState extends State<HomeShell> {
           onGenerateRoute: (_) => MaterialPageRoute<void>(
             builder: (_) => DiscoverScreen(
               appState: widget.appState,
-              canPreviewBack: () => _index == 0 && shellRoute?.isCurrent == true,
+              canPreviewBack: () =>
+                  _index == 0 && shellRoute?.isCurrent == true,
             ),
           ),
         ),
@@ -215,11 +228,22 @@ class _HomeShellState extends State<HomeShell> {
     ];
 
     Widget buildIcon(IconData icon, int i) {
+      final glyph = miuix
+          ? mx.MiuixIcon(
+              vector: switch (i) {
+                0 => mx.MiuixIcons.os4.music,
+                1 => mx.MiuixIcons.os4.download,
+                2 => mx.MiuixIcons.os4.recordingTape,
+                _ => mx.MiuixIcons.os4.settings,
+              },
+              size: 24,
+            )
+          : Icon(icon);
       if (i == 1) {
         final manager = widget.appState.downloadManager;
         return ListenableBuilder(
           listenable: manager,
-          child: Icon(icon),
+          child: glyph,
           builder: (_, child) {
             final count = manager.tasks.where((t) => t.isActive).length;
             return count == 0
@@ -232,10 +256,10 @@ class _HomeShellState extends State<HomeShell> {
         return Badge(
           smallSize: 8,
           backgroundColor: Theme.of(context).colorScheme.primary,
-          child: Icon(icon),
+          child: glyph,
         );
       }
-      return Icon(icon);
+      return glyph;
     }
 
     return PopScope(
@@ -249,53 +273,177 @@ class _HomeShellState extends State<HomeShell> {
         }
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Row(
-            children: [
-              Icon(
-                Icons.music_note_rounded,
-                color: Theme.of(context).colorScheme.primary,
+        appBar: miuix
+            ? null
+            : AppBar(
+                title: Row(
+                  children: [
+                    Icon(
+                      Icons.music_note_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Music Sync'),
+                  ],
+                ),
               ),
-              const SizedBox(width: 8),
-              const Text('Music Sync'),
+        body: SafeArea(
+          top: miuix,
+          left: miuix,
+          right: miuix,
+          bottom: miuix && wide,
+          child: Row(
+            children: [
+              if (wide && miuix)
+                Stack(
+                  children: [
+                    mx.MiuixNavigationRail(
+                      state: desktop ? _rail : null,
+                      expandedWidth: 216,
+                      expandedItemVerticalPadding: 13,
+                      expandedLabelFontSize: 16,
+                      iconSize: 24,
+                      showDivider: false,
+                      colors: mx.MiuixNavigationRailColors(
+                        background: colors.surfaceContainer,
+                        content: colors.onSurface,
+                        indicator: Colors.transparent,
+                        divider: colors.dividerLine,
+                      ),
+                      defaultWindowInsetsPadding: false,
+                      expandContentDescription: '展开导航栏',
+                      collapseContentDescription: '收起导航栏',
+                      children: [
+                        for (var i = 0; i < destinations.length; i++)
+                          ClipPath(
+                            clipper: const _RailItemClipper(),
+                            child: ColoredBox(
+                              color: _index == i
+                                  ? colors.tertiaryContainer
+                                  : Colors.transparent,
+                              child: mx.MiuixNavigationRailItem(
+                                selected: _index == i,
+                                onPressed: () => _onDestinationSelected(i),
+                                icon: buildIcon(
+                                  _index == i
+                                      ? destinations[i].selectedIcon
+                                      : destinations[i].icon,
+                                  i,
+                                ),
+                                label: destinations[i].label,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (desktop && MediaQuery.sizeOf(context).height > 420)
+                      Positioned(
+                        left: 68,
+                        right: 12,
+                        top: mx.MiuixNavigationRailDefaults.verticalPadding,
+                        height: 56,
+                        child: IgnorePointer(
+                          child: ClipRect(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: mx.MiuixText(
+                                'Music Sync',
+                                style: mx.MiuixTheme.of(context)
+                                    .textStyles
+                                    .title3,
+                                fontWeight: FontWeight.w600,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.clip,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                )
+              else if (wide)
+                NavigationRail(
+                  backgroundColor: Colors.transparent,
+                  selectedIndex: _index,
+                  onDestinationSelected: _onDestinationSelected,
+                  labelType: NavigationRailLabelType.all,
+                  destinations: [
+                    for (var i = 0; i < destinations.length; i++)
+                      NavigationRailDestination(
+                        icon: buildIcon(destinations[i].icon, i),
+                        selectedIcon: buildIcon(
+                          destinations[i].selectedIcon,
+                          i,
+                        ),
+                        label: Text(destinations[i].label),
+                      ),
+                  ],
+                ),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: miuix && wide ? 1040 : double.infinity,
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: miuix && wide ? 16 : 0,
+                      ),
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _FadeIndexedStack(
+                                  index: _index,
+                                  axis: wide ? Axis.vertical : Axis.horizontal,
+                                  children: pages,
+                                ),
+                                if (miuix)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    height: 16,
+                                    child: MiuixPlayerFade(
+                                      player: widget.appState.playerService,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          _MiniPlayerBar(appState: widget.appState),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
-        body: Row(
-          children: [
-            if (wide)
-              NavigationRail(
-                backgroundColor: Colors.transparent,
-                selectedIndex: _index,
-                onDestinationSelected: _onDestinationSelected,
-                labelType: NavigationRailLabelType.all,
-                destinations: [
-                  for (var i = 0; i < destinations.length; i++)
-                    NavigationRailDestination(
-                      icon: buildIcon(destinations[i].icon, i),
-                      selectedIcon: buildIcon(destinations[i].selectedIcon, i),
-                      label: Text(destinations[i].label),
-                    ),
-                ],
-              ),
-            Expanded(
-              child: Column(
-                children: [
-                  Expanded(
-                    child: _FadeIndexedStack(
-                      index: _index,
-                      axis: wide ? Axis.vertical : Axis.horizontal,
-                      children: pages,
-                    ),
-                  ),
-                  _MiniPlayerBar(appState: widget.appState),
-                ],
-              ),
-            ),
-          ],
-        ),
         bottomNavigationBar: wide
             ? null
+            : miuix
+            ? mx.MiuixNavigationBar(
+                showDivider: false,
+                children: [
+                  for (var i = 0; i < destinations.length; i++)
+                    mx.MiuixNavigationBarItem(
+                      selected: _index == i,
+                      onPressed: () => _onDestinationSelected(i),
+                      icon: buildIcon(
+                        _index == i
+                            ? destinations[i].selectedIcon
+                            : destinations[i].icon,
+                        i,
+                      ),
+                      label: destinations[i].shortLabel,
+                    ),
+                ],
+              )
             : NavigationBar(
                 selectedIndex: _index,
                 onDestinationSelected: _onDestinationSelected,
@@ -330,55 +478,27 @@ class _MiniPlayerBar extends StatelessWidget {
         final totalMs = player.duration.inMilliseconds > 0
             ? player.duration.inMilliseconds
             : (track != null && track.durationMs > 0 ? track.durationMs : 1);
+        void openPlayer() {
+          final navigator = Navigator.of(context, rootNavigator: true);
+          navigator.push(
+            ArtworkRoute(
+              context: context,
+              builder: (_) => PlayerPage(appState: appState),
+            ),
+          );
+        }
+
+        if (AppUi.isMiuix(context)) {
+          return MiuixPlayerBar(
+            player: player,
+            totalMs: totalMs,
+            openPlayer: openPlayer,
+          );
+        }
         return Material(
           color: scheme.surfaceContainerHigh,
           child: InkWell(
-            onTap: track == null
-                ? null
-                : () {
-                    final navigator = Navigator.of(
-                      context,
-                      rootNavigator: true,
-                    );
-                    if (Theme.of(context).platform == TargetPlatform.android) {
-                      navigator.push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PlayerPage(appState: appState),
-                        ),
-                      );
-                      return;
-                    }
-                    final reduceMotion = MediaQuery.disableAnimationsOf(
-                      context,
-                    );
-                    navigator.push(
-                      PageRouteBuilder<void>(
-                        transitionDuration: reduceMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 330),
-                        reverseTransitionDuration: reduceMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 240),
-                        pageBuilder: (_, animation, secondary) =>
-                            PlayerPage(appState: appState),
-                        transitionsBuilder: (_, animation, secondary, child) {
-                          final progress = animation.drive(
-                            CurveTween(curve: Curves.easeOutCubic),
-                          );
-                          return FadeTransition(
-                            opacity: progress,
-                            child: SlideTransition(
-                              position: Tween(
-                                begin: const Offset(0, .09),
-                                end: Offset.zero,
-                              ).animate(progress),
-                              child: child,
-                            ),
-                          );
-                        },
-                      ),
-                    );
-                  },
+            onTap: track == null ? null : openPlayer,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -411,14 +531,12 @@ class _MiniPlayerBar extends StatelessWidget {
                   child: Row(
                     children: [
                       if (track != null)
-                        Hero(
-                          tag: 'player-art-${track.uniqueKey}',
-                          child: CachedCoverImage(
-                            url: track.coverUrl,
-                            width: 40,
-                            height: 40,
-                            borderRadius: 8,
-                          ),
+                        CachedCoverImage(
+                          heroTag: 'player-art-${track.uniqueKey}',
+                          url: track.coverUrl,
+                          width: 40,
+                          height: 40,
+                          borderRadius: 8,
                         )
                       else
                         Container(
@@ -571,4 +689,23 @@ class _FadeIndexedStackState extends State<_FadeIndexedStack>
       ),
     );
   }
+}
+
+/// Clip selection and the rail's full-width hover/press feedback together.
+class _RailItemClipper extends CustomClipper<Path> {
+  const _RailItemClipper();
+
+  @override
+  Path getClip(Size size) {
+    const radius = mx.MiuixNavigationRailDefaults.expandedItemCornerRadius;
+    final margin = size.width <= 100
+        ? 6.0
+        : mx.MiuixNavigationRailDefaults.expandedItemHorizontalMargin;
+    return const mx.MiuixSquircleBorder(cornerRadius: radius).getOuterPath(
+      Rect.fromLTWH(margin, 2, size.width - margin * 2, size.height - 4),
+    );
+  }
+
+  @override
+  bool shouldReclip(_RailItemClipper oldClipper) => false;
 }

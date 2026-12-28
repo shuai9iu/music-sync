@@ -115,11 +115,22 @@ Future<void> _dragBack(WidgetTester tester, {int edge = 0}) async {
       'swipeEdge': edge,
     }),
   );
+  await _moveBack(tester, .4, edge: edge);
+}
+
+Future<void> _moveBack(
+  WidgetTester tester,
+  double progress, {
+  int edge = 0,
+}) async {
   await _backGesture(
     tester,
     MethodCall('updateBackGestureProgress', {
-      'touchOffset': [edge == 0 ? 110.0 : 265.0, 300.0],
-      'progress': 0.4,
+      'touchOffset': [
+        edge == 0 ? 5 + 265 * progress : 370 - 265 * progress,
+        300.0,
+      ],
+      'progress': progress,
       'swipeEdge': edge,
     }),
   );
@@ -231,14 +242,15 @@ void main() {
 
     await tester.tap(find.text('链接解析'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(_playlist.title));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
     final headerHero = find.byWidgetPredicate(
       (widget) =>
           widget is Hero &&
           widget.tag == ('playlist-art', 'saved', _playlist.uniqueKey),
     );
+    final savedCover = tester.getRect(headerHero);
+    await tester.tap(find.text(_playlist.title));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
     expect(
       find.descendant(of: headerHero, matching: find.byType(ClipRRect)),
       findsNothing,
@@ -277,6 +289,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(playlistTrack), rowPosition);
 
+    final rowCover = tester.getRect(
+      find.descendant(
+        of: find.widgetWithText(TrackTile, _track.title),
+        matching: find.byType(Hero),
+      ),
+    );
     await tester.tap(playlistTrack);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
@@ -290,26 +308,69 @@ void main() {
     await tester.pumpAndSettle();
 
     final playerRoute = ModalRoute.of(tester.element(player))!;
+    final fullCover = tester.getRect(playerHero);
+    Finder shuttle(Finder hero) =>
+        find.byKey(ValueKey(('cover-flight', tester.widget<Hero>(hero).tag)));
+    final flight = shuttle(playerHero);
+    void expectCover(Finder finder, Rect expected) {
+      final rect = tester.getRect(finder);
+      expect(rect.width, closeTo(rect.height, .1));
+      expect(rect.width, closeTo(expected.width, .5));
+      expect((rect.center - expected.center).distance, lessThan(1));
+    }
+
     await _dragBack(tester);
     expect(playerRoute.animation!.value, closeTo(0.6, 0.01));
     expect(playlistRoute.animation!.value, 1);
+    expectCover(flight, Rect.lerp(fullCover, rowCover, .4)!);
+    await _moveBack(tester, .76);
+    expectCover(flight, Rect.lerp(fullCover, rowCover, .76)!);
+    await _moveBack(tester, .32);
+    final reversed = Rect.lerp(fullCover, rowCover, .32)!;
+    expectCover(flight, reversed);
     await _backGesture(tester, const MethodCall('cancelBackGesture'));
+    expectCover(flight, reversed);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(
+      tester.getSize(flight).width,
+      inExclusiveRange(reversed.width, fullCover.width),
+    );
     await tester.pumpAndSettle();
     expect(player, findsOneWidget);
     expect(playerRoute.animation!.value, 1);
 
     await _dragBack(tester, edge: 1);
     await _backGesture(tester, const MethodCall('commitBackGesture'));
+    expectCover(flight, Rect.lerp(fullCover, rowCover, .4)!);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(
+      tester.getSize(flight).width,
+      inExclusiveRange(
+        rowCover.width,
+        Rect.lerp(fullCover, rowCover, .4)!.width,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(player, findsNothing);
     expect(playlist, findsOneWidget);
 
+    final miniCover = tester.getRect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Hero && widget.tag == 'player-art-${_track.uniqueKey}',
+      ),
+    );
     await tester.tap(find.text(_track.title).last);
     await tester.pumpAndSettle();
     final miniPlayerRoute = ModalRoute.of(tester.element(player))!;
+    final miniFlight = shuttle(playerHero);
     await _dragBack(tester);
+    expectCover(miniFlight, Rect.lerp(fullCover, miniCover, .4)!);
     expect(miniPlayerRoute.animation!.value, closeTo(0.6, 0.01));
     expect(playlistRoute.animation!.value, 1);
+    await _moveBack(tester, 1);
+    expectCover(miniFlight, miniCover);
+    expect(miniPlayerRoute.isCurrent, isTrue);
     await _backGesture(tester, const MethodCall('commitBackGesture'));
     await tester.pumpAndSettle();
     expect(player, findsNothing);
@@ -389,8 +450,11 @@ void main() {
     expect(find.byTooltip('取消多选'), findsNothing);
     expect(playlist, findsOneWidget);
 
+    final headerCover = tester.getRect(headerHero);
+    final headerFlight = shuttle(headerHero);
     await _dragBack(tester);
     expect(playlistRoute.animation!.value, closeTo(0.6, 0.01));
+    expectCover(headerFlight, Rect.lerp(headerCover, savedCover, .4)!);
     await _backGesture(tester, const MethodCall('commitBackGesture'));
     await tester.pumpAndSettle();
     expect(playlist, findsNothing);

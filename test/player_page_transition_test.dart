@@ -55,6 +55,7 @@ class _UnavailableSource implements music.MusicPlatformAdapter {
     await waitForRetry;
     throw music.PlatformException('没有 VIP 权限：这首歌需要会员');
   }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -87,71 +88,76 @@ Future<AppState> _createPlayerState(
 }
 
 void main() {
-  testWidgets('playback failure keeps source and retry together on a narrow player', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(320, 568);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('xyz.luan/audioplayers.global'),
-      (_) async => null,
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('xyz.luan/audioplayers.global/events'),
-      (_) async => null,
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('xyz.luan/audioplayers'),
-      (call) async {
-        if (call.method == 'create') {
-          final id = (call.arguments as Map)['playerId'];
-          messenger.setMockMethodCallHandler(
-            MethodChannel('xyz.luan/audioplayers/events/$id'),
-            (_) async => null,
-          );
-        }
-        return null;
-      },
-    );
-    final temp = Directory.systemTemp.createTempSync('player_issue_');
-    addTearDown(() => temp.deleteSync(recursive: true));
-    final source = _UnavailableSource();
-    final state = AppState(
-      configStore: ConfigStore(baseDirectory: temp),
-      registry: PlatformRegistry([source]),
-    );
-    addTearDown(state.dispose);
-    await tester.runAsync(() => state.playerService.playTrack(_track()));
-    await tester.pumpWidget(MaterialApp(home: PlayerPage(appState: state)));
-    await tester.pumpAndSettle();
-    expect(find.text('这首歌需要会员'), findsOneWidget);
-    expect(find.textContaining('测试音乐 ·'), findsOneWidget);
-    expect(find.text('重试'), findsOneWidget);
-    expect(find.byType(WavySeekSlider), findsNothing);
-    await tester.ensureVisible(find.text('重试'));
-    final before = tester.getTopLeft(find.text('这首歌需要会员'));
-    final waiting = Completer<void>();
-    source.waitForRetry = waiting.future;
-    await tester.tap(find.text('重试'));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(state.playerService.isLoading, isTrue);
-    expect(find.byType(WavySeekSlider), findsNothing);
-    expect(tester.getTopLeft(find.text('这首歌需要会员')), before);
-    waiting.complete();
-    for (var i = 0; i < 20 && state.playerService.isLoading; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
-      await tester.pump();
-    }
-    expect(state.playerService.isLoading, isFalse);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('这首歌需要会员'));
-    await tester.tap(find.text('这首歌需要会员'));
-    await tester.pumpAndSettle();
-    expect(find.text('播放失败原因'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'playback failure keeps source and retry together on a narrow player',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('xyz.luan/audioplayers.global'),
+        (_) async => null,
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('xyz.luan/audioplayers.global/events'),
+        (_) async => null,
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('xyz.luan/audioplayers'),
+        (call) async {
+          if (call.method == 'create') {
+            final id = (call.arguments as Map)['playerId'];
+            messenger.setMockMethodCallHandler(
+              MethodChannel('xyz.luan/audioplayers/events/$id'),
+              (_) async => null,
+            );
+          }
+          return null;
+        },
+      );
+      final temp = Directory.systemTemp.createTempSync('player_issue_');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final source = _UnavailableSource();
+      final state = AppState(
+        configStore: ConfigStore(baseDirectory: temp),
+        registry: PlatformRegistry([source]),
+      );
+      addTearDown(state.dispose);
+      await tester.runAsync(() => state.playerService.playTrack(_track()));
+      await tester.pumpWidget(MaterialApp(home: PlayerPage(appState: state)));
+      await tester.pumpAndSettle();
+      expect(find.text('这首歌需要会员'), findsOneWidget);
+      expect(find.textContaining('测试音乐 ·'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.byType(WavySeekSlider), findsNothing);
+      await tester.ensureVisible(find.text('重试'));
+      final before = tester.getTopLeft(find.text('这首歌需要会员'));
+      final waiting = Completer<void>();
+      source.waitForRetry = waiting.future;
+      await tester.tap(find.text('重试'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.playerService.isLoading, isTrue);
+      expect(find.byType(WavySeekSlider), findsNothing);
+      expect(tester.getTopLeft(find.text('这首歌需要会员')), before);
+      waiting.complete();
+      for (var i = 0; i < 20 && state.playerService.isLoading; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump();
+      }
+      expect(state.playerService.isLoading, isFalse);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('这首歌需要会员'));
+      await tester.tap(find.text('这首歌需要会员'));
+      await tester.pumpAndSettle();
+      expect(find.text('播放失败原因'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('compact queue keeps controls reachable and changes order', (
     tester,
@@ -321,6 +327,11 @@ void main() {
   ) async {
     tester.view.physicalSize = const Size(430, 932);
     tester.view.devicePixelRatio = 1;
+    tester.view.systemGestureInsets = const FakeViewPadding(
+      left: 24,
+      right: 24,
+    );
+    addTearDown(tester.view.resetSystemGestureInsets);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -335,6 +346,16 @@ void main() {
 
     final switcher = find.byType(Md3PillSwitcher<int>);
     expect(tester.widget<Md3PillSwitcher<int>>(switcher).selected, 1);
+
+    final y = tester.getCenter(find.byType(PageView)).dy;
+    for (final left in [true, false]) {
+      await tester.dragFrom(
+        Offset(left ? 4 : 426, y),
+        Offset(left ? 320 : -320, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Md3PillSwitcher<int>>(switcher).selected, 1);
+    }
 
     await tester.drag(find.byType(PageView), const Offset(-320, 0));
     await tester.pumpAndSettle();
@@ -360,15 +381,16 @@ void main() {
       ).join('\n'),
     );
     await state.playerService.seek(const Duration(seconds: 32));
-    await tester.pumpWidget(
-      MaterialApp(home: PlayerPage(appState: state)),
-    );
+    await tester.pumpWidget(MaterialApp(home: PlayerPage(appState: state)));
     await tester.pumpAndSettle();
 
     final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
     final switcher = find.byType(Md3PillSwitcher<int>);
     await tester.tap(
-      find.descendant(of: switcher, matching: find.byIcon(Icons.lyrics_rounded)),
+      find.descendant(
+        of: switcher,
+        matching: find.byIcon(Icons.lyrics_rounded),
+      ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 90));

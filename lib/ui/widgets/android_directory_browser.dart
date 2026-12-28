@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import '../../core/services/device_storage.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/utils/file_utils.dart';
+import 'adaptive_controls.dart';
+import 'ui_dialog.dart';
 
 class AndroidDirectoryBrowserDialog extends StatefulWidget {
   const AndroidDirectoryBrowserDialog({super.key, this.initialPath});
@@ -147,9 +149,9 @@ class _AndroidDirectoryBrowserDialogState
       }
       var targetPartition = partitions.first;
       if (partitions.length > 1 && mounted) {
-        final chosen = await showDialog<UsbOtgPartition>(
+        final chosen = await showUiDialog<UsbOtgPartition>(
           context: context,
-          builder: (ctx) => AlertDialog(
+          builder: (ctx) => UiDialog(
             title: const Text('选择 USB 分区'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -162,7 +164,7 @@ class _AndroidDirectoryBrowserDialogState
                       '可用 ${formatBytes(part.freeSpace)} / 共 ${formatBytes(part.capacity)}',
                     ),
                     onTap: () => Navigator.of(ctx).pop(part),
-                  ),
+                  ).forUi(context),
               ],
             ),
           ),
@@ -302,9 +304,9 @@ class _AndroidDirectoryBrowserDialogState
 
   Future<void> _createFolder() async {
     final ctrl = TextEditingController();
-    final name = await showDialog<String>(
+    final name = await showUiDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         title: const Text('新建文件夹'),
         content: TextField(
           controller: ctrl,
@@ -313,7 +315,7 @@ class _AndroidDirectoryBrowserDialogState
             labelText: '文件夹名称',
             hintText: '例如：MP3音乐',
           ),
-        ),
+        ).forUi(context),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
@@ -322,7 +324,7 @@ class _AndroidDirectoryBrowserDialogState
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
             child: const Text('创建'),
-          ),
+          ).forUi(context, primary: true),
         ],
       ),
     );
@@ -370,7 +372,7 @@ class _AndroidDirectoryBrowserDialogState
         .toDouble();
     final browserWidth = math.min(480.0, media.size.width - 32).toDouble();
 
-    return AlertDialog(
+    return UiDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       constraints: BoxConstraints(maxHeight: availableHeight * .88),
       title: Row(
@@ -390,19 +392,19 @@ class _AndroidDirectoryBrowserDialogState
             onPressed: _init,
             tooltip: '刷新设备',
             icon: const Icon(Icons.refresh_rounded),
-          ),
+          ).forUi(context),
           IconButtonM3E(
             size: IconButtonM3ESize.xs,
             onPressed: _createFolder,
             tooltip: '新建文件夹',
             icon: const Icon(Icons.create_new_folder_outlined),
-          ),
+          ).forUi(context),
           IconButtonM3E(
             size: IconButtonM3ESize.xs,
             onPressed: _fallbackToSaf,
             tooltip: '改用系统 SAF（备用）',
             icon: const Icon(Icons.sd_card_outlined),
-          ),
+          ).forUi(context),
         ],
       ),
       content: SizedBox(
@@ -464,7 +466,7 @@ class _AndroidDirectoryBrowserDialogState
                           (_currentPath == r.path ||
                               _currentPath.startsWith('${r.path}/')),
                       onSelected: (_) => _loadDir(r.path),
-                    ),
+                    ).forUi(context),
                     const SizedBox(width: 8),
                   ],
                   for (final dev in _usbDevices) ...[
@@ -484,7 +486,7 @@ class _AndroidDirectoryBrowserDialogState
                         'usb://${dev.vendorId}:${dev.productId}:',
                       ),
                       onSelected: (_) => _openUsbDevice(dev),
-                    ),
+                    ).forUi(context),
                     const SizedBox(width: 8),
                   ],
                 ],
@@ -511,7 +513,7 @@ class _AndroidDirectoryBrowserDialogState
                             size: 18,
                           ),
                           tooltip: '上一级',
-                        ),
+                        ).forUi(context),
                       Expanded(
                         child: Text(
                           _currentPath,
@@ -577,11 +579,7 @@ class _AndroidDirectoryBrowserDialogState
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          LoadingIndicatorM3E(
-                            constraints: BoxConstraints.tight(
-                              const Size(44, 44),
-                            ),
-                          ),
+                          const UiLoadingIndicator(size: 44, expressive: true),
                           if (_authorizingUsb) ...[
                             const SizedBox(height: 12),
                             const Text(
@@ -645,7 +643,7 @@ class _AndroidDirectoryBrowserDialogState
                                       size: 18,
                                     ),
                                     label: const Text('重新授权 USB'),
-                                  )
+                                  ).forUi(context)
                                 else if (isUsb)
                                   FilledButton.tonalIcon(
                                     onPressed: () => _loadDir(_currentPath),
@@ -654,7 +652,7 @@ class _AndroidDirectoryBrowserDialogState
                                       size: 18,
                                     ),
                                     label: const Text('重试连接'),
-                                  ),
+                                  ).forUi(context),
                                 OutlinedButton.icon(
                                   onPressed: _fallbackToSaf,
                                   icon: const Icon(
@@ -662,7 +660,7 @@ class _AndroidDirectoryBrowserDialogState
                                     size: 18,
                                   ),
                                   label: const Text('改用系统 SAF'),
-                                ),
+                                ).forUi(context),
                               ],
                             ),
                           ],
@@ -700,7 +698,7 @@ class _AndroidDirectoryBrowserDialogState
                             size: 18,
                           ),
                           onTap: () => _loadDir(d.path),
-                        );
+                        ).forUi(context);
                       },
                     ),
             ),
@@ -718,7 +716,7 @@ class _AndroidDirectoryBrowserDialogState
               : null,
           icon: const Icon(Icons.check_rounded, size: 18),
           label: const Text('选择此目录'),
-        ),
+        ).forUi(context, primary: true),
       ],
     );
   }

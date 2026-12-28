@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/audio_quality.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/sync_target.dart';
@@ -11,9 +13,11 @@ import '../../core/platform/music_platform.dart';
 import '../../core/services/device_manifest.dart';
 import '../../core/services/device_storage.dart';
 import '../../core/services/platform_storage_service.dart';
+import '../widgets/adaptive_controls.dart';
 import '../widgets/cached_cover_image.dart';
-import '../widgets/device_sync_guide.dart';
 import '../widgets/device_dialog.dart';
+import '../widgets/device_sync_guide.dart';
+import '../widgets/ui_dialog.dart';
 import 'device_library_page.dart';
 
 class SyncManagerScreen extends StatefulWidget {
@@ -49,7 +53,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
     if (!mounted || result.migrated.isEmpty) return [];
     final report = _showAnimatedDialog<void>(
       context: context,
-      builder: (dialog) => AlertDialog(
+      builder: (dialog) => UiDialog(
         icon: const Icon(Icons.task_alt_rounded),
         title: Text('已自动迁移 ${result.migrated.length} 条规则'),
         scrollable: true,
@@ -67,7 +71,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                   subtitle: item.folder.relativePath.isEmpty
                       ? null
                       : Text(item.folder.relativePath),
-                ),
+                ).forUi(context),
               if (result.remaining.isNotEmpty)
                 Text('待匹配：${result.remaining.join('、')}。打开原设备后会再检查。'),
             ],
@@ -77,7 +81,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
           ButtonM3E(
             onPressed: () => Navigator.pop(dialog),
             label: const Text('知道了'),
-          ),
+          ).forUi(context),
         ],
       ),
     );
@@ -153,7 +157,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => PopScope(
           canPop: !saving,
-          child: AlertDialog(
+          child: UiDialog(
             icon: const Icon(Icons.folder_special_outlined),
             title: const Text('同步文件夹设置'),
             content: SizedBox(
@@ -163,50 +167,79 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextFormField(
-                      initialValue: target.name,
-                      onChanged: (value) => folderName = value,
-                      enabled: !saving,
-                      decoration: const InputDecoration(labelText: '文件夹名称'),
-                    ),
-                    const SizedBox(height: 14),
-                    DropdownButtonFormField<DeviceTranscodeFormat>(
-                      initialValue: format,
-                      isExpanded: true,
-                      itemHeight: null,
-                      decoration: const InputDecoration(
-                        labelText: '输出格式',
-                        prefixIcon: Icon(Icons.audio_file_outlined),
+                    if (AppUi.isMiuix(ctx))
+                      MiuixInput(
+                        label: '文件夹名称',
+                        initialValue: target.name,
+                        enabled: !saving,
+                        onChanged: (value) => folderName = value,
+                      )
+                    else
+                      TextFormField(
+                        initialValue: target.name,
+                        onChanged: (value) => folderName = value,
+                        enabled: !saving,
+                        decoration: const InputDecoration(labelText: '文件夹名称'),
                       ),
-                      selectedItemBuilder: (_) => [
-                        for (final item in DeviceTranscodeFormat.values)
-                          Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: Text(
-                              item.bitrate == null
-                                  ? item.label.split('（').first
-                                  : 'MP3 · ${item.bitrate} kbps',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                    const SizedBox(height: 14),
+                    if (AppUi.isMiuix(ctx))
+                      mx.MiuixWindowDropdownPreference(
+                        title: '输出格式',
+                        enabled: !saving,
+                        insideMargin: const EdgeInsets.symmetric(vertical: 12),
+                        summary: format.label,
+                        showValue: false,
+                        items: [
+                          for (final item in DeviceTranscodeFormat.values)
+                            item.label,
+                        ],
+                        selectedIndex: DeviceTranscodeFormat.values.indexOf(
+                          format,
+                        ),
+                        onSelectedIndexChange: (i) => update(
+                          () => format = DeviceTranscodeFormat.values[i],
+                        ),
+                      )
+                    else
+                      DropdownButtonFormField<DeviceTranscodeFormat>(
+                        initialValue: format,
+                        isExpanded: true,
+                        itemHeight: null,
+                        decoration: const InputDecoration(
+                          labelText: '输出格式',
+                          prefixIcon: Icon(Icons.audio_file_outlined),
+                        ),
+                        selectedItemBuilder: (_) => [
+                          for (final item in DeviceTranscodeFormat.values)
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: Text(
+                                item.bitrate == null
+                                    ? item.label.split('（').first
+                                    : 'MP3 · ${item.bitrate} kbps',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                          ),
-                      ],
-                      items: [
-                        for (final item in DeviceTranscodeFormat.values)
-                          DropdownMenuItem(
-                            value: item,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              child: Text(item.label),
+                        ],
+                        items: [
+                          for (final item in DeviceTranscodeFormat.values)
+                            DropdownMenuItem(
+                              value: item,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                child: Text(item.label),
+                              ),
                             ),
-                          ),
-                      ],
-                      onChanged: saving
-                          ? null
-                          : (value) {
-                              if (value != null) update(() => format = value);
-                            },
-                    ),
+                        ],
+                        onChanged: saving
+                            ? null
+                            : (value) {
+                                if (value != null) update(() => format = value);
+                              },
+                      ),
                     const SizedBox(height: 14),
                     if (addPlaylist)
                       ListTile(
@@ -215,7 +248,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                         title: Text(
                           '新增 ${playlists.length - target.boundPlaylists.length} 个歌单',
                         ),
-                      ),
+                      ).forUi(context),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.lyrics_outlined),
@@ -225,7 +258,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                           : (value) => update(() => downloadLyrics = value),
                       title: const Text('下载 LRC 歌词'),
                       subtitle: const Text('保存为同名文件，删除同步歌曲时一起清理'),
-                    ),
+                    ).forUi(context),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.auto_delete_outlined),
@@ -235,7 +268,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                           : (value) => update(() => deleteOrphaned = value),
                       title: const Text('清理已移出歌单的歌曲'),
                       subtitle: const Text('只清理此文件夹同步过的歌曲'),
-                    ),
+                    ).forUi(context),
                     if (document.schema < DeviceManifest.version &&
                         document.data.isNotEmpty)
                       const Text('保存将升级设备清单并备份旧文件。旧版应用再次同步可能丢失新版字段。'),
@@ -246,7 +279,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                           color: Theme.of(ctx).colorScheme.error,
                         ),
                       ),
-                    if (saving) const LinearProgressIndicator(),
+                    if (saving) const LinearProgressIndicator().forUi(context),
                   ],
                 ),
               ),
@@ -291,7 +324,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                         }
                       },
                 child: const Text('保存设置'),
-              ),
+              ).forUi(context, primary: true),
             ],
           ),
         ),
@@ -395,7 +428,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
               ? (size.height * 0.68).clamp(440.0, 620.0)
               : (size.height * 0.62).clamp(340.0, 480.0);
 
-          return AlertDialog(
+          return UiDialog(
             insetPadding: const EdgeInsets.symmetric(
               horizontal: 24,
               vertical: 20,
@@ -415,12 +448,17 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                       });
                     },
                     icon: const Icon(Icons.refresh_rounded, size: 20),
-                  ),
+                  ).forUi(context),
               ],
             ),
             content: SizedBox(
               width: pickerW,
-              height: pickerH,
+              height:
+                  AppUi.isMiuix(ctx) &&
+                      loggedAdapters.isEmpty &&
+                      bookmarked.isNotEmpty
+                  ? (bookmarked.length * 68.0 + 56).clamp(100.0, pickerH)
+                  : pickerH,
               child: loggedAdapters.isEmpty && bookmarked.isEmpty
                   ? const Center(
                       child: Text('请先在“设置 → 平台账号”登录平台，或在“发现下载 → 链接解析”中收藏歌单'),
@@ -440,7 +478,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                   selected: activeFilter == 'all',
                                   onSelected: (_) =>
                                       setModalState(() => activeFilter = 'all'),
-                                ),
+                                ).forUi(context),
                                 const SizedBox(width: 8),
                                 if (bookmarked.isNotEmpty) ...[
                                   ChoiceChip(
@@ -455,20 +493,14 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                     onSelected: (_) => setModalState(
                                       () => activeFilter = 'bookmarked',
                                     ),
-                                  ),
+                                  ).forUi(context),
                                   const SizedBox(width: 8),
                                 ],
                                 for (final a in loggedAdapters) ...[
                                   ChoiceChip(
                                     showCheckmark: false,
                                     avatar: loadingPlatforms.contains(a.id)
-                                        ? const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
+                                        ? const UiLoadingIndicator(size: 14)
                                         : Icon(
                                             a.icon,
                                             size: 16,
@@ -479,7 +511,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                     onSelected: (_) => setModalState(
                                       () => activeFilter = a.id,
                                     ),
-                                  ),
+                                  ).forUi(context),
                                   const SizedBox(width: 8),
                                 ],
                               ],
@@ -564,8 +596,10 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                           }
                                         });
                                       },
-                                    ),
-                                  const Divider(height: 12),
+                                    ).forUi(context),
+                                  if (!AppUi.isMiuix(ctx) ||
+                                      visibleAdapters.isNotEmpty)
+                                    const Divider(height: 12),
                                 ],
                                 for (final a in visibleAdapters) ...[
                                   Padding(
@@ -591,13 +625,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                         ),
                                         const SizedBox(width: 8),
                                         if (loadingPlatforms.contains(a.id))
-                                          const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
+                                          const UiLoadingIndicator(size: 14)
                                         else
                                           Text(
                                             '${(_playlistCache[a.id] ?? const []).length} 个',
@@ -738,7 +766,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                                                         }
                                                       });
                                                     },
-                                                  ),
+                                                  ).forUi(context),
                                               ],
                                             ),
                                     ),
@@ -767,7 +795,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                   );
                 },
                 child: const Text('确定'),
-              ),
+              ).forUi(context, primary: true),
             ],
           );
         },
@@ -808,6 +836,67 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
         ),
       );
     }
+    if (AppUi.isMiuix(context)) {
+      final c = mx.MiuixTheme.of(context).colors;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const MiuixPageTitle('随身听同步'),
+          mx.MiuixCard(
+            insideMargin: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+            child: Column(
+              children: [
+                mx.MiuixIcon(
+                  vector: mx.MiuixIcons.os4.recordingTape,
+                  size: 56,
+                  tint: c.primary,
+                ),
+                const SizedBox(height: 16),
+                const mx.MiuixText(
+                  '连接随身听或 U 盘',
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                ),
+                const SizedBox(height: 8),
+                mx.MiuixText(
+                  '选择设备或文件夹，浏览音乐并同步歌单',
+                  fontSize: 14,
+                  color: c.onSurfaceVariantSummary,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: mx.MiuixTextButton(
+                      '打开随身听',
+                      minHeight: 46,
+                      cornerRadius: 24,
+                      colors: mx.MiuixButtonDefaults.buttonColorsPrimary(
+                        context,
+                      ),
+                      onPressed: _opening ? null : _openDevice,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          mx.MiuixCard(
+            child: mx.MiuixArrowPreference(
+              title: '使用说明',
+              startAction: mx.MiuixIcon(
+                vector: mx.MiuixIcons.os4.help,
+                size: 22,
+              ),
+              onClick: _showGuide,
+            ),
+          ),
+        ],
+      );
+    }
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -842,20 +931,20 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                         icon: const Icon(Icons.folder_open_rounded),
                         label: const Text('打开随身听'),
                         size: ButtonM3ESize.md,
-                      ),
+                      ).forUi(context),
                       ButtonM3E(
                         style: ButtonM3EStyle.tonal,
                         onPressed: _showGuide,
                         icon: const Icon(Icons.help_outline_rounded),
                         label: const Text('使用说明'),
                         size: ButtonM3ESize.md,
-                      ),
+                      ).forUi(context),
                     ],
                   ),
                 ],
               ),
             ),
-          ),
+          ).forUi(context),
         ),
       ),
     );

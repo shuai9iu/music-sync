@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:m3e_collection/m3e_collection.dart';
+
+import '../../app/ui_style.dart';
+import 'adaptive_controls.dart';
+import 'ui_dialog.dart';
 
 typedef AudioFallbackSelection = ({List<String>? sourceIds});
 
@@ -47,7 +52,14 @@ class _AudioFallbackSourcesDialogState
       ..._enabled,
       ...widget.platforms.keys.where((id) => !_enabled.contains(id)),
     ];
-    return AlertDialog(
+    final miuix = AppUi.isMiuix(context);
+    void restore() => setState(() {
+      _useDefaults = true;
+      _enabled
+        ..clear()
+        ..addAll(widget.platforms.keys);
+    });
+    return UiDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       icon: const Icon(Icons.low_priority_rounded),
       title: const Text('自定义备用音源'),
@@ -66,6 +78,27 @@ class _AudioFallbackSourcesDialogState
             const SizedBox(height: 12),
             for (final id in order)
               _platformRow(id, widget.platforms[id]!, _enabled.indexOf(id)),
+            if (miuix)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: mx.MiuixPressable(
+                  onPressed: _useDefaults ? null : restore,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 10,
+                      horizontal: 4,
+                    ),
+                    child: mx.MiuixText(
+                      '恢复默认',
+                      fontSize: 14,
+                      color: _useDefaults
+                          ? theme.colorScheme.onSurfaceVariant
+                          : theme.colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ),
             if (_enabled.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -80,17 +113,11 @@ class _AudioFallbackSourcesDialogState
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: _useDefaults
-              ? null
-              : () => setState(() {
-                  _useDefaults = true;
-                  _enabled
-                    ..clear()
-                    ..addAll(widget.platforms.keys);
-                }),
-          child: const Text('恢复默认'),
-        ),
+        if (!miuix)
+          TextButton(
+            onPressed: _useDefaults ? null : restore,
+            child: const Text('恢复默认'),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
@@ -100,13 +127,52 @@ class _AudioFallbackSourcesDialogState
             sourceIds: _useDefaults ? null : List.unmodifiable(_enabled),
           )),
           label: const Text('保存'),
-        ),
+        ).forUi(context),
       ],
     );
   }
 
   Widget _platformRow(String id, String label, int index) {
     final enabled = index >= 0;
+    if (AppUi.isMiuix(context)) {
+      final colors = mx.MiuixTheme.of(context).colors;
+      Widget moveButton(bool up) {
+        final to = up ? index - 1 : index + 1;
+        final canMove = to >= 0 && to < _enabled.length;
+        return Tooltip(
+          message: '${up ? "上移" : "下移"}$label',
+          child: mx.MiuixIconButton(
+            onPressed: canMove ? () => _move(index, to) : null,
+            child: RotatedBox(
+              quarterTurns: up ? 3 : 1,
+              child: mx.MiuixIcon(
+                vector: mx.MiuixIcons.os4.chevronForward,
+                size: 18,
+                tint: canMove ? colors.onSurface : colors.disabledOnSurface,
+              ),
+            ),
+          ),
+        );
+      }
+
+      return Row(
+        key: ValueKey(id),
+        children: [
+          Expanded(
+            child: mx.MiuixCheckboxPreference(
+              title: label,
+              value: enabled,
+              onChanged: (_) => _toggle(id),
+              insideMargin: const EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: 8,
+              ),
+            ),
+          ),
+          if (enabled) ...[moveButton(true), moveButton(false)],
+        ],
+      );
+    }
     return Row(
       key: ValueKey(id),
       children: [
@@ -114,7 +180,7 @@ class _AudioFallbackSourcesDialogState
           value: enabled,
           semanticLabel: label,
           onChanged: (_) => _toggle(id),
-        ),
+        ).forUi(context),
         Expanded(
           child: InkWell(
             onTap: () => _toggle(id),

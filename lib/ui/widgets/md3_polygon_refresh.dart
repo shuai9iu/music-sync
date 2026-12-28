@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart' as mx;
+
+import '../../app/ui_style.dart';
 
 class Md3PolygonRefreshIndicator extends StatefulWidget {
   const Md3PolygonRefreshIndicator({
@@ -21,6 +24,17 @@ class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   RefreshIndicatorStatus? _status;
+  bool _refreshing = false;
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await widget.onRefresh();
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
 
   @override
   void initState() {
@@ -46,6 +60,19 @@ class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (AppUi.isMiuix(context)) {
+      return mx.MiuixPullToRefresh(
+        isRefreshing: _refreshing,
+        onRefresh: _refresh,
+        color: scheme.primary,
+        refreshTexts: const ['下拉刷新', '松开刷新', '正在刷新…', '刷新完成'],
+        refreshTextStyle: TextStyle(
+          color: scheme.onSurfaceVariant,
+          fontSize: 14,
+        ),
+        child: widget.child,
+      );
+    }
     return Stack(
       children: [
         RefreshIndicator.noSpinner(
@@ -115,10 +142,7 @@ class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
 }
 
 class _Md3PolygonPainter extends CustomPainter {
-  _Md3PolygonPainter({
-    required this.progress,
-    required this.color,
-  });
+  _Md3PolygonPainter({required this.progress, required this.color});
 
   final double progress;
   final Color color;

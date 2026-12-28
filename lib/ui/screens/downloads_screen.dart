@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:m3e_collection/m3e_collection.dart';
 
 import '../../app/app_state.dart';
+import '../../app/ui_style.dart';
 import '../../core/models/download_task.dart';
 import '../../core/services/download_manager.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/utils/file_utils.dart';
+import '../widgets/adaptive_controls.dart';
+import '../widgets/ui_dialog.dart';
 
 enum _DownloadAction { details, openFile, openFolder, repairMetadata, delete }
 
@@ -103,10 +106,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
     bool? deleteFiles = false;
     if (hasFiles) {
-      final action = await showDialog<String>(
+      final action = await showUiDialog<String>(
         context: context,
         animationStyle: _dialogMotion(context),
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => UiDialog(
           title: Text('删除选中的 ${selected.length} 项'),
           content: const Text('是否同时删除已下载到本地的音频文件？'),
           actions: [
@@ -117,11 +120,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             OutlinedButton(
               onPressed: () => Navigator.of(ctx).pop('record'),
               child: const Text('仅移除记录'),
-            ),
+            ).forUi(context),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop('file'),
               child: const Text('连同文件删除'),
-            ),
+            ).forUi(context, primary: true),
           ],
         ),
       );
@@ -156,6 +159,14 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
     return Column(
       children: [
+        if (AppUi.isMiuix(context))
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: MiuixPageTitle('下载队列'),
+            ),
+          ),
         _resizeWithMotion(
           reduceMotion: reduceMotion,
           child: Padding(
@@ -248,17 +259,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               size: 18,
                             ),
                             label: const Text('开始'),
-                          ),
+                          ).forUi(context),
                           FilledButton.tonalIcon(
                             onPressed: () => _batchPause(dm, tasks),
                             icon: const Icon(Icons.pause_rounded, size: 18),
                             label: const Text('暂停'),
-                          ),
+                          ).forUi(context),
                           FilledButton.tonalIcon(
                             onPressed: () => _batchCancel(dm, tasks),
                             icon: const Icon(Icons.cancel_outlined, size: 18),
                             label: const Text('取消'),
-                          ),
+                          ).forUi(context),
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
                               backgroundColor: scheme.errorContainer,
@@ -274,7 +285,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         ],
                       ),
                     ),
-                  ),
+                  ).forUi(context),
                 )
               : const SizedBox.shrink(),
         ),
@@ -445,7 +456,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                             value: selected,
                             semanticLabel: '选择 ${task.track.title}',
                             onChanged: (_) => _toggleSelection(task.id),
-                          ),
+                          ).forUi(context),
                         ),
                       ),
                       Expanded(
@@ -522,7 +533,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               shape: reduceMotion
                                   ? ProgressM3EShape.flat
                                   : ProgressM3EShape.wavy,
-                            )
+                            ).forUi(context)
                           : TweenAnimationBuilder<double>(
                               tween: Tween(begin: 0, end: progress),
                               duration: const Duration(milliseconds: 240),
@@ -531,7 +542,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                   LinearProgressIndicatorM3E(
                                     value: value,
                                     size: LinearProgressM3ESize.s,
-                                  ),
+                                  ).forUi(context),
                             ),
                     ),
                   ],
@@ -555,7 +566,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ),
             ),
           ),
-        ),
+        ).forUi(context),
       ),
     );
   }
@@ -599,27 +610,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       ),
     ];
 
-    return PopupMenuButton<_DownloadAction>(
+    return UiActionMenu<_DownloadAction>(
       tooltip: '下载操作',
-      icon: const Icon(Icons.more_vert_rounded),
+      items: items,
+      animationStyle: _dialogMotion(context),
       position: PopupMenuPosition.under,
-      popUpAnimationStyle: _dialogMotion(context),
-      itemBuilder: (_) => [
-        for (final item in items)
-          PopupMenuItem(
-            value: item.action,
-            enabled:
-                item.action != _DownloadAction.repairMetadata ||
-                !task.repairingMetadata,
-            child: Row(
-              children: [
-                Icon(item.icon, size: 20),
-                const SizedBox(width: 12),
-                Flexible(child: Text(item.label)),
-              ],
-            ),
-          ),
-      ],
+      itemEnabled: (action) =>
+          action != _DownloadAction.repairMetadata || !task.repairingMetadata,
       onSelected: (action) async {
         switch (action) {
           case _DownloadAction.details:
@@ -655,10 +652,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       await dm.removeTask(task.id);
       return;
     }
-    final action = await showDialog<String>(
+    final action = await showUiDialog<String>(
       context: context,
       animationStyle: _dialogMotion(context),
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => UiDialog(
         title: const Text('删除下载项'),
         content: Text('要如何处理「${task.track.title}」？'),
         actions: [
@@ -669,11 +666,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           OutlinedButton(
             onPressed: () => Navigator.of(ctx).pop('record'),
             child: const Text('仅移除记录'),
-          ),
+          ).forUi(context),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop('file'),
             child: const Text('连同文件删除'),
-          ),
+          ).forUi(context, primary: true),
         ],
       ),
     );
@@ -768,12 +765,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       for (final entry in task.fallbackNotes.entries)
         (label: _platformName(entry.key), value: entry.value),
     ];
-    return showDialog<void>(
+    return showUiDialog<void>(
       context: context,
       animationStyle: _dialogMotion(context),
       builder: (context) {
         final theme = Theme.of(context);
-        return AlertDialog(
+        return UiDialog(
           icon: const Icon(Icons.download_rounded),
           title: Text(task.track.title),
           scrollable: true,
