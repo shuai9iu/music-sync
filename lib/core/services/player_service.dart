@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -17,6 +16,7 @@ import '../utils/audio_integrity.dart';
 import 'device_audio.dart';
 import 'platform_storage_service.dart';
 import 'song_metadata.dart';
+import 'lrc_codec.dart';
 import '../models/track.dart';
 import '../platform/music_platform.dart';
 import '../platform/platform_registry.dart';
@@ -498,7 +498,9 @@ class PlayerService extends ChangeNotifier {
     final name = '${p.basenameWithoutExtension(audio.name)}.lrc';
     try {
       final bytes = await audio.folder.readRange(name, 0, 512 * 1024);
-      if (bytes != null) lyrics = SongMetadataSources.lrc(utf8.decode(bytes));
+      if (bytes != null) {
+        lyrics = SongMetadataSources.lrc(LrcCodec.decode(bytes));
+      }
     } catch (_) {
       // Browsing a missing or unreadable sidecar does not interrupt audio.
     }

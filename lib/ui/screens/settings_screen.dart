@@ -34,6 +34,58 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  Future<void> _showBackStatus() async {
+    Map? data;
+    try {
+      data = await PlatformStorageService.deviceCall<Map>(
+        'backGestureStatus',
+        {},
+      );
+    } on PlatformException {
+      // The activity might be restarting.
+    } on MissingPluginException {
+      // An older runner does not expose diagnostics.
+    }
+    if (!mounted) return;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final updates = data?['updates'] as int? ?? 0;
+    final peak = data?['peak'] as int? ?? 0;
+    final detail = switch (data?['result']) {
+      'none' => '本次启动尚未收到系统返回事件。请进入播放页，从屏幕边缘慢慢滑动返回，再查看这里。',
+      'button' => '上次收到的是普通返回，没有滑动进度。若使用了侧滑，请检查系统的手势导航和动画设置。',
+      'commit' || 'cancel' || 'started' => [
+        if (updates == 0 || peak == 0)
+          '系统未提供有效滑动进度，无法跟手预览。'
+        else
+          '收到 $updates 次系统进度，最大进度 $peak%。${data?['result'] == 'cancel' ? '手势已取消。' : ''}',
+        if (data?['delayed'] == true) '首个事件缺少有效起点，已等待后续进度。',
+      ].join('\n'),
+      _ => '暂时无法读取系统返回事件。',
+    };
+    await showUiDialog<void>(
+      context: context,
+      builder: (ctx) => UiDialog(
+        title: const Text('返回手势诊断'),
+        content: SingleChildScrollView(
+          child: Text(
+            [
+              if (reduced) '系统已要求减少动画，封面过渡已关闭。',
+              if ((data?['sdk'] as int? ?? 34) < 34)
+                '系统需要 Android 14 或更高版本才能提供应用内返回进度。',
+              detail,
+            ].join('\n\n'),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('知道了'),
+          ).forUi(ctx, primary: true),
+        ],
+      ),
+    );
+  }
+
   static const List<AudioQuality> _allowedQualities = [
     AudioQuality.hires,
     AudioQuality.lossless,
@@ -804,6 +856,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ),
+            if (!kIsWeb && Platform.isAndroid)
+              ListTile(
+                leading: miuix
+                    ? miuixIcon(const Icon(Icons.swipe_outlined))
+                    : const Icon(Icons.swipe_outlined),
+                title: const Text('返回手势诊断'),
+                subtitle: const Text('查看上次侧滑时系统是否传回进度'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _showBackStatus,
+              ).forUi(context),
             ListTile(
               leading: miuix
                   ? miuixIcon(const Icon(Icons.bug_report_outlined))

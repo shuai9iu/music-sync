@@ -150,6 +150,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
     var format = target.format;
     var deleteOrphaned = target.deleteOrphanedOnDevice;
     var downloadLyrics = target.downloadLyrics;
+    var lrcEncoding = target.lrcEncoding;
     var saving = false;
     String? error;
     final saved = await _showAnimatedDialog<bool>(
@@ -259,6 +260,52 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                       title: const Text('下载 LRC 歌词'),
                       subtitle: const Text('保存为同名文件，删除同步歌曲时一起清理'),
                     ).forUi(context),
+                    if (downloadLyrics) ...[
+                      if (AppUi.isMiuix(ctx))
+                        mx.MiuixWindowDropdownPreference(
+                          title: 'LRC 歌词编码',
+                          enabled: !saving,
+                          insideMargin: const EdgeInsets.symmetric(
+                            vertical: 12,
+                          ),
+                          summary: lrcEncoding.label,
+                          showValue: false,
+                          items: [
+                            for (final item in LrcEncoding.values) item.label,
+                          ],
+                          selectedIndex: lrcEncoding.index,
+                          onSelectedIndexChange: (i) =>
+                              update(() => lrcEncoding = LrcEncoding.values[i]),
+                        )
+                      else
+                        DropdownButtonFormField<LrcEncoding>(
+                          initialValue: lrcEncoding,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'LRC 歌词编码',
+                          ),
+                          items: [
+                            for (final item in LrcEncoding.values)
+                              DropdownMenuItem(
+                                value: item,
+                                child: Text(item.label),
+                              ),
+                          ],
+                          onChanged: saving
+                              ? null
+                              : (value) {
+                                  if (value != null) {
+                                    update(() => lrcEncoding = value);
+                                  }
+                                },
+                        ),
+                      Text(
+                        lrcEncoding == LrcEncoding.gbk
+                            ? '适用于部分老式中文播放器。不支持的字符会导致该首歌词跳过。'
+                            : '若随身听显示乱码，可更换编码后同步。只转换本应用写入且未经修改的歌词。',
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ],
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.auto_delete_outlined),
@@ -310,6 +357,7 @@ class SyncManagerScreenState extends State<SyncManagerScreen> {
                               boundPlaylists: playlists,
                               deleteOrphanedOnDevice: deleteOrphaned,
                               downloadLyrics: downloadLyrics,
+                              lrcEncoding: lrcEncoding,
                             ),
                             document,
                             storage: folder,

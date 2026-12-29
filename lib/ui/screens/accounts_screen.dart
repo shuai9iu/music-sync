@@ -35,6 +35,7 @@ class AccountsScreen extends StatefulWidget {
 class _AccountsScreenState extends State<AccountsScreen> {
   final Map<String, _PlatformProbeResult> _probes = {};
   bool _probingAll = false;
+  bool _pulling = false;
   String? _expandedId;
 
   @override
@@ -73,9 +74,12 @@ class _AccountsScreenState extends State<AccountsScreen> {
     }
   }
 
-  Future<void> _refreshAndProbeAll() async {
+  Future<void> _refreshAndProbeAll({bool pulling = false}) async {
     if (!mounted || _probingAll) return;
-    setState(() => _probingAll = true);
+    setState(() {
+      _probingAll = true;
+      _pulling = pulling;
+    });
     try {
       await Future.wait(widget.appState.registry.all.map(_probeOne));
       await widget.appState.persistSessions();
@@ -180,7 +184,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
           appBar: AppBar(
             title: const Text('平台账号'),
             actions: [
-              if (_probingAll)
+              if (_probingAll && !_pulling)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: miuix
@@ -193,7 +197,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
               else
                 IconButton(
                   tooltip: '刷新并检测所有平台',
-                  onPressed: _refreshAndProbeAll,
+                  onPressed: _probingAll ? null : _refreshAndProbeAll,
                   icon: const Icon(Icons.refresh_rounded),
                 ).forUi(context),
             ],
@@ -203,7 +207,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
                 child: Md3PolygonRefreshIndicator(
-                  onRefresh: _refreshAndProbeAll,
+                  onRefresh: () => _refreshAndProbeAll(pulling: true),
+                  failed: () => _probes.values.any((p) => p.probeError != null),
                   child: ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),

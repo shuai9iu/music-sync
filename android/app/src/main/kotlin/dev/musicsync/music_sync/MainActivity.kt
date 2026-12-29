@@ -11,6 +11,8 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.window.BackEvent
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -30,6 +32,70 @@ class MainActivity : FlutterActivity() {
         private const val REQ_LEGACY_PERM = 4102
         private const val REQ_SAF_TREE = 4103
         private const val SAF_LISTING_TTL_MS = 1500L
+    }
+
+    // Keep only counts for the most recent interaction. No coordinates or
+    // identifying data leave the activity.
+    private var backResult = "none"
+    private var progressCount = 0
+    private var peakProgress = 0f
+    private var forwardedStart = false
+    private var delayedStart = false
+
+    private fun resetBack(result: String) {
+        backResult = result
+        progressCount = 0
+        peakProgress = 0f
+        forwardedStart = false
+        delayedStart = false
+    }
+
+    @RequiresApi(34)
+    override fun startBackGesture(backEvent: BackEvent) {
+        resetBack("started")
+        // Flutter treats a zero origin at progress 0 as a hardware button
+        // and drops all later progress. Wait for a usable system sample.
+        delayedStart = backEvent.progress == 0f &&
+            (backEvent.touchX.isNaN() || backEvent.touchY.isNaN() ||
+                (backEvent.touchX == 0f && backEvent.touchY == 0f))
+        if (!delayedStart) {
+            super.startBackGesture(backEvent)
+            forwardedStart = true
+        }
+    }
+
+    @RequiresApi(34)
+    override fun updateBackGestureProgress(backEvent: BackEvent) {
+        if (backResult != "started") resetBack("started")
+        progressCount++
+        peakProgress = maxOf(peakProgress, backEvent.progress)
+        if (!forwardedStart) {
+            if (backEvent.progress <= 0f) return
+            delayedStart = true
+            super.startBackGesture(backEvent)
+            forwardedStart = true
+        }
+        super.updateBackGestureProgress(backEvent)
+    }
+
+    @RequiresApi(34)
+    override fun commitBackGesture() {
+        if (backResult != "started") resetBack("commit")
+        backResult = "commit"
+        // With no start, Flutter falls back to normal route pop.
+        super.commitBackGesture()
+    }
+
+    @RequiresApi(34)
+    override fun cancelBackGesture() {
+        backResult = "cancel"
+        super.cancelBackGesture()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onBackPressed() {
+        resetBack("button")
+        super.onBackPressed()
     }
 
     private var pendingPermResult: MethodChannel.Result? = null
@@ -62,6 +128,13 @@ class MainActivity : FlutterActivity() {
                     report
                 }
                 when (call.method) {
+                    "backGestureStatus" -> result.success(mapOf(
+                        "sdk" to Build.VERSION.SDK_INT,
+                        "result" to backResult,
+                        "updates" to progressCount,
+                        "peak" to (peakProgress * 100).toInt(),
+                        "delayed" to delayedStart,
+                    ))
                     "auditAudio" -> {
                         val id = call.argument<Number>("id")!!.toLong()
                         val path = call.argument<String>("path").orEmpty()

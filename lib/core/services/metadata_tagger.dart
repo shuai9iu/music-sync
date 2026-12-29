@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -7,11 +6,11 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
-import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/track.dart';
 import '../models/sync_target.dart';
+import 'cover_cache_service.dart';
 
 class MetadataTagger {
   static Uint8List? _portableCover(Uint8List bytes) {
@@ -188,22 +187,39 @@ class MetadataTagger {
     };
   }
 
-  static Dio _directDio() {
-    final client = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 12),
-        responseType: ResponseType.bytes,
-      ),
+  static Future<Uint8List?> _readCover(String url, Dio? dio) async {
+    if (dio == null) return CoverCacheService.instance.fetchCover(url);
+    final response = await dio.get<List<int>>(
+      url,
+      options: Options(responseType: ResponseType.bytes),
     );
-    if (!kIsWeb && client.httpClientAdapter is IOHttpClientAdapter) {
-      (client.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
-        final http = HttpClient();
-        http.findProxy = (_) => 'DIRECT';
-        return http;
-      };
+    final bytes = response.data;
+    return bytes == null ? null : Uint8List.fromList(bytes);
+  }
+
+  static Future<Uint8List?> _loadCover(
+    String raw,
+    Dio? dio,
+    SyncCancelToken? token,
+  ) async {
+    for (final url in {CoverCacheService.thumbnailUrl(raw), raw}) {
+      token?.throwIfCancelled();
+      try {
+        final request = _readCover(url, dio);
+        final bytes = await (token?.waitFor(request) ?? request);
+        if (bytes == null || bytes.length < 4 || bytes.length > 6 * 1024 * 1024) {
+          continue;
+        }
+        // Decode before embedding: a CDN can return HTML or WebP for a JPG URL.
+        final image = await compute(_portableCover, bytes);
+        if (image != null) return image;
+      } on SyncCancelledException {
+        rethrow;
+      } catch (_) {
+        // Fall through to the original URL. Text tags remain independent.
+      }
     }
-    return client;
+    return null;
   }
 
   static Future<void> embedMetadata({
@@ -222,56 +238,17 @@ class MetadataTagger {
 
     final file = File(filePath);
     if (!await file.exists()) return;
-    final bytes = await file.readAsBytes();
-    final missing = fillMissingOnly ? missingFields(bytes, extension) : null;
-
-    Uint8List? coverBytes;
-    var coverMime = 'image/jpeg';
-    if (track.coverUrl?.isNotEmpty == true &&
-        (missing == null || missing.contains('cover'))) {
-      final requestCancellation = cancelToken == null ? null : CancelToken();
-      if (requestCancellation != null) {
-        unawaited(
-          cancelToken!.whenCancelled.then((_) => requestCancellation.cancel()),
-        );
-      }
-      try {
-        final client = dio ?? _directDio();
-        try {
-          final resp = await client.get<List<int>>(
-            track.coverUrl!,
-            cancelToken: requestCancellation,
-          );
-          final image = resp.data;
-          if (image != null &&
-              image.length >= 4 &&
-              image.length <= 6 * 1024 * 1024) {
-            if (image[0] == 0xff && image[1] == 0xd8 && image[2] == 0xff) {
-              coverBytes = Uint8List.fromList(image);
-            } else if (image[0] == 0x89 &&
-                image[1] == 0x50 &&
-                image[2] == 0x4e &&
-                image[3] == 0x47) {
-              coverMime = 'image/png';
-              coverBytes = Uint8List.fromList(image);
-            }
-            if (coverBytes != null) {
-              final portable = await compute(_portableCover, coverBytes);
-              if (portable != null) {
-                coverBytes = portable;
-                coverMime = 'image/jpeg';
-              }
-            }
-          }
-        } finally {
-          if (dio == null) client.close();
-        }
-      } catch (_) {
-        // Cover download is best-effort.
-      }
-    }
-
+    final coverUrl = track.coverUrl?.trim() ?? '';
+    final needCover =
+        coverUrl.isNotEmpty &&
+        (!fillMissingOnly || (await missingFileFields(file)).contains('cover'));
+    final coverBytes = needCover
+        ? await _loadCover(coverUrl, dio, cancelToken)
+        : null;
+    const coverMime = 'image/jpeg';
     cancelToken?.throwIfCancelled();
+    // Don't hold whole tracks in memory while waiting on slow artwork hosts.
+    final bytes = await file.readAsBytes();
     Uint8List? updated;
     if (lower.endsWith('.mp3')) {
       updated = _tagMp3(

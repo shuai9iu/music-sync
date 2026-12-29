@@ -24,6 +24,7 @@ import 'metadata_tagger.dart';
 import 'local_audio_index.dart';
 import 'platform_storage_service.dart';
 import 'song_metadata.dart';
+import 'lrc_codec.dart';
 import 'transfer_signal.dart';
 
 import 'sync_plan.dart';
@@ -116,6 +117,7 @@ class DeviceSyncService {
           .toList(),
       deleteOrphanedOnDevice: data['delete_orphaned'] == true,
       downloadLyrics: data['download_lyrics'] == true,
+      lrcEncoding: LrcEncoding.fromId(data['lrc_encoding']),
     );
   }
 
@@ -153,16 +155,124 @@ class DeviceSyncService {
     Map<String, dynamic> tracks,
     Map<String, String> renamed,
     Set<String> files,
+    LrcEncoding encoding,
   ) {
     final record = tracks[key];
     if (record is! Map) return false;
     final audio = renamed[key] ?? record['filename']?.toString();
     if (audio == null || !files.contains(audio.toLowerCase())) return false;
     final name = _sidecarName(audio);
-    return !files.contains(name.toLowerCase()) &&
-        (!_checkedRecently(record['lyrics_checked_at']) ||
-            record['lyrics_file'] is Map ||
-            renamed.containsKey(key));
+    if (files.contains(name.toLowerCase())) {
+      final owned = record['lyrics_file'];
+      return owned is Map &&
+          owned['filename'] == name &&
+          owned['sha256'] is String &&
+          owned['encoding'] != encoding.name;
+    }
+    return (!_checkedRecently(record['lyrics_checked_at']) ||
+        record['lyrics_file'] is Map ||
+        renamed.containsKey(key));
+  }
+
+  // Only migrate a verified, app-owned sidecar. No music or lyrics request is
+  // required. Keep the old bytes until publication and readback both succeed.
+  static Future<bool> _convertOwnedLyrics({
+    required DeviceFolder folder,
+    required Directory staging,
+    required String name,
+    required Map record,
+    required LrcEncoding encoding,
+    SyncCancelToken? cancelToken,
+  }) async {
+    final old = record['lyrics_file'];
+    if (old is! Map ||
+        old['filename'] != name ||
+        old['encoding'] == encoding.name ||
+        old['sha256'] is! String) {
+      return false;
+    }
+    final size = await folder.size(name);
+    if (size == null || size <= 0 || size > 512 * 1024) return false;
+    final input = await folder.readRange(name, 0, size + 1);
+    if (input == null || input.length != size) return false;
+    if (size != old['size'] ||
+        sha256.convert(input).toString() != old['sha256']) {
+      // A manually edited sidecar no longer belongs to this sync job.
+      record.remove('lyrics_file');
+      return false;
+    }
+    final text = LrcCodec.decode(
+      input,
+      encoding: LrcEncoding.fromId(old['encoding']),
+    );
+    final bytes = LrcCodec.encode(text, encoding);
+    final digest = sha256.convert(bytes).toString();
+    if (digest == old['sha256']) {
+      old['encoding'] = encoding.name;
+      return false;
+    }
+    final file = await File(p.join(staging.path, name))
+        .writeAsBytes(bytes, flush: true);
+    final prefix =
+        '.music-sync-lrc-${p.basename(staging.path)}-${digest.substring(0, 12)}';
+    final staged = '$prefix-new.tmp';
+    final backup = '$prefix-old.tmp';
+    final updated = {
+      'filename': name,
+      'encoding': encoding.name,
+      'size': bytes.length,
+      'sha256': digest,
+    };
+    bool published = false;
+    try {
+      await folder.put(
+        staged,
+        file,
+        expectedSize: bytes.length,
+        expectedSha256: digest,
+      );
+      if (!await _matchesFile(
+        folder,
+        staged,
+        updated,
+        actualSize: await folder.size(staged),
+      )) {
+        throw DeviceVerificationException(name);
+      }
+      cancelToken?.throwIfCancelled();
+      if (!await folder.rename(name, backup)) throw StateError('无法备份原歌词');
+      try {
+        if (!await _matchesFile(
+          folder,
+          backup,
+          old,
+          actualSize: await folder.size(backup),
+        )) {
+          throw StateError('原歌词已被修改');
+        }
+        if (!await folder.rename(staged, name)) throw StateError('无法替换歌词');
+        published = true;
+        if (!await _matchesFile(
+          folder,
+          name,
+          updated,
+          actualSize: await folder.size(name),
+        )) {
+          throw DeviceVerificationException(name);
+        }
+      } catch (_) {
+        if (published) await folder.delete(name);
+        if (!await folder.rename(backup, name)) {
+          throw StateError('原歌词备份保留在 $backup');
+        }
+        rethrow;
+      }
+      record['lyrics_file'] = updated;
+      await folder.delete(backup);
+      return true;
+    } finally {
+      if (!published) await folder.delete(staged);
+    }
   }
 
   static Future<bool> _deleteOwnedLyrics(DeviceFolder folder, Map track) async {
@@ -1051,6 +1161,7 @@ class DeviceSyncService {
                 tracksState,
                 renamedTracks,
                 filenames,
+                target.lrcEncoding,
               ))
             track,
     ];
@@ -2391,7 +2502,7 @@ class DeviceSyncService {
             candidates.skip(start).take(4).map((item) async {
               final sidecar = _sidecarName(item.filename);
               if (names.contains(sidecar.toLowerCase())) {
-                return (item: item, name: sidecar, bytes: null as List<int>?);
+                return (item: item, name: sidecar, lyrics: null as String?);
               }
               final request = _downloadManager.metadata.resolve(
                 item.track,
@@ -2403,11 +2514,7 @@ class DeviceSyncService {
               );
               final song = await (cancelToken?.waitFor(request) ?? request);
               final lyrics = SongMetadataSources.lrc(song.lyrics);
-              return (
-                item: item,
-                name: sidecar,
-                bytes: lyrics == null ? null : utf8.encode('$lyrics\n'),
-              );
+              return (item: item, name: sidecar, lyrics: lyrics);
             }),
           );
           final writes =
@@ -2418,15 +2525,47 @@ class DeviceSyncService {
             item.item.record['lyrics_checked_at'] = DateTime.now()
                 .toUtc()
                 .toIso8601String();
-            final bytes = item.bytes;
-            if (bytes == null || !reserved.add(item.name.toLowerCase()))
+            final Uint8List bytes;
+            try {
+              if (names.contains(item.name.toLowerCase())) {
+                if (!document.recovered &&
+                    document.data['ownership_verified'] == true &&
+                    await _convertOwnedLyrics(
+                      folder: folder,
+                      staging: staging,
+                      name: item.name,
+                      record: item.item.record,
+                      encoding: target.lrcEncoding,
+                      cancelToken: cancelToken,
+                    )) {
+                  lyricsWritten++;
+                }
+                continue;
+              }
+              if (item.lyrics == null || !reserved.add(item.name.toLowerCase())) {
+                continue;
+              }
+              bytes = LrcCodec.encode(item.lyrics!, target.lrcEncoding);
+            } catch (error) {
+              if (error is DeviceVerificationException ||
+                  error is SyncCancelledException) {
+                rethrow;
+              }
+              failed++;
+              failedTracks.add((
+                track: item.item.track,
+                reason:
+                    'LRC 歌词：${error is FormatException ? error.message : diagnoseFailure(error)}',
+              ));
               continue;
+            }
             final before = item.item.record['lyrics_file'];
             if (before is Map && before['filename'] != item.name) {
               await _deleteOwnedLyrics(folder, item.item.record);
             }
             final digest = sha256.convert(bytes).toString();
             item.item.record['lyrics_file'] = {
+              'encoding': target.lrcEncoding.name,
               'filename': item.name,
               'size': bytes.length,
               'sha256': digest,
@@ -2629,8 +2768,9 @@ class DeviceSyncService {
     void Function()? onPreview,
   ]) async {
     if (!await AudioIntegrity.isValidAudioFile(file)) return false;
-    final expectedDuration =
-        _downloadManager.completedDownloadFor(track, file.path)?.audioSourceDurationMs;
+    final expectedDuration = _downloadManager
+        .completedDownloadFor(track, file.path)
+        ?.audioSourceDurationMs;
     final length = await _downloadManager.inspectAudioLength(
       file,
       track,
@@ -2814,6 +2954,9 @@ class DeviceSyncService {
     }
     final request = _downloadManager.metadata.resolve(
       track,
+      catalogue: originalLyrics
+          ? _downloadManager.catalogueLookup(track)
+          : null,
       originalLyrics: _lyricsSource(track, originalLyrics),
       needLyrics: missing.contains('lyrics'),
       timedLyrics: timedLyrics && missing.contains('lyrics'),
@@ -3052,6 +3195,7 @@ class DeviceSyncService {
     'format': target.format.id,
     'delete_orphaned': target.deleteOrphanedOnDevice,
     'download_lyrics': target.downloadLyrics,
+    'lrc_encoding': target.lrcEncoding.name,
     'ownership_verified': ownershipVerified,
     'playlists': playlistRecords,
     'tracks': tracksState,

@@ -50,14 +50,6 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
   }
 
-  String _optimizeUrl(String raw) {
-    if (raw.contains('music.126.net') && !raw.contains('param=')) {
-      final sep = raw.contains('?') ? '&' : '?';
-      return '$raw${sep}param=300y300';
-    }
-    return raw;
-  }
-
   Future<void> _load() async {
     final raw = widget.url?.trim() ?? '';
     if (raw.isEmpty) {
@@ -70,7 +62,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       return;
     }
 
-    final url = _optimizeUrl(raw);
+    final url = CoverCacheService.thumbnailUrl(raw);
     final mem = CoverCacheService.instance.getFromMemory(url);
     if (mem != null) {
       if (mounted) {

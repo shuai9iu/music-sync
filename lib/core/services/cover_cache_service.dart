@@ -13,6 +13,24 @@ class CoverCacheService {
 
   static final CoverCacheService instance = CoverCacheService._();
 
+  // The catalogue's original can be several MB. Use the same portable
+  // artwork URL for the UI and tag writer so they share cache and requests.
+  static String thumbnailUrl(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null ||
+        !uri.host.endsWith('.music.126.net') ||
+        uri.queryParameters.containsKey('param')) {
+      return raw;
+    }
+    return uri
+        .replace(
+          query: uri.hasQuery && uri.query.isNotEmpty
+              ? '${uri.query}&param=300y300'
+              : 'param=300y300',
+        )
+        .toString();
+  }
+
   static const int _maxMemoryEntries = 180;
   final LinkedHashMap<String, Uint8List> _memoryCache = LinkedHashMap();
   final Map<String, Future<Uint8List?>> _inflight = {};
@@ -61,6 +79,7 @@ class CoverCacheService {
         if (dir != null) {
           final file = File(p.join(dir.path, '$key.img'));
           if (await file.exists()) {
+            if (await file.length() > 6 * 1024 * 1024) return null;
             final bytes = await file.readAsBytes();
             if (bytes.isNotEmpty) {
               _putMemory(url, bytes);
@@ -84,7 +103,8 @@ class CoverCacheService {
           return null;
         }
         final builder = BytesBuilder(copy: false);
-        await for (final chunk in resp) {
+        await for (final chunk in resp.timeout(const Duration(seconds: 12))) {
+          if (builder.length + chunk.length > 6 * 1024 * 1024) return null;
           builder.add(chunk);
         }
         final bytes = builder.takeBytes();
@@ -94,8 +114,12 @@ class CoverCacheService {
         if (dir != null) {
           final file = File(p.join(dir.path, '$key.img'));
           final tmp = File('${file.path}.tmp');
-          await tmp.writeAsBytes(bytes, flush: false);
-          await tmp.rename(file.path);
+          try {
+            await tmp.writeAsBytes(bytes, flush: false);
+            await tmp.rename(file.path);
+          } on FileSystemException {
+            // A full cache must not prevent using an already downloaded cover.
+          }
         }
         return bytes;
       } catch (_) {

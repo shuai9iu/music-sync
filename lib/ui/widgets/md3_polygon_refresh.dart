@@ -10,10 +10,12 @@ class Md3PolygonRefreshIndicator extends StatefulWidget {
     super.key,
     required this.onRefresh,
     required this.child,
+    this.failed,
   });
 
   final Future<void> Function() onRefresh;
   final Widget child;
+  final bool Function()? failed;
 
   @override
   State<Md3PolygonRefreshIndicator> createState() =>
@@ -25,12 +27,23 @@ class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
   late final AnimationController _controller;
   RefreshIndicatorStatus? _status;
   bool _refreshing = false;
+  bool _failed = false;
 
   Future<void> _refresh() async {
     if (_refreshing) return;
-    setState(() => _refreshing = true);
+    setState(() {
+      _refreshing = true;
+      _failed = false;
+    });
     try {
       await widget.onRefresh();
+      if (mounted) _failed = widget.failed?.call() ?? false;
+    } catch (_) {
+      _failed = true;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(const SnackBar(content: Text('刷新失败，请稍后重试')));
+      }
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -65,12 +78,25 @@ class _Md3PolygonRefreshIndicatorState extends State<Md3PolygonRefreshIndicator>
         isRefreshing: _refreshing,
         onRefresh: _refresh,
         color: scheme.primary,
-        refreshTexts: const ['下拉刷新', '松开刷新', '正在刷新…', '刷新完成'],
+        refreshTexts: ['下拉刷新', '松开刷新', '正在刷新…', _failed ? '刷新失败' : '刷新完成'],
         refreshTextStyle: TextStyle(
           color: scheme.onSurfaceVariant,
           fontSize: 14,
         ),
-        child: widget.child,
+        // Miuix listens for overscroll notifications. Bouncing physics
+        // consumes those, while the Android stretch duplicates the header.
+        child: ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(
+            overscroll: false,
+            physics: const ClampingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+          ),
+          child: NotificationListener<OverscrollNotification>(
+            onNotification: (event) => event.dragDetails == null,
+            child: widget.child,
+          ),
+        ),
       );
     }
     return Stack(
@@ -187,3 +213,9 @@ class _Md3PolygonPainter extends CustomPainter {
     return oldDelegate.progress != progress || oldDelegate.color != color;
   }
 }
+
+/// Keep short and empty states draggable without shifting their alignment.
+Widget refreshPlaceholder(Widget child) => CustomScrollView(
+  physics: const AlwaysScrollableScrollPhysics(),
+  slivers: [SliverFillRemaining(hasScrollBody: false, child: child)],
+);

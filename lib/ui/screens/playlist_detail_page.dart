@@ -44,6 +44,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   PlaylistSummary? _summary;
   bool _loading = false;
+  bool _refreshFailed = false;
+  bool _pulling = false;
   bool _selectionMode = false;
   String? _error;
 
@@ -63,6 +65,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     if (pid == null || _loading) return;
     setState(() {
       _loading = true;
+      _refreshFailed = false;
+      _pulling = refresh;
       _error = null;
     });
 
@@ -100,6 +104,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }
     } catch (error) {
       if (!mounted) return;
+      _refreshFailed = refresh;
       if (refresh && _tracks.isNotEmpty) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('刷新歌单失败：$error')));
@@ -342,6 +347,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 children: [
                   Md3PolygonRefreshIndicator(
                     onRefresh: () => _loadPlaylist(refresh: true),
+                    failed: () => _refreshFailed,
                     child: ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
                       itemCount: tracks.length,
@@ -387,7 +393,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                       },
                     ),
                   ),
-                  if (_tracks.isEmpty && _loading)
+                  if (_tracks.isEmpty && _loading && !_pulling)
                     const IgnorePointer(
                       child: Center(child: UiLoadingIndicator()),
                     ),

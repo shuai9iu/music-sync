@@ -212,7 +212,7 @@ class _AndroidArtworkBackState extends State<_AndroidArtworkBack>
   @override
   bool handleStartBackGesture(PredictiveBackEvent backEvent) {
     final route = widget.route;
-    if (backEvent.isButtonEvent ||
+    if ((backEvent.isButtonEvent && backEvent.progress == 0) ||
         !route.isCurrent ||
         !route.popGestureEnabled ||
         route.popGestureInProgress) {

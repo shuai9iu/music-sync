@@ -279,6 +279,18 @@ class _FullFolder extends DeviceFolder {
   Future<int?> freeSpace() async => 7;
 }
 
+class _RejectLyricsPublish extends DeviceFolder {
+  const _RejectLyricsPublish(super.location);
+
+  @override
+  Future<bool> rename(String from, String to, {bool replace = false}) {
+    if (from.endsWith('-new.tmp') && to.endsWith('.lrc')) {
+      return Future.value(false);
+    }
+    return super.rename(from, to, replace: replace);
+  }
+}
+
 class _RejectMetadataPublish extends DeviceFolder {
   const _RejectMetadataPublish(super.location);
 
@@ -383,6 +395,98 @@ void main() {
         }),
       ),
     );
+  }
+
+  for (final scenario in [
+    'success',
+    'manual edit',
+    'publish failure',
+    'unsupported GBK',
+  ]) {
+    test('offline LRC conversion: $scenario', () async {
+      final edited = scenario == 'manual edit';
+      final failPublish = scenario == 'publish failure';
+      final unsupported = scenario == 'unsupported GBK';
+      final encoding = unsupported ? LrcEncoding.gbk : LrcEncoding.utf16le;
+      const audio = 'test.mp3';
+      const name = 'test.lrc';
+      final input = utf8.encode(unsupported ? '[00:01]中文🎧\n' : '[00:01]中文\n');
+      final actual = edited ? utf8.encode('[00:01]修改\n') : input;
+      await write(audio, _audio);
+      await write(name, actual);
+      adapter.playlists['1'] = [_track];
+      await seed(
+        tracks: {
+          _track.uniqueKey: {
+            ...trackRecord(audio),
+            'metadata_complete': true,
+            'metadata_schema': 1,
+            'lyrics_file': {
+              'filename': name,
+              'size': input.length,
+              'sha256': sha256.convert(input).toString(),
+            },
+          },
+        },
+      );
+      final config = target(['1'])
+          .copyWith(downloadLyrics: true, lrcEncoding: encoding);
+      expect(SyncTarget.fromJson(config.toJson()).lrcEncoding, encoding);
+      final plan = await sync.buildPlan(
+        repoRoot: temporary.path,
+        target: config,
+      );
+      expect(plan.needTransferCount, 0);
+      expect(plan.lyricTracks, hasLength(1));
+      final result = await sync.executeSync(
+        repoRoot: temporary.path,
+        plan: plan,
+        masterQuality: AudioQuality.standard,
+        allowNetworkAudio: (_) => false,
+        storage: failPublish ? _RejectLyricsPublish(folder.location) : folder,
+      );
+      if (failPublish || unsupported) {
+        expect(result.failedCount, 1);
+        if (unsupported) {
+          expect(result.failedTracks.single.reason, contains('GBK'));
+        }
+        expect(await folder.readBytes(name), input);
+        expect(
+          (await folder.list()).any((entry) => entry.name.endsWith('.tmp')),
+          isFalse,
+        );
+        final retry = await sync.buildPlan(
+          repoRoot: temporary.path,
+          target: config,
+        );
+        expect(retry.lyricTracks, hasLength(1));
+        return;
+      }
+      expect(result.failedTracks, isEmpty);
+      expect(result.lyricsWrittenCount, edited ? 0 : 1);
+      expect(await folder.readBytes(audio), _audio);
+      final bytes = (await folder.readBytes(name))!;
+      if (edited) {
+        expect(bytes, actual);
+      } else {
+        expect(bytes.take(2), [255, 254]);
+        expect(DeviceManifest.decodeText(bytes), '[00:01]中文\r\n');
+        final doc = await DeviceManifest.load(folder);
+        expect(
+          sync.targetFromManifest(folder.location, doc).lrcEncoding,
+          LrcEncoding.utf16le,
+        );
+        expect(
+          doc.data['tracks'][_track.uniqueKey]['lyrics_file']['sha256'],
+          sha256.convert(bytes).toString(),
+        );
+      }
+      final next = await sync.buildPlan(
+        repoRoot: temporary.path,
+        target: config,
+      );
+      expect(next.lyricTracks, isEmpty);
+    });
   }
 
   test('a saved cover remains available for sync checks', () async {
@@ -2763,7 +2867,7 @@ void main() {
       );
       expect(result.lyricsWrittenCount, 1);
       expect(await folder.readBytes(audio), _audio);
-      expect(utf8.decode((await folder.readBytes(lyrics))!), '$timed\n');
+      expect(await folder.readBytes(lyrics), utf8.encode('\uFEFF$timed\r\n'));
       final document = await DeviceManifest.load(folder);
       expect(
         service.targetFromManifest(folder.location, document).downloadLyrics,

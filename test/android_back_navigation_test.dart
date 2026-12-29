@@ -247,6 +247,8 @@ void main() {
           widget is Hero &&
           widget.tag == ('playlist-art', 'saved', _playlist.uniqueKey),
     );
+    final shell = ModalRoute.of(tester.element(find.byType(HomeShell)))!;
+    expect(shell.popDisposition, RoutePopDisposition.bubble);
     final savedCover = tester.getRect(headerHero);
     await tester.tap(find.text(_playlist.title));
     await tester.pump();
@@ -261,6 +263,7 @@ void main() {
       findsOneWidget,
     );
 
+    expect(shell.popDisposition, RoutePopDisposition.doNotPop);
     final playlist = find.byType(PlaylistDetailPage);
     final playlistTrack = find.descendant(
       of: playlist,
@@ -318,6 +321,22 @@ void main() {
       expect(rect.width, closeTo(expected.width, .5));
       expect((rect.center - expected.center).distance, lessThan(1));
     }
+
+    // The first usable progress sample may arrive after a zero/unknown origin.
+    await _backGesture(
+      tester,
+      const MethodCall('startBackGesture', {
+        'touchOffset': null,
+        'progress': .16,
+        'swipeEdge': 0,
+      }),
+    );
+    expect(playerRoute.animation!.value, closeTo(.84, .01));
+    await _moveBack(tester, .31);
+    expectCover(flight, Rect.lerp(fullCover, rowCover, .31)!);
+    await _backGesture(tester, const MethodCall('cancelBackGesture'));
+    await tester.pumpAndSettle();
+    expect(playerRoute.animation!.value, 1);
 
     await _dragBack(tester);
     expect(playerRoute.animation!.value, closeTo(0.6, 0.01));
@@ -458,6 +477,7 @@ void main() {
     await _backGesture(tester, const MethodCall('commitBackGesture'));
     await tester.pumpAndSettle();
     expect(playlist, findsNothing);
+    expect(shell.popDisposition, RoutePopDisposition.bubble);
     expect(find.text('解析歌单'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

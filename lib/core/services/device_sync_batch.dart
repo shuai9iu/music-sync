@@ -305,6 +305,10 @@ bool sameFolderRules(DeviceManifest before, DeviceManifest after) {
   if (id is! String || id.isEmpty || id != after.data['target_id'])
     return false;
   if (before.data['format'] != after.data['format']) return false;
+  if (LrcEncoding.fromId(before.data['lrc_encoding']) !=
+      LrcEncoding.fromId(after.data['lrc_encoding'])) {
+    return false;
+  }
   for (final key in ['download_lyrics', 'delete_orphaned']) {
     if ((before.data[key] == true) != (after.data[key] == true)) return false;
   }

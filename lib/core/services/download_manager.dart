@@ -852,6 +852,23 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
+  Future<List<Track>> Function()? catalogueLookup(Track track) {
+    final adapter = _registry.byId(track.platformId);
+    if (adapter == null ||
+        track.album.isNotEmpty && track.coverUrl?.isNotEmpty == true ||
+        track.title.trim().isEmpty ||
+        track.songId.isEmpty) {
+      return null;
+    }
+    return () async {
+      if (!adapter.capabilities.supportsSearch) return const [];
+      return adapter.searchTracks(
+        [track.title, ...track.artists.take(1)].join(' '),
+        pageSize: 10,
+      );
+    };
+  }
+
   Future<void> _tagDownloaded(
     DownloadTask task,
     String finalPath,
@@ -877,6 +894,11 @@ class DownloadManager extends ChangeNotifier {
       }
       final request = metadata.resolve(
         track,
+        // A replacement is itself a search result. Repeating its search
+        // cannot add catalogue fields and may hit a platform rate limit.
+        catalogue: track.uniqueKey == task.track.uniqueKey
+            ? catalogueLookup(track)
+            : null,
         needLyrics: fields.contains('lyrics'),
         originalLyrics:
             adapter != null && SongMetadataSources.hasOriginalLyrics(track)

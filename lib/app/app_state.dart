@@ -280,6 +280,7 @@ class AppState extends ChangeNotifier {
             'playlists': target.boundPlaylists.map((p) => p.toJson()).toList(),
             'delete_orphaned': target.deleteOrphanedOnDevice,
             'download_lyrics': target.downloadLyrics,
+            'lrc_encoding': target.lrcEncoding.name,
           }, plan.revision),
         ),
       ];

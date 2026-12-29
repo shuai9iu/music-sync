@@ -21,6 +21,7 @@ import '../../core/services/device_sync_batch.dart';
 import '../../core/services/platform_storage_service.dart';
 import '../../core/services/player_service.dart';
 import '../../core/utils/file_utils.dart' show formatBytes;
+import '../widgets/md3_polygon_refresh.dart';
 import '../widgets/adaptive_controls.dart';
 import '../widgets/artwork_route.dart';
 import '../widgets/audio_replacement_badge.dart';
@@ -506,6 +507,7 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
   var _stoppingScan = false;
   var _refreshingAfterSync = false;
   var _scanning = false;
+  int? _pullingTab;
   var _migrating = false;
   bool get _hasUnreadable => _scanIssues.isNotEmpty;
   var _scanComplete = false;
@@ -1881,23 +1883,46 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
     }
   }
 
+  Widget _withDeviceRefresh(Widget child, bool busy) {
+    if (!AppUi.isMiuix(context) || busy || _disconnected) return child;
+    return Md3PolygonRefreshIndicator(
+      onRefresh: () async {
+        if (_scanTask != null || _scanning) return;
+        _pullingTab = _tabs.index;
+        try {
+          await _scan();
+        } finally {
+          if (mounted) setState(() => _pullingTab = null);
+        }
+      },
+      failed: () => _hasUnreadable || !_scanComplete,
+      child: child,
+    );
+  }
+
+  Widget _emptyDeviceList(Widget child) =>
+      AppUi.isMiuix(context) ? refreshPlaceholder(child) : child;
+
   Widget _playlists(bool syncing) {
     final records = _records.values.toList();
     if (records.isEmpty && _scanning) return const _ScanSkeleton();
-    if (records.isEmpty)
-      return Center(
-        child: Text(
-          _scanning
-              ? '正在查找歌单…'
-              : _hasUnreadable
-              ? '扫描范围未能完整读取'
-              : !_scanComplete
-              ? '扫描尚未完成'
-              : widget.root.writeBlockReason != null
-              ? '设备上没有同步歌单'
-              : '还没有同步歌单，点右下角添加',
+    if (records.isEmpty) {
+      return _emptyDeviceList(
+        Center(
+          child: Text(
+            _scanning
+                ? '正在查找歌单…'
+                : _hasUnreadable
+                ? '扫描范围未能完整读取'
+                : !_scanComplete
+                ? '扫描尚未完成'
+                : widget.root.writeBlockReason != null
+                ? '设备上没有同步歌单'
+                : '还没有同步歌单，点右下角添加',
+          ),
         ),
       );
+    }
     return ListView.builder(
       key: const PageStorageKey('device-playlists'),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
@@ -2082,7 +2107,9 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
             child: files.isEmpty
                 ? _scanning
                       ? const _ScanSkeleton()
-                      : const Center(child: Text('当前范围没有匹配的音乐'))
+                      : _emptyDeviceList(
+                          const Center(child: Text('当前范围没有匹配的音乐')),
+                        )
                 : ListView.builder(
                     key: const PageStorageKey('device-music'),
                     padding: const EdgeInsets.only(bottom: 88),
@@ -2497,7 +2524,10 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                 title: const Text('设备只读'),
                 subtitle: Text(widget.root.writeBlockReason!),
               ).forUi(context),
-            if (!_disconnected && (!checking || _scanning) && !_scanComplete)
+            if (!_disconnected &&
+                (!checking || _scanning) &&
+                !_scanComplete &&
+                _pullingTab != _tabs.index)
               _scanStatus(context),
             if (_hasUnreadable && !_disconnected)
               ListTile(
@@ -2529,13 +2559,16 @@ class _DeviceLibraryViewState extends State<DeviceLibraryView>
                     child: TabBarView(
                       controller: _tabs,
                       children: [
-                        AnimatedSwitcher(
-                          duration: MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : const Duration(milliseconds: 180),
-                          child: _playlists(checking),
+                        _withDeviceRefresh(
+                          AnimatedSwitcher(
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 180),
+                            child: _playlists(checking),
+                          ),
+                          checking,
                         ),
-                        _music(),
+                        _withDeviceRefresh(_music(), checking),
                       ],
                     ),
                   ),

@@ -4,6 +4,18 @@ import 'audio_quality.dart';
 import 'playlist.dart';
 import 'track.dart';
 
+enum LrcEncoding {
+  utf8Bom('UTF-8 BOM'),
+  utf16le('UTF-16LE'),
+  gbk('GBK');
+
+  const LrcEncoding(this.label);
+  final String label;
+
+  static LrcEncoding fromId(Object? id) =>
+      values.firstWhere((e) => e.name == id, orElse: () => utf8Bom);
+}
+
 class SyncTarget {
   const SyncTarget({
     required this.id,
@@ -13,6 +25,7 @@ class SyncTarget {
     this.boundPlaylists = const [],
     this.deleteOrphanedOnDevice = false,
     this.downloadLyrics = false,
+    this.lrcEncoding = LrcEncoding.utf8Bom,
     this.keepLocalCache = false,
     this.lastSyncedAt,
   });
@@ -24,6 +37,7 @@ class SyncTarget {
   final List<PlaylistSummary> boundPlaylists;
   final bool deleteOrphanedOnDevice;
   final bool downloadLyrics;
+  final LrcEncoding lrcEncoding;
   final bool keepLocalCache;
   final DateTime? lastSyncedAt;
 
@@ -34,6 +48,7 @@ class SyncTarget {
     List<PlaylistSummary>? boundPlaylists,
     bool? deleteOrphanedOnDevice,
     bool? downloadLyrics,
+    LrcEncoding? lrcEncoding,
     bool? keepLocalCache,
     DateTime? lastSyncedAt,
   }) {
@@ -46,6 +61,7 @@ class SyncTarget {
       deleteOrphanedOnDevice:
           deleteOrphanedOnDevice ?? this.deleteOrphanedOnDevice,
       downloadLyrics: downloadLyrics ?? this.downloadLyrics,
+      lrcEncoding: lrcEncoding ?? this.lrcEncoding,
       keepLocalCache: keepLocalCache ?? this.keepLocalCache,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
@@ -59,6 +75,7 @@ class SyncTarget {
     'boundPlaylists': boundPlaylists.map((p) => p.toJson()).toList(),
     'deleteOrphanedOnDevice': deleteOrphanedOnDevice,
     'downloadLyrics': downloadLyrics,
+    'lrcEncoding': lrcEncoding.name,
     'keepLocalCache': keepLocalCache,
     'lastSyncedAt': lastSyncedAt?.toIso8601String(),
   };
@@ -75,6 +92,7 @@ class SyncTarget {
           .toList(),
       deleteOrphanedOnDevice: json['deleteOrphanedOnDevice'] as bool? ?? false,
       downloadLyrics: json['downloadLyrics'] == true,
+      lrcEncoding: LrcEncoding.fromId(json['lrcEncoding']),
       keepLocalCache: json['keepLocalCache'] as bool? ?? false,
       lastSyncedAt: json['lastSyncedAt'] != null
           ? DateTime.tryParse(json['lastSyncedAt'].toString())
@@ -114,7 +132,11 @@ class SyncCancelledException implements Exception {
 
 enum SyncProgressPhase { checking, transferring }
 
-typedef SyncAudioReplacement = ({Track track, String platformId, String? version});
+typedef SyncAudioReplacement = ({
+  Track track,
+  String platformId,
+  String? version,
+});
 
 class SyncProgress {
   const SyncProgress({

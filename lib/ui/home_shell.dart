@@ -30,6 +30,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  bool _discoverCanPop = false;
   final _rail = mx.MiuixNavigationRailState(
     initialValue: mx.MiuixNavigationRailValue.expanded,
   );
@@ -211,13 +212,22 @@ class _HomeShellState extends State<HomeShell> {
       HeroControllerScope(
         key: const ValueKey(0),
         controller: _discoverHeroController,
-        child: Navigator(
-          key: _discoverNavKey,
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => DiscoverScreen(
-              appState: widget.appState,
-              canPreviewBack: () =>
-                  _index == 0 && shellRoute?.isCurrent == true,
+        child: NotificationListener<NavigationNotification>(
+          onNotification: (notification) {
+            if (_discoverCanPop != notification.canHandlePop) {
+              setState(() => _discoverCanPop = notification.canHandlePop);
+            }
+            // Only the visible shell can decide whether Android owns back.
+            return true;
+          },
+          child: Navigator(
+            key: _discoverNavKey,
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => DiscoverScreen(
+                appState: widget.appState,
+                canPreviewBack: () =>
+                    _index == 0 && shellRoute?.isCurrent == true,
+              ),
             ),
           ),
         ),
@@ -263,7 +273,11 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     return PopScope(
-      canPop: false,
+      // Release back to Android at the actual root for its home preview.
+      canPop:
+          Theme.of(context).platform == TargetPlatform.android &&
+          _index == 0 &&
+          !_discoverCanPop,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (_index == 0 && (_discoverNavKey.currentState?.canPop() ?? false)) {

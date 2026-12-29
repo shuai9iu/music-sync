@@ -76,8 +76,14 @@ class SongMetadataSources {
         : null;
   }
 
-  static bool hasOriginalLyrics(Track track) =>
-      const {'netease', 'kuwo'}.contains(track.platformId);
+  static bool hasOriginalLyrics(Track track) => const {
+    'netease',
+    'kuwo',
+    'kugou',
+    'qq',
+    'bodian',
+    'soda',
+  }.contains(track.platformId);
 
   static bool hasLyrics(String? value) => value?.trim().isNotEmpty == true;
 
@@ -88,9 +94,11 @@ class SongMetadataSources {
     bool timedLyrics = false,
     bool needCover = false,
     bool needAlbum = false,
+    Future<List<Track>> Function()? catalogue,
   }) {
     final key = [
       track.uniqueKey,
+      catalogue != null,
       track.title,
       track.artistDisplay,
       includeTranslations,
@@ -119,6 +127,7 @@ class SongMetadataSources {
           timedLyrics,
           needCover,
           needAlbum,
+          catalogue,
         );
     _entries[key] = future;
     if (_entries.length > 512) {
@@ -152,6 +161,7 @@ class SongMetadataSources {
     bool timedLyrics,
     bool needCover,
     bool needAlbum,
+    Future<List<Track>> Function()? catalogue,
   ) async {
     final lyricKey =
         '${track.uniqueKey}:${track.durationMs}:$includeTranslations';
@@ -169,19 +179,38 @@ class SongMetadataSources {
     var album = track.album;
     final extra = {...track.extra};
     var cover = track.coverUrl;
+    // A playlist can omit album and image fields that the same platform's
+    // catalogue provides. Never borrow them from a different recording.
+    if (catalogue != null && (needCover || needAlbum)) {
+      try {
+        final matches = await catalogue().timeout(const Duration(seconds: 5));
+        for (final row in matches) {
+          if (row.uniqueKey != track.uniqueKey) continue;
+          if (album.isEmpty) album = row.album;
+          if (cover?.isNotEmpty != true) cover = row.coverUrl;
+          break;
+        }
+      } catch (_) {
+        // Public metadata providers can still fill gaps.
+      }
+    }
     if (track.durationMs > 0 &&
         track.artists.isNotEmpty &&
         track.title.trim().isNotEmpty) {
       if (needLyrics &&
               (!hasLyrics(lyrics) || (timedLyrics && lrc(lyrics) == null)) ||
           needAlbum && album.isEmpty) {
-        final result = await _findLyrics(track);
+        final result = await _findLyrics(track, album);
         if (result != null) {
           if (album.isEmpty) album = result['albumName']?.toString() ?? '';
           final synced = lrc(result['syncedLyrics']?.toString());
-          lyrics =
-              synced ??
-              (hasLyrics(lyrics) ? lyrics : result['plainLyrics']?.toString());
+          if (lrc(lyrics) == null) {
+            lyrics =
+                synced ??
+                (hasLyrics(lyrics)
+                    ? lyrics
+                    : result['plainLyrics']?.toString());
+          }
         }
       }
       if (needCover && cover?.isNotEmpty != true ||
@@ -232,7 +261,7 @@ class SongMetadataSources {
       .toLowerCase()
       .replaceAll(RegExp(r'\s+'), ' ');
 
-  Future<Map?> _findLyrics(Track track) async {
+  Future<Map?> _findLyrics(Track track, String album) async {
     if (_lyricsBackoff?.isAfter(DateTime.now()) == true) return null;
     final duration = (track.durationMs / 1000).round();
     try {
@@ -241,7 +270,7 @@ class SongMetadataSources {
         queryParameters: {
           'track_name': track.title,
           'artist_name': track.artists.join(' / '),
-          if (track.album.isNotEmpty) 'album_name': track.album,
+          if (album.isNotEmpty) 'album_name': album,
           'duration': duration,
         },
       );
@@ -249,8 +278,7 @@ class SongMetadataSources {
       if (row is! Map ||
           _name(row['trackName']) != _name(track.title) ||
           _name(row['artistName']) != _name(track.artists.join(' / ')) ||
-          (track.album.isNotEmpty &&
-              _name(row['albumName']) != _name(track.album)) ||
+          (album.isNotEmpty && _name(row['albumName']) != _name(album)) ||
           row['duration'] is! num ||
           ((row['duration'] as num) - duration).abs() > 2)
         return null;

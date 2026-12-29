@@ -42,6 +42,22 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final ScrollController _platformScrollCtrl = ScrollController();
 
   bool _loading = false;
+  int? _pullRequest;
+  String? _lastSearch;
+
+  Future<void> _pull(Future<void> Function() action) async {
+    if (_loading || !mounted) return;
+    final request = _requestGeneration + 1;
+    _pullRequest = request;
+    try {
+      await action();
+    } finally {
+      if (mounted && _pullRequest == request) {
+        setState(() => _pullRequest = null);
+      }
+    }
+  }
+
   String? _error;
   List<Track> _searchResults = [];
   List<PlaylistSummary> _myPlaylists = [];
@@ -62,6 +78,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final platform = widget.appState.activePlatform;
     final generation = ++_requestGeneration;
     setState(() {
+      _lastSearch = kw;
       _loading = true;
       _error = null;
     });
@@ -217,6 +234,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _loading = false;
       _error = null;
       _searchResults = [];
+      _lastSearch = null;
       if (_section == 0 && !adapter.capabilities.supportsSearch) {
         _section = 1;
       }
@@ -417,12 +435,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   },
                 ),
               ),
-              if (_loading && (_section != 1 || _myPlaylists.isEmpty))
-                const Positioned(
+              if (_loading &&
+                  _pullRequest != _requestGeneration &&
+                  (_section != 1 || _myPlaylists.isEmpty))
+                Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: LinearProgressIndicator(minHeight: 2),
+                  child: const LinearProgressIndicator(minHeight: 2)
+                      .forUi(context),
                 ),
             ],
           ),
@@ -522,7 +543,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 ),
         ),
         Expanded(
-          child: results.isEmpty
+          child:
+              results.isEmpty &&
+                  (!AppUi.isMiuix(context) ||
+                      _lastSearch == null ||
+                      _lastSearch != _searchCtrl.text.trim())
               ? Center(
                   child: Text(
                     platform.capabilities.supportsSearch
@@ -532,37 +557,53 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ),
                 )
               : Md3PolygonRefreshIndicator(
-                  onRefresh: _doSearch,
-                  child: ListView.builder(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: results.length,
-                    itemBuilder: (context, index) {
-                      final track = results[index];
-                      return TrackTile(
-                        track: track,
-                        onPlay: () {
-                          widget.appState.playerService.playTrack(
-                            track,
-                            queue: results,
-                            sourceLabel: '搜索结果',
-                          );
-                          Navigator.of(context, rootNavigator: true).push(
-                            ArtworkRoute(
-                              context: context,
-                              builder: (_) =>
-                                  PlayerPage(appState: widget.appState),
+                  onRefresh: () => _pull(_doSearch),
+                  failed: () => _error != null,
+                  child: results.isEmpty
+                      ? refreshPlaceholder(
+                          Center(
+                            child: Text(
+                              _loading
+                                  ? ''
+                                  : _error != null
+                                  ? '下拉重试'
+                                  : '没有找到相关歌曲',
+                              style: TextStyle(color: scheme.onSurfaceVariant),
                             ),
-                          );
-                        },
-                        onDownload: () {
-                          widget.appState.downloadTrack(track);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('已加入下载队列：${track.title}')),
-                          );
-                        },
-                      );
-                    },
-                  ),
+                          ),
+                        )
+                      : ListView.builder(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          itemCount: results.length,
+                          itemBuilder: (context, index) {
+                            final track = results[index];
+                            return TrackTile(
+                              track: track,
+                              onPlay: () {
+                                widget.appState.playerService.playTrack(
+                                  track,
+                                  queue: results,
+                                  sourceLabel: '搜索结果',
+                                );
+                                Navigator.of(context, rootNavigator: true).push(
+                                  ArtworkRoute(
+                                    context: context,
+                                    builder: (_) =>
+                                        PlayerPage(appState: widget.appState),
+                                  ),
+                                );
+                              },
+                              onDownload: () {
+                                widget.appState.downloadTrack(track);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('已加入下载队列：${track.title}'),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
                 ),
         ),
       ],
@@ -615,16 +656,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       );
     }
     if (playlists.isEmpty && !_loading) {
-      return Center(
+      final empty = Center(
         child: OutlinedButton.icon(
           onPressed: _loadMyPlaylists,
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('刷新我的歌单'),
         ).forUi(context),
       );
+      if (!AppUi.isMiuix(context)) return empty;
+      return Md3PolygonRefreshIndicator(
+        onRefresh: () => _pull(_loadMyPlaylists),
+        failed: () => _error != null,
+        child: refreshPlaceholder(empty),
+      );
     }
     return Md3PolygonRefreshIndicator(
-      onRefresh: _loadMyPlaylists,
+      onRefresh: () => _pull(_loadMyPlaylists),
+      failed: () => _error != null,
       child: AppUi.isMiuix(context)
           ? CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
